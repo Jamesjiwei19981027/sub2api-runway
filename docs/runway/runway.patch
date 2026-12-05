@@ -1,0 +1,378 @@
+diff --git a/backend/internal/domain/constants.go b/backend/internal/domain/constants.go
+index da5a4ed..0010a6e 100644
+--- a/backend/internal/domain/constants.go
++++ b/backend/internal/domain/constants.go
+@@ -37,7 +37,10 @@ const (
+ 	PlatformCommandCode = "command_code"
+ 	// PlatformCline 是 Cline API（多模型聚合，OpenAI 兼容 Chat Completions；按量积分计费，
+ 	// 另有 ClinePass 订阅）。
+-	PlatformCline     = "cline"
++	PlatformCline = "cline"
++	// PlatformRunway 是 Runway 网站订阅平台（app.runwayml.com），经 OpenAI
++	// 网关转发；与 Dev API（dev.runway.com）是两套独立账号与计费体系。
++	PlatformRunway    = "runway"
+ 	PlatformComposite = "composite"
+ )
+ 
+@@ -68,6 +71,10 @@ const (
+ 	AccountTypeUpstream       = "upstream"        // 上游透传类型账号（通过 Base URL + API Key 连接上游）
+ 	AccountTypeBedrock        = "bedrock"         // AWS Bedrock 类型账号（通过 SigV4 签名或 API Key 连接 Bedrock，由 credentials.auth_mode 区分）
+ 	AccountTypeServiceAccount = "service_account" // Google Service Account 类型账号（用于 Vertex AI）
++	// AccountTypeSession 是订阅会话型账号：凭据为网站登录态（如 session
++	// cookie），而非 API Key / OAuth token。用于 Runway 网站订阅等无公开
++	// API Key 的订阅渠道。凭据值永不写入日志与文档。
++	AccountTypeSession = "session"
+ )
+ 
+ // Redeem type constants
+diff --git a/backend/internal/domain/platforms.go b/backend/internal/domain/platforms.go
+index 1bb4181..7b919ea 100644
+--- a/backend/internal/domain/platforms.go
++++ b/backend/internal/domain/platforms.go
+@@ -48,6 +48,10 @@ var platformList = []PlatformSpec{
+ 	{ID: PlatformTypeSafe, DisplayName: "TypeSafe / Jev", Gateway: PlatformGatewayAnthropic, LiteLLMProvider: "typesafe"},
+ 	{ID: PlatformCommandCode, DisplayName: "Command Code", Gateway: PlatformGatewayOpenAI},
+ 	{ID: PlatformCline, DisplayName: "Cline", Gateway: PlatformGatewayOpenAI},
++	// Runway 网站订阅（app.runwayml.com），经 OpenAI 网关转发异步视频任务。
++	// 与 Dev API（dev.runway.com）账号、计费完全分开；无公开 API Key，凭据为
++	// 网站登录态（session），见 AccountTypeSession。
++	{ID: PlatformRunway, DisplayName: "Runway", Gateway: PlatformGatewayOpenAI},
+ }
+ 
+ var platformIndex = func() map[string]int {
+diff --git a/backend/internal/domain/platforms_test.go b/backend/internal/domain/platforms_test.go
+index 248218a..e7a4a64 100644
+--- a/backend/internal/domain/platforms_test.go
++++ b/backend/internal/domain/platforms_test.go
+@@ -14,17 +14,20 @@ var (
+ 		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe,
+ 		PlatformCommandCode,
+ 		PlatformCline,
++		PlatformRunway,
+ 	}
+ 	legacyCompositePrecedence = []string{
+ 		PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok,
+ 		PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe,
+ 		PlatformCommandCode,
+ 		PlatformCline,
++		PlatformRunway,
+ 	}
+ 	legacyOpenAIGateway = []string{
+ 		PlatformOpenAI, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo,
+ 		PlatformCommandCode,
+ 		PlatformCline,
++		PlatformRunway,
+ 	}
+ 	legacyCNProviders    = []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax}
+ 	legacyLiteLLMByPlatf = map[string]string{
+@@ -32,6 +35,7 @@ var (
+ 		PlatformAntigravity: "anthropic", PlatformGrok: "xai", PlatformKimi: "moonshot",
+ 		PlatformZhipu: "zhipu", PlatformDeepseek: "deepseek", PlatformMiniMax: "minimax",
+ 		PlatformOpenCodeGo: "opencode-go", PlatformTypeSafe: "typesafe", PlatformCommandCode: "", PlatformCline: "",
++		PlatformRunway: "",
+ 	}
+ )
+ 
+diff --git a/backend/internal/handler/endpoint.go b/backend/internal/handler/endpoint.go
+index 11ddc06..af95e26 100644
+--- a/backend/internal/handler/endpoint.go
++++ b/backend/internal/handler/endpoint.go
+@@ -31,6 +31,10 @@ const (
+ 	EndpointVideosExtensions     = "/v1/videos/extensions"
+ 	EndpointVideos               = "/v1/videos"
+ 	EndpointSeedanceTasks        = "/api/v3/contents/generations/tasks"
++	// Runway Dev API 兼容端点（网站订阅渠道）。
++	EndpointRunwayTextToVideo    = "/v1/text_to_video"
++	EndpointRunwayImageToVideo   = "/v1/image_to_video"
++	EndpointRunwayTasks          = "/v1/tasks"
+ 	EndpointGeminiModels         = "/v1beta/models"
+ 	EndpointGeminiCachedContents = "/v1beta/cachedContents"
+ )
+diff --git a/backend/internal/handler/grok_media.go b/backend/internal/handler/grok_media.go
+index 91be906..0f8d0e0 100644
+--- a/backend/internal/handler/grok_media.go
++++ b/backend/internal/handler/grok_media.go
+@@ -27,7 +27,15 @@ func (h *OpenAIGatewayHandler) GrokImages(c *gin.Context) {
+ }
+ 
+ // GrokVideoGeneration handles xAI video generation through Grok groups.
++// Runway groups reuse the same /v1/videos/generations path: the request is
++// routed to the Runway adapter instead of xAI when the caller's group is
++// Runway (or composite with a Runway model — model check happens in the
++// scheduler via the runway capability).
+ func (h *OpenAIGatewayHandler) GrokVideoGeneration(c *gin.Context) {
++	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key.Group != nil && key.Group.Platform == service.PlatformRunway {
++		h.handleGrokMedia(c, service.RunwayEndpointCreate, "")
++		return
++	}
+ 	h.handleGrokMedia(c, service.GrokMediaEndpointVideosGenerations, "")
+ }
+ 
+@@ -58,6 +66,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
+ 		platform = service.PlatformOpenAI
+ 		noAccountCode, noAccountMessage = "seedance_no_eligible_account", "No eligible Seedance accounts"
+ 	}
++	if endpoint.IsRunway() {
++		platform = service.PlatformRunway
++		noAccountCode, noAccountMessage = "runway_no_eligible_account", "No eligible Runway accounts"
++	}
+ 	streamStarted := false
+ 	defer h.recoverResponsesPanic(c, &streamStarted)
+ 
+@@ -112,6 +124,20 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
+ 			return
+ 		}
+ 	}
++	if endpoint == service.RunwayEndpointCreate {
++		runwayReq, err := service.ParseRunwayRequest(body)
++		if err != nil {
++			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
++			return
++		}
++		// 复用 GrokMediaRequestInfo 做调度/审核/在途预留：prompt 与时长进同一链路。
++		requestInfo.Model = runwayReq.Model
++		requestInfo.Prompt = runwayReq.Prompt
++		requestInfo.DurationSeconds = runwayReq.DurationSeconds
++		if runwayReq.ImageURL != "" {
++			requestInfo.InputImageURLs = []string{runwayReq.ImageURL}
++		}
++	}
+ 	requestModel := requestInfo.Model
+ 	routingModel := service.NormalizeGrokMediaModelForEndpoint(endpoint, requestModel, requestInfo.HasInputImage())
+ 	if endpoint.IsGenerationRequest() && strings.TrimSpace(requestModel) == "" {
+@@ -334,7 +360,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
+ 		)
+ 
+ 		account := selection.Account
+-		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() {
++		if endpoint.IsGenerationRequest() && !endpoint.IsSeedance() && !endpoint.IsRunway() {
+ 			eligible, eligibilityReason, eligibilityErr := h.ensureGrokMediaAccountEligibility(requestCtx, account)
+ 			if !eligible {
+ 				releaseAccount()
+@@ -391,6 +417,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
+ 			if endpoint.IsSeedance() {
+ 				return h.gatewayService.ForwardSeedance(requestCtx, c, account, endpoint, requestID, body)
+ 			}
++			if endpoint.IsRunway() {
++				return h.gatewayService.ForwardRunway(requestCtx, c, account, endpoint, requestID, body)
++			}
+ 			return h.gatewayService.ForwardGrokMedia(requestCtx, c, account, endpoint, requestID, body, contentType)
+ 		}()
+ 
+@@ -526,7 +555,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
+ 		}
+ 		// Status poll OR content download can observe official done+video.url.
+ 		// Both paths share the same claim key so the customer is charged once.
+-		if endpoint == service.SeedanceEndpointStatus {
++		if endpoint == service.RunwayEndpointStatus || endpoint == service.RunwayEndpointContent {
++			if billResult := prepareRunwayCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
++				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
++			}
++		} else if endpoint == service.SeedanceEndpointStatus {
+ 			if billResult := prepareSeedanceCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
+ 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
+ 			}
+@@ -564,6 +597,9 @@ func grokMediaRequiredCapability(endpoint service.GrokMediaEndpoint) service.Ope
+ 	if endpoint.IsSeedance() {
+ 		return service.OpenAIEndpointCapabilitySeedance
+ 	}
++	if endpoint.IsRunway() {
++		return service.OpenAIEndpointCapabilityRunway
++	}
+ 	if endpoint.IsGenerationRequest() {
+ 		return service.OpenAIEndpointCapabilityGrokMediaGeneration
+ 	}
+@@ -582,7 +618,7 @@ func grokMediaScheduleModel(account *service.Account, routingModel string, resul
+ 
+ func isGrokVideoCreateEndpoint(endpoint service.GrokMediaEndpoint) bool {
+ 	switch endpoint {
+-	case service.SeedanceEndpointCreate, service.GrokMediaEndpointVideosGenerations,
++	case service.SeedanceEndpointCreate, service.RunwayEndpointCreate, service.GrokMediaEndpointVideosGenerations,
+ 		service.GrokMediaEndpointVideosEdits,
+ 		service.GrokMediaEndpointVideosExtensions:
+ 		return true
+diff --git a/backend/internal/server/routes/gateway.go b/backend/internal/server/routes/gateway.go
+index b87e421..e521409 100644
+--- a/backend/internal/server/routes/gateway.go
++++ b/backend/internal/server/routes/gateway.go
+@@ -399,6 +399,11 @@ func RegisterGatewayRoutes(
+ 		rootRoute(http.MethodGet, prefix+"/contents/generations/tasks/:task_id", bodyLimit, h.OpenAIGateway.SeedanceTasks)
+ 		rootRoute(http.MethodDelete, prefix+"/contents/generations/tasks/:task_id", bodyLimit, h.OpenAIGateway.SeedanceTasks)
+ 	}
++	// Runway Dev API 兼容端点（网站订阅渠道，session 账号）。
++	rootRoute(http.MethodPost, "/v1/text_to_video", bodyLimit, h.OpenAIGateway.RunwayTasks)
++	rootRoute(http.MethodPost, "/v1/image_to_video", bodyLimit, h.OpenAIGateway.RunwayTasks)
++	rootRoute(http.MethodGet, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
++	rootRoute(http.MethodDelete, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
+ 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
+ 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
+ 	rootRoute(http.MethodPost, "/alpha/search", textBodyLimit, h.OpenAIGateway.AlphaSearch)
+diff --git a/backend/internal/service/account.go b/backend/internal/service/account.go
+index b533590..e9e3dd3 100644
+--- a/backend/internal/service/account.go
++++ b/backend/internal/service/account.go
+@@ -1958,6 +1958,13 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
+ 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
+ 			strings.TrimSpace(a.GetCredential("base_url")) != ""
+ 	}
++	// Runway 网站订阅：平台 runway + 会话型账号 + 端点能力勾选 runway +
++	// 凭据 access_token（网站 Bearer JWT）非空。默认不启用，避免请求误调度到其他账号。
++	if capability == OpenAIEndpointCapabilityRunway {
++		configured, _ := a.openAIEndpointCapabilitySet()
++		return configured["runway"] && a.Platform == PlatformRunway && a.Type == AccountTypeSession &&
++			strings.TrimSpace(a.GetCredential("access_token")) != ""
++	}
+ 	if capability == "" {
+ 		return true
+ 	}
+diff --git a/backend/internal/service/composite_platform_test.go b/backend/internal/service/composite_platform_test.go
+index fa8ff33..0d4ec83 100644
+--- a/backend/internal/service/composite_platform_test.go
++++ b/backend/internal/service/composite_platform_test.go
+@@ -251,7 +251,7 @@ func TestCompositeGroupSchedulerHasAllCanonicalPlatformBuckets(t *testing.T) {
+ 		platforms = append(platforms, platform)
+ 	}
+ 	require.ElementsMatch(t,
+-		[]string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe, PlatformCommandCode, PlatformCline},
++		[]string{PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOpenCodeGo, PlatformTypeSafe, PlatformCommandCode, PlatformCline, PlatformRunway},
+ 		platforms,
+ 	)
+ }
+diff --git a/backend/internal/service/domain_constants.go b/backend/internal/service/domain_constants.go
+index c1068de..20e0584 100644
+--- a/backend/internal/service/domain_constants.go
++++ b/backend/internal/service/domain_constants.go
+@@ -52,6 +52,8 @@ const (
+ 	PlatformTypeSafe    = domain.PlatformTypeSafe
+ 	PlatformCommandCode = domain.PlatformCommandCode
+ 	PlatformCline       = domain.PlatformCline
++	// PlatformRunway 是 Runway 网站订阅平台（app.runwayml.com）。
++	PlatformRunway      = domain.PlatformRunway
+ 	PlatformComposite   = domain.PlatformComposite
+ 	// PlatformKiro is retained for unsupported-platform threshold tests and legacy
+ 	// account rows. Scheduling-threshold evaluation never pauses kiro accounts.
+@@ -164,6 +166,8 @@ const (
+ 	AccountTypeUpstream       = domain.AccountTypeUpstream       // 上游透传类型账号（通过 Base URL + API Key 连接上游）
+ 	AccountTypeBedrock        = domain.AccountTypeBedrock        // AWS Bedrock 类型账号（通过 SigV4 签名或 API Key 连接 Bedrock，由 credentials.auth_mode 区分）
+ 	AccountTypeServiceAccount = domain.AccountTypeServiceAccount // Google Service Account 类型账号（用于 Vertex AI）
++	// AccountTypeSession 是订阅会话型账号（Runway 网站订阅，凭据为 Bearer JWT）。
++	AccountTypeSession = domain.AccountTypeSession
+ )
+ 
+ // Redeem type constants
+diff --git a/backend/internal/service/grok_media.go b/backend/internal/service/grok_media.go
+index 15ad534..becec1d 100644
+--- a/backend/internal/service/grok_media.go
++++ b/backend/internal/service/grok_media.go
+@@ -49,11 +49,12 @@ func (e GrokMediaEndpoint) RequiresRequestBody() bool {
+ }
+ 
+ func (e GrokMediaEndpoint) IsVideoLookupRequest() bool {
+-	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete
++	return e == GrokMediaEndpointVideoStatus || e == GrokMediaEndpointVideoContent || e == SeedanceEndpointStatus || e == SeedanceEndpointDelete ||
++		e == RunwayEndpointStatus || e == RunwayEndpointDelete || e == RunwayEndpointContent
+ }
+ 
+ func (e GrokMediaEndpoint) IsGenerationRequest() bool {
+-	if e == SeedanceEndpointCreate {
++	if e == SeedanceEndpointCreate || e == RunwayEndpointCreate {
+ 		return true
+ 	}
+ 	switch e {
+diff --git a/backend/internal/service/openai_gateway_usage.go b/backend/internal/service/openai_gateway_usage.go
+index c20361f..cbaa095 100644
+--- a/backend/internal/service/openai_gateway_usage.go
++++ b/backend/internal/service/openai_gateway_usage.go
+@@ -355,12 +355,21 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
+ 	// Async Grok video: always use the stable task id for dedup (status + content polls
+ 	// share one bill). Context-local client/local IDs would otherwise create a new row
+ 	// per poll if Redis claim is lost.
++	// Runway 任务同理，但去重键统一为 "runway:<id>"（与 handler/runway.go 的
++	// prepareRunwayCompletionBilling 一致），不得再套 "grok-video:" 前缀。
+ 	if result.VideoCount > 0 {
+-		if stable := StableGrokVideoBillingRequestID(firstNonEmpty(
++		taskID := firstNonEmpty(
+ 			strings.TrimPrefix(strings.TrimSpace(result.RequestID), "grok-video:"),
+ 			strings.TrimSpace(result.ResponseID),
+ 			strings.TrimPrefix(strings.TrimSpace(requestID), "grok-video:"),
+-		)); stable != "" {
++		)
++		var stable string
++		if strings.HasPrefix(taskID, "runway:") {
++			stable = StableRunwayBillingRequestID(taskID)
++		} else {
++			stable = StableGrokVideoBillingRequestID(taskID)
++		}
++		if stable != "" {
+ 			requestID = stable
+ 		}
+ 	}
+diff --git a/backend/internal/service/video_billing.go b/backend/internal/service/video_billing.go
+index 66a5b95..5c64948 100644
+--- a/backend/internal/service/video_billing.go
++++ b/backend/internal/service/video_billing.go
+@@ -12,8 +12,30 @@ import (
+ const (
+ 	VideoPriceFamilyGrokImagineVideo   = "grok-imagine-video"
+ 	VideoPriceFamilyGrokImagineVideo15 = "grok-imagine-video-1.5"
++	// Runway 网站订阅视频计费族（按网站 credits/秒换算，分组视频单价按族配置）。
++	VideoPriceFamilyRunwayGen45      = "runway-gen4.5"
++	VideoPriceFamilyRunwayGen4Turbo  = "runway-gen4-turbo"
++	VideoPriceFamilyRunwayGen4       = "runway-gen4"
++	VideoPriceFamilyRunwaySeedance25 = "runway-seedance-2-5"
+ )
+ 
++// CanonicalRunwayVideoPriceFamily normalizes Runway model names onto the
++// price-family keys stored in video_model_prices. Unknown models return "".
++func CanonicalRunwayVideoPriceFamily(model string) string {
++	switch strings.ToLower(strings.TrimSpace(model)) {
++	case RunwayModelGen45:
++		return VideoPriceFamilyRunwayGen45
++	case RunwayModelGen4Turbo:
++		return VideoPriceFamilyRunwayGen4Turbo
++	case RunwayModelGen4:
++		return VideoPriceFamilyRunwayGen4
++	case RunwayModelSeedance25:
++		return VideoPriceFamilyRunwaySeedance25
++	default:
++		return ""
++	}
++}
++
+ // CanonicalGrokImagineVideoPriceFamily normalizes model aliases / preview / legacy
+ // IDs onto the price-family keys stored in video_model_prices.
+ func CanonicalGrokImagineVideoPriceFamily(model string) string {
+@@ -76,6 +98,9 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
+ 			continue
+ 		}
+ 		family := CanonicalGrokImagineVideoPriceFamily(modelKey)
++		if family == "" {
++			family = CanonicalRunwayVideoPriceFamily(modelKey)
++		}
+ 		if family == "" {
+ 			key := strings.ToLower(strings.TrimSpace(modelKey))
+ 			switch key {
+@@ -136,6 +161,9 @@ func LookupVideoModelPrice(prices map[string]map[string]float64, model, resoluti
+ 		return nil
+ 	}
+ 	family := CanonicalGrokImagineVideoPriceFamily(model)
++	if family == "" {
++		family = CanonicalRunwayVideoPriceFamily(model)
++	}
+ 	if family == "" {
+ 		family = strings.ToLower(strings.TrimSpace(model))
+ 	}
+diff --git a/backend/internal/service/video_billing_resolution.go b/backend/internal/service/video_billing_resolution.go
+index 11782db..77290ca 100644
+--- a/backend/internal/service/video_billing_resolution.go
++++ b/backend/internal/service/video_billing_resolution.go
+@@ -10,6 +10,9 @@ const (
+ 
+ // xAI 视频生成按秒计费，duration 请求参数允许 1-15 秒；未指定时上游默认生成 8 秒。
+ // 计费时长必须与上游实际消耗对齐，否则用户可通过拉长 duration 套利（提交时长由用户控制）。
++// 注意：本组常量只属于 Grok 族（美元计费）。Runway 创建快照恒有 5 秒默认值
++// （ParseRunwayRequest 缺省 5 秒），其时长口径为 2–10 秒，见 runway.go 的
++// RunwayCreditsFor，不得把本组的 8 秒/1–15 秒套用到 Runway。
+ const (
+ 	VideoBillingMinDurationSeconds     = 1
+ 	VideoBillingMaxDurationSeconds     = 15
