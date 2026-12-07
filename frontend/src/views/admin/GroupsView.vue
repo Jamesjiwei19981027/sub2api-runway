@@ -527,16 +527,28 @@
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t("admin.groups.copyAccounts.title") }}
             </label>
-            <HelpTooltip :content="t('admin.groups.copyAccounts.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.copyAccounts.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 已选分组标签 -->
           <div
@@ -644,32 +656,43 @@
               {{ t("admin.groups.form.exclusive") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-              <p class="mb-2 text-xs font-medium">
-                {{ t("admin.groups.exclusiveTooltip.title") }}
-              </p>
-              <p class="mb-2 text-xs leading-relaxed text-gray-300">
-                {{ t("admin.groups.exclusiveTooltip.description") }}
-              </p>
-              <div class="rounded bg-gray-800 p-2 dark:bg-gray-700">
-                <p class="text-xs leading-relaxed text-gray-300">
-                  <span
-                    class="inline-flex items-center gap-1 text-primary-400"
-                    ><Icon name="lightbulb" size="xs" />
-                    {{ t("admin.groups.exclusiveTooltip.example") }}</span
-                  >
-                  {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
-                </p>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <!-- Tooltip Popover -->
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="mb-2 text-xs font-medium">
+                    {{ t("admin.groups.exclusiveTooltip.title") }}
+                  </p>
+                  <p class="mb-2 text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.exclusiveTooltip.description") }}
+                  </p>
+                  <div class="rounded bg-gray-800 p-2 dark:bg-gray-700">
+                    <p class="text-xs leading-relaxed text-gray-300">
+                      <span
+                        class="inline-flex items-center gap-1 text-primary-400"
+                        ><Icon name="lightbulb" size="xs" />
+                        {{ t("admin.groups.exclusiveTooltip.example") }}</span
+                      >
+                      {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
+                    </p>
+                  </div>
+                  <!-- Arrow -->
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
               </div>
-            </HelpTooltip>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="createForm.is_exclusive" />
@@ -1045,6 +1068,10 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t(videoPricingI18nKey("description")) }}
           </p>
+          <label v-if="createForm.platform === 'runway'" class="mb-4 flex items-center gap-2 text-sm">
+            <input v-model="createForm.allow_image_generation" type="checkbox" class="rounded border-gray-300" />
+            {{ t(videoPricingI18nKey("title")) }} · Runway
+          </label>
           <div class="mb-4">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -1116,17 +1143,49 @@
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
             </p>
-            <div class="mt-3 space-y-3">
+            <div
+              v-if="createForm.platform === 'runway' || createForm.platform === 'composite'"
+              class="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
+            >
+              <input
+                v-model="createVideoPriceSearch"
+                type="search"
+                :placeholder="runwayPricingUiText.searchPlaceholder"
+                class="input min-w-[12rem] flex-1 text-xs"
+              />
+              <div class="flex items-center gap-1.5">
+                <input
+                  v-model.number="createRunwayUsdPer100Credits"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  :placeholder="runwayPricingUiText.usdPer100Placeholder"
+                  class="input w-36 text-xs"
+                />
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
+                  @click="fillCreateRunwayPrices"
+                >
+                  {{ runwayPricingUiText.applyCreditsPricing }}
+                </button>
+              </div>
+            </div>
+            <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
               <div
-                v-for="family in videoModelPriceFamilyRows(createForm.video_model_prices)"
+                v-for="family in videoModelPriceFamilyRows(createForm.video_model_prices, createForm.platform, createVideoPriceSearch)"
                 :key="family.key"
-                class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_repeat(3,minmax(0,7rem))] sm:items-end"
+                class="grid gap-2 sm:items-end"
+                :class="videoModelPriceGridClass(family.key)"
               >
                 <div class="min-w-0 pb-1 font-mono text-xs text-gray-700 dark:text-gray-300">
-                  {{ family.label }}
+                  <div>{{ family.label }}</div>
+                  <div v-if="family.modelId && family.platform === 'runway'" class="truncate text-[11px] text-gray-400">
+                    {{ family.modelId }}
+                  </div>
                 </div>
                 <label
-                  v-for="resolution in grokVideoPriceResolutions"
+                  v-for="resolution in videoModelPriceResolutions(family.key)"
                   :key="resolution.key"
                   class="block"
                 >
@@ -1267,16 +1326,28 @@
               {{ t("admin.groups.supportedScopes.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.supportedScopes.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.supportedScopes.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="space-y-2">
             <label class="flex items-center gap-2 cursor-pointer">
@@ -1328,16 +1399,28 @@
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t("admin.groups.mcpXml.title") }}
             </label>
-            <HelpTooltip :content="t('admin.groups.mcpXml.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.mcpXml.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="createForm.mcp_xml_inject" />
@@ -1358,16 +1441,28 @@
               {{ t("admin.groups.claudeCode.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.claudeCode.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.claudeCode.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="createForm.claude_code_only" />
@@ -1871,16 +1966,28 @@
               {{ t("admin.groups.modelRouting.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.modelRouting.tooltip')" width-class="w-80">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-80 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.modelRouting.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 启用开关 -->
           <div class="flex items-center gap-3 mb-3">
@@ -2121,16 +2228,28 @@
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t("admin.groups.copyAccounts.title") }}
             </label>
-            <HelpTooltip :content="t('admin.groups.copyAccounts.tooltipEdit')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.copyAccounts.tooltipEdit") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 已选分组标签 -->
           <div
@@ -2235,32 +2354,43 @@
               {{ t("admin.groups.form.exclusive") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-              <p class="mb-2 text-xs font-medium">
-                {{ t("admin.groups.exclusiveTooltip.title") }}
-              </p>
-              <p class="mb-2 text-xs leading-relaxed text-gray-300">
-                {{ t("admin.groups.exclusiveTooltip.description") }}
-              </p>
-              <div class="rounded bg-gray-800 p-2 dark:bg-gray-700">
-                <p class="text-xs leading-relaxed text-gray-300">
-                  <span
-                    class="inline-flex items-center gap-1 text-primary-400"
-                    ><Icon name="lightbulb" size="xs" />
-                    {{ t("admin.groups.exclusiveTooltip.example") }}</span
-                  >
-                  {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
-                </p>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <!-- Tooltip Popover -->
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="mb-2 text-xs font-medium">
+                    {{ t("admin.groups.exclusiveTooltip.title") }}
+                  </p>
+                  <p class="mb-2 text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.exclusiveTooltip.description") }}
+                  </p>
+                  <div class="rounded bg-gray-800 p-2 dark:bg-gray-700">
+                    <p class="text-xs leading-relaxed text-gray-300">
+                      <span
+                        class="inline-flex items-center gap-1 text-primary-400"
+                        ><Icon name="lightbulb" size="xs" />
+                        {{ t("admin.groups.exclusiveTooltip.example") }}</span
+                      >
+                      {{ t("admin.groups.exclusiveTooltip.exampleContent") }}
+                    </p>
+                  </div>
+                  <!-- Arrow -->
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
               </div>
-            </HelpTooltip>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="editForm.is_exclusive" />
@@ -2641,6 +2771,10 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t(videoPricingI18nKey("description")) }}
           </p>
+          <label v-if="editForm.platform === 'runway'" class="mb-4 flex items-center gap-2 text-sm">
+            <input v-model="editForm.allow_image_generation" type="checkbox" class="rounded border-gray-300" />
+            {{ t(videoPricingI18nKey("title")) }} · Runway
+          </label>
           <div class="mb-4">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -2712,17 +2846,49 @@
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
             </p>
-            <div class="mt-3 space-y-3">
+            <div
+              v-if="editForm.platform === 'runway' || editForm.platform === 'composite'"
+              class="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
+            >
+              <input
+                v-model="editVideoPriceSearch"
+                type="search"
+                :placeholder="runwayPricingUiText.searchPlaceholder"
+                class="input min-w-[12rem] flex-1 text-xs"
+              />
+              <div class="flex items-center gap-1.5">
+                <input
+                  v-model.number="editRunwayUsdPer100Credits"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  :placeholder="runwayPricingUiText.usdPer100Placeholder"
+                  class="input w-36 text-xs"
+                />
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
+                  @click="fillEditRunwayPrices"
+                >
+                  {{ runwayPricingUiText.applyCreditsPricing }}
+                </button>
+              </div>
+            </div>
+            <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
               <div
-                v-for="family in videoModelPriceFamilyRows(editForm.video_model_prices)"
+                v-for="family in videoModelPriceFamilyRows(editForm.video_model_prices, editForm.platform, editVideoPriceSearch)"
                 :key="family.key"
-                class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_repeat(3,minmax(0,7rem))] sm:items-end"
+                class="grid gap-2 sm:items-end"
+                :class="videoModelPriceGridClass(family.key)"
               >
                 <div class="min-w-0 pb-1 font-mono text-xs text-gray-700 dark:text-gray-300">
-                  {{ family.label }}
+                  <div>{{ family.label }}</div>
+                  <div v-if="family.modelId && family.platform === 'runway'" class="truncate text-[11px] text-gray-400">
+                    {{ family.modelId }}
+                  </div>
                 </div>
                 <label
-                  v-for="resolution in grokVideoPriceResolutions"
+                  v-for="resolution in videoModelPriceResolutions(family.key)"
                   :key="resolution.key"
                   class="block"
                 >
@@ -2863,16 +3029,28 @@
               {{ t("admin.groups.supportedScopes.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.supportedScopes.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.supportedScopes.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="space-y-2">
             <label class="flex items-center gap-2 cursor-pointer">
@@ -2924,16 +3102,28 @@
             <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
               {{ t("admin.groups.mcpXml.title") }}
             </label>
-            <HelpTooltip :content="t('admin.groups.mcpXml.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.mcpXml.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="editForm.mcp_xml_inject" />
@@ -2954,16 +3144,28 @@
               {{ t("admin.groups.claudeCode.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.claudeCode.tooltip')" width-class="w-72">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.claudeCode.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <Toggle v-model="editForm.claude_code_only" />
@@ -3476,16 +3678,28 @@
               {{ t("admin.groups.modelRouting.title") }}
             </label>
             <!-- Help Tooltip -->
-            <HelpTooltip :content="t('admin.groups.modelRouting.tooltip')" width-class="w-80">
-              <template #trigger>
-                <Icon
-                  name="questionCircle"
-                  size="sm"
-                  :stroke-width="2"
-                  class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-                />
-              </template>
-            </HelpTooltip>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-80 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t("admin.groups.modelRouting.tooltip") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 启用开关 -->
           <div class="flex items-center gap-3 mb-3">
@@ -4205,7 +4419,6 @@ import TablePageLayout from "@/components/layout/TablePageLayout.vue";
 import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import Toggle from "@/components/common/Toggle.vue";
-import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -4288,10 +4501,12 @@ import {
   videoPricingI18nKey,
 } from "./groupsImagePricing";
 import {
+  applyRunwayCreditsPricing,
   createVideoModelPricesForm,
-  grokVideoPriceResolutions,
   serializeVideoModelPrices,
   videoModelPriceFamilyRows,
+  videoModelPriceGridClass,
+  videoModelPriceResolutions,
 } from "./groupsVideoModelPricing";
 
 const supportsLivePlatform = (platform: string): boolean =>
@@ -4368,7 +4583,33 @@ const groupPricingToAPI = (
       time_pricing: null,
     }));
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+
+const createVideoPriceSearch = ref("");
+const editVideoPriceSearch = ref("");
+const createRunwayUsdPer100Credits = ref<number | null>(1);
+const editRunwayUsdPer100Credits = ref<number | null>(1);
+const runwayPricingUiText = computed(() =>
+  locale.value.startsWith("zh")
+    ? {
+        searchPlaceholder: "筛选模型（如 seedance / kling / veo / gen4 / wan）...",
+        usdPer100Placeholder: "USD / 100 积分",
+        applyCreditsPricing: "按积分单价一键填充",
+      }
+    : {
+        searchPlaceholder: "Filter models (e.g. seedance / kling / veo / gen4)...",
+        usdPer100Placeholder: "USD / 100 credits",
+        applyCreditsPricing: "Fill by credits rate",
+      },
+);
+const fillCreateRunwayPrices = () => {
+  if (createRunwayUsdPer100Credits.value === null) return;
+  applyRunwayCreditsPricing(createForm.video_model_prices, createRunwayUsdPer100Credits.value);
+};
+const fillEditRunwayPrices = () => {
+  if (editRunwayUsdPer100Credits.value === null) return;
+  applyRunwayCreditsPricing(editForm.video_model_prices, editRunwayUsdPer100Credits.value);
+};
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const onboardingStore = useOnboardingStore();
@@ -4818,7 +5059,6 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
   enabled: false,
   account_ids: [],
   fallback_to_scheduler: false,
-  keep_hidden_auto_modes: false,
 });
 const editCodexManifestConfig = ref<CodexModelsManifestConfig>(createCodexManifestDefaults());
 const editCodexManifestAccountNames = ref<Record<number, string>>({});
@@ -6097,7 +6337,6 @@ const handleEdit = async (group: AdminGroup) => {
     enabled: savedCodexManifestConfig.enabled ?? false,
     account_ids: [...(savedCodexManifestConfig.account_ids ?? [])],
     fallback_to_scheduler: savedCodexManifestConfig.fallback_to_scheduler ?? false,
-    keep_hidden_auto_modes: savedCodexManifestConfig.keep_hidden_auto_modes ?? false,
   };
   editCodexManifestAccountNames.value = {};
   for (const id of editCodexManifestConfig.value.account_ids) {
@@ -6251,7 +6490,6 @@ const handleUpdateGroup = async () => {
               enabled: editCodexManifestConfig.value.enabled,
               account_ids: [...editCodexManifestConfig.value.account_ids],
               fallback_to_scheduler: editCodexManifestConfig.value.fallback_to_scheduler,
-              keep_hidden_auto_modes: editCodexManifestConfig.value.keep_hidden_auto_modes ?? false,
             }
           : createCodexManifestDefaults(),
       supported_model_scopes: normalizeSupportedModelScopesForPlatform(

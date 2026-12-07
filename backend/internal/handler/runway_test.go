@@ -1,0 +1,174 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+func TestRunwayNormalizeInboundEndpoint(t *testing.T) {
+	require.Equal(t, EndpointRunwayTextToVideo, NormalizeInboundEndpoint("/v1/text_to_video"))
+	require.Equal(t, EndpointRunwayImageToVideo, NormalizeInboundEndpoint("/v1/image_to_video"))
+	require.Equal(t, EndpointRunwayTasks, NormalizeInboundEndpoint("/v1/tasks/runway:12345"))
+	require.Equal(t, EndpointRunwayTasks, NormalizeInboundEndpoint("/v1/tasks"))
+}
+
+func TestWriteRunwayModelsListReturnsAllModelsInOpenAIFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+
+	ids := defaultModelIDsForPlatform(service.PlatformRunway)
+	require.Len(t, ids, 41)
+
+	writeModelsList(c, service.PlatformRunway, ids)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID          string `json:"id"`
+			Object      string `json:"object"`
+			OwnedBy     string `json:"owned_by"`
+			Type        string `json:"type"`
+			DisplayName string `json:"display_name"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, "list", resp.Object)
+	require.Len(t, resp.Data, 41)
+
+	seen := make(map[string]string, len(resp.Data))
+	for _, m := range resp.Data {
+		require.Equal(t, "model", m.Object)
+		require.Equal(t, "runway", m.OwnedBy)
+		require.Equal(t, "model", m.Type)
+		require.NotEmpty(t, m.DisplayName)
+		seen[m.ID] = m.DisplayName
+	}
+	require.Equal(t, "Seedance 2.5", seen[service.RunwayModelSeedance25])
+	require.Equal(t, "Kling 4.0", seen[service.RunwayModelKling4])
+	require.Equal(t, "Gen-4.5", seen[service.RunwayModelGen45])
+	require.Equal(t, "Veo 3.1", seen[service.RunwayModelVeo31])
+	require.Equal(t, "FLUX 3 Video", seen[service.RunwayModelFlux3Video])
+}
+
+func TestRunwayDispatchAndBridgeRequestBuilders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	runwayKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformRunway}}
+	openAIKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformOpenAI}}
+	compositeKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformComposite}}
+
+	cRunway, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cRunway.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	for _, spec := range service.AllRunwayModelSpecs() {
+		require.True(t, shouldDispatchRunwayVideo(cRunway, runwayKey, spec.ID), "model=%s", spec.ID)
+		require.True(t, shouldHandleVideoResponsesBridge(cRunway, runwayKey, spec.ID), "model=%s", spec.ID)
+	}
+	require.False(t, shouldDispatchRunwayVideo(cRunway, runwayKey, "gpt-5"))
+
+	// OpenAI group keeps seedance-2-5 on Ark SeedanceTasks, never Runway.
+	cOpenAI, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cOpenAI.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	require.False(t, shouldDispatchRunwayVideo(cOpenAI, openAIKey, service.RunwayModelSeedance25))
+	require.True(t, shouldHandleVideoResponsesBridge(cOpenAI, openAIKey, service.RunwayModelSeedance25))
+	require.False(t, shouldHandleVideoResponsesBridge(cOpenAI, openAIKey, service.RunwayModelKling4))
+
+	// Composite group resolves all Runway models to PlatformRunway via DetectModelPlatform.
+	cComp, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cComp.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ensureCompositeTargetPlatform(cComp, compositeKey, service.RunwayModelGen45)
+	require.True(t, shouldDispatchRunwayVideo(cComp, compositeKey, service.RunwayModelGen45))
+	require.True(t, openAICompatibleTextTargetAllowed(cComp, compositeKey, service.RunwayModelGen45))
+
+	// Responses prompt + image extraction + optional video fields forwarding.
+	respBody := []byte(`{
+		"model": "kling_4",
+		"input": [{"role": "user", "content": [
+			{"type": "input_text", "text": "Sunset over Tokyo"},
+			{"type": "input_image", "image_url": "https://cdn.example.com/frame.png"}
+		]}],
+		"duration": 5,
+		"resolution": "1080p",
+		"aspect_ratio": "9:16",
+		"generate_audio": false,
+		"hdr": true
+	}`)
+	prompt, img := extractResponsesPromptAndImage(gjson.GetBytes(respBody, "input"))
+	require.Equal(t, "Sunset over Tokyo", prompt)
+	require.Equal(t, "https://cdn.example.com/frame.png", img)
+
+	createPath, req := buildRunwayBridgeRequest(respBody, "kling_4", prompt, img)
+	require.Equal(t, EndpointRunwayImageToVideo, createPath)
+	require.Equal(t, "kling_4", req["model"])
+	require.Equal(t, "Sunset over Tokyo", req["prompt_text"])
+	require.Equal(t, "https://cdn.example.com/frame.png", req["prompt_image"])
+	require.Equal(t, 5, req["duration"])
+	require.Equal(t, "1080p", req["resolution"])
+	require.Equal(t, "9:16", req["ratio"])
+	require.Equal(t, false, req["generate_audio"])
+	require.Equal(t, true, req["hdr"])
+
+	// Chat Completions extraction (multimodal + text-only).
+	chatBody := []byte(`{
+		"model": "veo3_1",
+		"messages": [
+			{"role": "system", "content": "ignore"},
+			{"role": "user", "content": [
+				{"type": "text", "text": "Cinematic drone shot"},
+				{"type": "image_url", "image_url": {"url": "https://cdn.example.com/start.jpg"}}
+			]}
+		],
+		"duration_seconds": 8,
+		"resolution": "1080p"
+	}`)
+	chatPrompt, chatImg := extractChatPromptAndImage(gjson.GetBytes(chatBody, "messages"))
+	require.Equal(t, "Cinematic drone shot", chatPrompt)
+	require.Equal(t, "https://cdn.example.com/start.jpg", chatImg)
+	chatPath, chatReq := buildRunwayBridgeRequest(chatBody, "veo3_1", chatPrompt, chatImg)
+	require.Equal(t, EndpointRunwayImageToVideo, chatPath)
+	require.Equal(t, 8, chatReq["duration"])
+	require.Equal(t, "1080p", chatReq["resolution"])
+}
+
+func TestRunwayTasksImageToVideoValidationAndDelete501(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{
+		runwayVideo:         &service.RunwayVideoService{},
+		billingCacheService: &service.BillingCacheService{},
+	}
+	groupID := int64(9)
+	key := &service.APIKey{
+		ID: 1, UserID: 2, User: &service.User{ID: 2, Balance: 100},
+		GroupID: &groupID,
+		Group:   &service.Group{ID: groupID, Platform: service.PlatformRunway},
+	}
+
+	// DELETE remains 501 Not Implemented.
+	wDel := httptest.NewRecorder()
+	cDel, _ := gin.CreateTestContext(wDel)
+	cDel.Request = httptest.NewRequest(http.MethodDelete, "/v1/tasks/runway:abc", nil)
+	cDel.Set(string(middleware.ContextKeyAPIKey), key)
+	h.RunwayTasks(cDel)
+	require.Equal(t, http.StatusNotImplemented, wDel.Code)
+
+	// POST /v1/image_to_video is no longer 501; without image it returns 400.
+	wI2V := httptest.NewRecorder()
+	cI2V, _ := gin.CreateTestContext(wI2V)
+	cI2V.Request = httptest.NewRequest(http.MethodPost, "/v1/image_to_video", strings.NewReader(`{"model":"gen4_turbo","prompt":"waves"}`))
+	cI2V.Request.Header.Set("Content-Type", "application/json")
+	cI2V.Set(string(middleware.ContextKeyAPIKey), key)
+	h.RunwayTasks(cI2V)
+	require.Equal(t, http.StatusBadRequest, wI2V.Code, wI2V.Body.String())
+	require.Contains(t, wI2V.Body.String(), "prompt_image or image_url is required")
+}

@@ -83,9 +83,7 @@ func RegisterGatewayRoutes(
 		dispatchCodexModelsGateway(c, h.OpenAIGateway.CodexModels, h.Gateway.CodexModels)
 	}
 	modelsHandler := func(c *gin.Context) {
-		// The download UI selects the manifest format without pinning a client
-		// version; the service then uses its automatically maintained identity.
-		if c.Query("format") == "codex" || c.Query("client_version") != "" {
+		if c.Query("client_version") != "" {
 			codexModelsHandler(c)
 			return
 		}
@@ -111,10 +109,15 @@ func RegisterGatewayRoutes(
 		}
 	}
 	videoGenerationHandler := func(c *gin.Context) {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformRunway {
+			h.OpenAIGateway.RunwayTasks(c)
+			return
+		}
 		// Video status/content lookups below already allow Composite groups; keep
-		// task creation aligned so composite keys that route to Grok accounts can
-		// submit video generation jobs.
-		if platform := getGroupPlatform(c); platform == service.PlatformGrok || platform == service.PlatformComposite {
+		// task creation aligned so composite keys that route to Grok/Runway accounts
+		// can submit video generation jobs.
+		if platform == service.PlatformGrok || platform == service.PlatformComposite {
 			h.OpenAIGateway.GrokVideoGeneration(c)
 			return
 		}
@@ -127,10 +130,15 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoStatusHandler := func(c *gin.Context) {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformRunway {
+			h.OpenAIGateway.RunwayTasks(c)
+			return
+		}
 		// Video status requests do not carry a model, so composite groups cannot
 		// be resolved by compositeTargetPlatformMiddleware. Route them through
 		// the Grok handler and let scheduler/account selection enforce capacity.
-		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformComposite {
+		if platform == service.PlatformGrok || platform == service.PlatformComposite {
 			h.OpenAIGateway.GrokVideoStatus(c)
 			return
 		}
@@ -224,9 +232,8 @@ func RegisterGatewayRoutes(
 		// locally, and Anthropic-compatible platforms retain their existing path.
 		gateway.POST("/messages/count_tokens", countTokensHandler)
 		// Codex CLI / Codex app refresh their model picker from the provider's
-		// /models endpoint with client_version (client negotiation) or
-		// format=codex (automatic download catalog). Other clients keep the
-		// OpenAI-style list.
+		// /models endpoint with a client_version query and expect the ChatGPT
+		// Codex manifest format; other clients keep the OpenAI-style list.
 		gateway.GET("/models", modelsHandler)
 		// Single-model discovery never selects the Codex client_version manifest.
 		gateway.GET("/models/:model", h.Gateway.Models)

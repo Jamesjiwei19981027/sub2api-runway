@@ -286,11 +286,6 @@ export default {
     ccsClientSelect: {
       title: '选择客户端',
       description: '请选择您要导入到 CC-Switch 的客户端类型：',
-      transportTitle: '选择 Codex 传输方式',
-      codexHttp: 'Codex CLI (HTTP)',
-      codexHttpDesc: '使用 HTTP 流式传输',
-      codexWebSocket: 'Codex CLI (WebSocket)',
-      codexWebSocketDesc: '需要网关及所用反向代理支持 WebSocket',
       claudeCode: 'Claude Code',
       claudeCodeDesc: '导入为 Claude Code 配置',
       geminiCli: 'Gemini CLI',
@@ -382,7 +377,6 @@ export default {
     model: '模型',
     requestedModel: '请求',
     upstreamModel: '上游',
-    responseModel: '实际响应模型',
 	  sentUpstreamModel: '发往上游',
 	  upstreamResponseModel: '上游响应',
 	  upstreamModelMismatch: '上游响应模型不一致',
@@ -461,7 +455,6 @@ export default {
     original: '原始',
     billed: '计费',
     noRecords: '未找到使用记录，请尝试调整筛选条件。',
-    statsUnavailable: '用量统计暂不可用',
     failedToLoad: '加载使用记录失败',
     noDataToExport: '没有可导出的数据',
     exportSuccess: '使用数据导出成功',
@@ -770,6 +763,17 @@ export default {
       line3: '返利额度可随时转入账户余额。',
       line4: '新产生的返利需要经过冻结期后才能提现。'
     }
+  },
+
+  liandongRecharge: {
+    chooseAmount: '选择充值档位',
+    balanceLabel: 'Dumisy 站内额度',
+    guide: '在链动付款并领取兑换码，回 Dumisy 兑换后到账。',
+    openShop: '打开链动店铺',
+    buy: '前往购买',
+    buyAmount: '前往链动购买 {amount} 元档',
+    redeem: '兑换已有的码',
+    stockNote: '库存和实付金额以链动商品页为准。'
   },
 
   // Redeem

@@ -12,28 +12,57 @@ import (
 const (
 	VideoPriceFamilyGrokImagineVideo   = "grok-imagine-video"
 	VideoPriceFamilyGrokImagineVideo15 = "grok-imagine-video-1.5"
-	// Runway 网站订阅视频计费族（按网站 credits/秒换算，分组视频单价按族配置）。
-	VideoPriceFamilyRunwayGen45      = "runway-gen4.5"
-	VideoPriceFamilyRunwayGen4Turbo  = "runway-gen4-turbo"
-	VideoPriceFamilyRunwayGen4       = "runway-gen4"
-	VideoPriceFamilyRunwaySeedance25 = "runway-seedance-2-5"
+	// Runway 网站订阅视频计费族（覆盖官网全部 41 个视频模型，分组视频单价按族×分辨率配置）。
+	VideoPriceFamilyRunwayGen45                = "runway-gen4.5"
+	VideoPriceFamilyRunwayGen4Turbo            = "runway-gen4-turbo"
+	VideoPriceFamilyRunwayGen4                 = "runway-gen4"
+	VideoPriceFamilyRunwaySeedance25           = "runway-seedance-2-5"
+	VideoPriceFamilyRunwaySeedance25Flash      = "runway-seedance-2-5-flash"
+	VideoPriceFamilyRunwaySeedance2            = "runway-seedance-2"
+	VideoPriceFamilyRunwaySeedance2Fast        = "runway-seedance-2-fast"
+	VideoPriceFamilyRunwaySeedance2Mini        = "runway-seedance-2-mini"
+	VideoPriceFamilyRunwayKling4               = "runway-kling-4"
+	VideoPriceFamilyRunwayKling4Flash          = "runway-kling-4-flash"
+	VideoPriceFamilyRunwayKling30Turbo         = "runway-kling-3-0-turbo"
+	VideoPriceFamilyRunwayKling30Standard      = "runway-kling-3-0-standard"
+	VideoPriceFamilyRunwayKling30Pro           = "runway-kling-3-0-pro"
+	VideoPriceFamilyRunwayKling304K            = "runway-kling-3-0-4k"
+	VideoPriceFamilyRunwayKlingO3Standard      = "runway-kling-o3-standard"
+	VideoPriceFamilyRunwayKlingO3Pro           = "runway-kling-o3-pro"
+	VideoPriceFamilyRunwayKlingO34K            = "runway-kling-o3-4k"
+	VideoPriceFamilyRunwayKling26Pro           = "runway-kling-2-6-pro"
+	VideoPriceFamilyRunwayKling25TurboPro      = "runway-kling-2-5-turbo-pro"
+	VideoPriceFamilyRunwayKling25TurboStandard = "runway-kling-2-5-turbo-standard"
+	VideoPriceFamilyRunwayVeo31                = "runway-veo3-1"
+	VideoPriceFamilyRunwayGeminiOmni12Flash    = "runway-gemini-omni-1-2-flash"
+	VideoPriceFamilyRunwayGeminiOmni11Flash    = "runway-gemini-omni-1-1-flash"
+	VideoPriceFamilyRunwayGeminiOmniFlash      = "runway-gemini-omni-flash"
+	VideoPriceFamilyRunwayHappyWan             = "runway-happywan"
+	VideoPriceFamilyRunwayHappyWanPrime        = "runway-happywan-prime"
+	VideoPriceFamilyRunwayWan30                = "runway-wan-3-0"
+	VideoPriceFamilyRunwayWan30Prime           = "runway-wan-3-0-prime"
+	VideoPriceFamilyRunwayHappyHorse10         = "runway-happyhorse-1-0"
+	VideoPriceFamilyRunwayWan26                = "runway-wan-2-6"
+	VideoPriceFamilyRunwayWan26Flash           = "runway-wan-2-6-flash"
+	VideoPriceFamilyRunwayXAIVideo15           = "runway-xai-video-1-5"
+	VideoPriceFamilyRunwayXAIVideo15Lite       = "runway-xai-video-1-5-lite"
+	VideoPriceFamilyRunwayXAIVideo             = "runway-xai-video"
+	VideoPriceFamilyRunwayMinimaxH3            = "runway-minimax-hailuo-3-0"
+	VideoPriceFamilyRunwayMinimaxH3Highspeed   = "runway-minimax-h3-highspeed"
+	VideoPriceFamilyRunwayMinimaxH3Lite        = "runway-minimax-h3-lite"
+	VideoPriceFamilyRunwayMinimaxH3Max         = "runway-minimax-h3-max"
+	VideoPriceFamilyRunwayLTX25Pro             = "runway-ltx-2-5-pro"
+	VideoPriceFamilyRunwayLTX25Fast            = "runway-ltx-2-5-fast"
+	VideoPriceFamilyRunwayFlux3Video           = "runway-flux-3-video"
 )
 
 // CanonicalRunwayVideoPriceFamily normalizes Runway model names onto the
 // price-family keys stored in video_model_prices. Unknown models return "".
 func CanonicalRunwayVideoPriceFamily(model string) string {
-	switch strings.ToLower(strings.TrimSpace(model)) {
-	case RunwayModelGen45:
-		return VideoPriceFamilyRunwayGen45
-	case RunwayModelGen4Turbo:
-		return VideoPriceFamilyRunwayGen4Turbo
-	case RunwayModelGen4:
-		return VideoPriceFamilyRunwayGen4
-	case RunwayModelSeedance25:
-		return VideoPriceFamilyRunwaySeedance25
-	default:
-		return ""
+	if spec, ok := LookupRunwayModelSpec(model); ok {
+		return spec.PriceFamily
 	}
+	return ""
 }
 
 // CanonicalGrokImagineVideoPriceFamily normalizes model aliases / preview / legacy
@@ -127,7 +156,7 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 			if price < 0 {
 				continue
 			}
-			tier, ok := LookupVideoBillingResolution(tierKey)
+			tier, ok := lookupVideoModelResolution(family, tierKey)
 			if !ok {
 				slog.Warn("video_model_prices_unknown_resolution_dropped",
 					"model_key", modelKey,
@@ -155,6 +184,16 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 	return out
 }
 
+func lookupVideoModelResolution(family, resolution string) (string, bool) {
+	if spec, ok := LookupRunwayModelByPriceFamily(family); ok {
+		if strings.TrimSpace(resolution) == "" {
+			return "", false
+		}
+		return NormalizeRunwayResolution(spec, resolution)
+	}
+	return LookupVideoBillingResolution(resolution)
+}
+
 // LookupVideoModelPrice returns a per-second price from a model×resolution map, or nil.
 func LookupVideoModelPrice(prices map[string]map[string]float64, model, resolution string) *float64 {
 	if len(prices) == 0 {
@@ -174,7 +213,13 @@ func LookupVideoModelPrice(prices map[string]map[string]float64, model, resoluti
 	if !ok || len(tierPrices) == 0 {
 		return nil
 	}
-	tier := NormalizeVideoBillingResolutionOrDefault(resolution)
+	tier, ok := lookupVideoModelResolution(family, resolution)
+	if !ok {
+		if _, isRunway := LookupRunwayModelByPriceFamily(family); isRunway {
+			return nil
+		}
+		tier = VideoBillingResolution480P
+	}
 	if price, ok := tierPrices[tier]; ok {
 		p := price
 		return &p

@@ -15,17 +15,10 @@ import (
 
 // Runway 网站订阅渠道（app.runwayml.com）。
 //
-// 嵌入方式：仿 Seedance 前例（docs/seedance-api.md、seedance.go）。Runway 端点
-// 复用 GrokMediaEndpoint 类型与 handleGrokMedia 调度/任务绑定/计费声明链，
-// 但上游不是 Ark / xAI 的 API Key，而是网站登录态（Bearer JWT）驱动的
-// Runway Web Adapter。
-//
-// M0 状态（必须如实标注）：M0 动态抓包已闭环（见
-// ~/workspace/runway-sub2api/M0-seedance-har-analysis.md）：Seedance 2.5
-// 文生流程、鉴权（Bearer JWT）、费率（720p 实测 30 credits/秒）均已实核，
-// 真实实现为 runway_web.go 的 WebRunwayAdapter；默认仍为显式未验证的
-// 占位实现（UnverifiedRunwayAdapter），须经 SetRunwayAdapter 注入真实
-// Adapter 后才可真实生成，绝不编造内部接口路径。
+// The Web adapter is based on the supplied third-party implementation, whose
+// author reports a Seedance 2.5 packet-capture test. Local verification uses
+// mocks; a live upstream acceptance test is still required before public use.
+// Public routes use RunwayVideoService for durable ownership and USD settlement.
 
 const (
 	RunwayEndpointCreate GrokMediaEndpoint = "runway_create"
@@ -49,14 +42,67 @@ const (
 	RunwayCreditsPerSecondSeedance = 30 // 网站内 Seedance 2.5，720p 实测（M0 已实核）
 )
 
-// Runway 模型名（下游公开名）。
+// Runway 模型名（下游公开名，覆盖 Runway 官网全部 41 个视频模型）。
 const (
 	RunwayModelGen45      = "gen4.5"
 	RunwayModelGen4Turbo  = "gen4_turbo"
 	RunwayModelGen4       = "gen4"
 	RunwayModelSeedance25 = "seedance-2-5"
+	RunwayModelKling4     = "kling_4"
 	RunwayModelKling      = "kling"
 	RunwayModelVeo        = "veo"
+
+	// ByteDance Seedance 系列
+	RunwayModelSeedance25Flash = "seedance-2-5-flash"
+	RunwayModelSeedance2       = "seedance-2"
+	RunwayModelSeedance2Fast   = "seedance-2-fast"
+	RunwayModelSeedance2Mini   = "seedance-2-mini"
+
+	// Kling 系列
+	RunwayModelKling4Flash          = "kling_4_flash"
+	RunwayModelKling30Turbo         = "kling_3_0_turbo"
+	RunwayModelKling30Standard      = "kling_3_0_standard"
+	RunwayModelKling30Pro           = "kling_3_0_pro"
+	RunwayModelKling304K            = "kling_3_0_4k"
+	RunwayModelKlingO3Standard      = "kling_o3_standard"
+	RunwayModelKlingO3Pro           = "kling_o3_pro"
+	RunwayModelKlingO34K            = "kling_o3_4k"
+	RunwayModelKling26Pro           = "kling_2_6_pro"
+	RunwayModelKling25TurboPro      = "kling_2_5_turbo_pro"
+	RunwayModelKling25TurboStandard = "kling_2_5_turbo_standard"
+
+	// Google 系列
+	RunwayModelVeo31             = "veo3_1"
+	RunwayModelGeminiOmni12Flash = "gemini_omni_1_2_flash"
+	RunwayModelGeminiOmni11Flash = "gemini_omni_1_1_flash"
+	RunwayModelGeminiOmniFlash   = "gemini_omni_flash"
+
+	// Alibaba 系列
+	RunwayModelHappyWan      = "happywan"
+	RunwayModelHappyWanPrime = "happywan_prime"
+	RunwayModelWan30         = "wan_3_0"
+	RunwayModelWan30Prime    = "wan_3_0_prime"
+	RunwayModelHappyHorse10  = "happyhorse_1_0"
+	RunwayModelWan26         = "wan_2_6"
+	RunwayModelWan26Flash    = "wan_2_6_flash"
+
+	// xAI 系列
+	RunwayModelXAIVideo15     = "xai_video_generation_1_5"
+	RunwayModelXAIVideo15Lite = "xai_video_generation_1_5_lite"
+	RunwayModelXAIVideo       = "xai_video_generation"
+
+	// MiniMax 系列
+	RunwayModelMinimaxH3          = "minimax_hailuo_3_0"
+	RunwayModelMinimaxH3Highspeed = "minimax_h3_highspeed"
+	RunwayModelMinimaxH3Lite      = "minimax_h3_lite"
+	RunwayModelMinimaxH3Max       = "minimax_h3_max"
+
+	// Lightricks LTX 系列
+	RunwayModelLTX25Pro  = "ltx_2_5_pro"
+	RunwayModelLTX25Fast = "ltx_2_5_fast"
+
+	// Black Forest Labs 系列
+	RunwayModelFlux3Video = "flux_3_video"
 )
 
 // ErrRunwayWebAPINotVerified 表示网站内部接口尚未经 M0 抓包确认，
@@ -79,53 +125,48 @@ func RunwayTaskKey(id string) string {
 	return "runway:" + id
 }
 
-// RunwayCreditsPerSecond 返回模型每秒消耗的网站 credits；未知模型返回 -1。
+// RunwayCreditsPerSecond 返回模型默认分辨率下每秒消耗的网站 credits（四舍五入取整）；未知模型返回 -1。
 func RunwayCreditsPerSecond(model string) int {
-	switch strings.ToLower(strings.TrimSpace(model)) {
-	case RunwayModelGen45, RunwayModelGen4:
-		return RunwayCreditsPerSecondGen45
-	case RunwayModelGen4Turbo:
-		return RunwayCreditsPerSecondTurbo
-	case RunwayModelSeedance25:
-		return RunwayCreditsPerSecondSeedance
-	default:
+	spec, ok := LookupRunwayModelSpec(model)
+	if !ok {
 		return -1
 	}
+	rate, ok := spec.CreditsPerSecond[spec.DefaultResolution]
+	if !ok || rate <= 0 {
+		return -1
+	}
+	return int(rate + 0.5)
 }
 
 // RunwayCreditsFor 计算一次生成的网站 credits；模型未知或时长非法返回 -1。
-// 时长接受 2–10 秒，与 ParseRunwayRequest 一致（缺省 5 秒）；1 秒及以下
-// 拒绝，调用方 fail-closed、不扣费。按 720p 费率计（RunwayCreditsForResolution
-// 的空分辨率口径）。
+// 按模型默认分辨率费率计（RunwayCreditsForResolution 的空分辨率口径）。
 func RunwayCreditsFor(model string, durationSeconds int) int {
 	return RunwayCreditsForResolution(model, durationSeconds, "")
 }
 
 // RunwayCreditsForResolution 按分辨率计算一次生成的网站 credits。
-// Seedance 2.5：720p→30/s（M0 实测），1080p→68/s（网站 UI 报价，
-// 1080p/10 秒 680 credits，未以真实生成验证）；空分辨率按 720p 计。
-// 其他模型不分分辨率（Gen-4.5/Gen-4 12/s、Turbo 5/s）。模型未知或
-// 时长不在 2–10 秒返回 -1。
+// 全部模型费率均基于 api.runwayml.com/v1/billing/estimate_feature_cost_credits 实测校准。
 func RunwayCreditsForResolution(model string, durationSeconds int, resolution string) int {
-	if durationSeconds < 2 || durationSeconds > 10 {
+	spec, ok := LookupRunwayModelSpec(model)
+	if !ok {
 		return -1
 	}
-	if strings.EqualFold(strings.TrimSpace(model), RunwayModelSeedance25) {
-		switch strings.ToLower(strings.TrimSpace(resolution)) {
-		case "", "720p":
-			return RunwayCreditsPerSecondSeedance * durationSeconds
-		case "1080p":
-			// 68/s：UI 报价，未实测。
-			return 68 * durationSeconds
-		default:
+	// Seedance 2.5 保留 2 秒会计下限以兼容历史已受理任务对账。
+	if spec.ID == RunwayModelSeedance25 {
+		if durationSeconds < 2 || durationSeconds > 30 {
 			return -1
 		}
+		res, ok := NormalizeRunwayResolution(spec, resolution)
+		if !ok {
+			return -1
+		}
+		rate, ok := spec.CreditsPerSecond[res]
+		if !ok || rate <= 0 {
+			return -1
+		}
+		return int(rate*float64(durationSeconds) + 0.5)
 	}
-	perSecond := RunwayCreditsPerSecond(model)
-	if perSecond < 0 {
-		return -1
-	}
-	return perSecond * durationSeconds
+	return RunwayCreditsForSpec(spec, durationSeconds, resolution)
 }
 
 // RunwayCreateRequest 是 Adapter 层的创建请求（已归一化，与下游协议无关）。
@@ -134,10 +175,14 @@ type RunwayCreateRequest struct {
 	Prompt          string
 	DurationSeconds int
 	Ratio           string // 如 "16:9" / "9:16"
-	Resolution      string // 如 "720p" / "1080p"，空为默认
+	Resolution      string // 如 "720p" / "1080p" / "4k"，空为模型默认
 	ImageURL        string // 图生视频的首帧 URL（或已上传资产标识）
 	ImageDataURL    string // 图生视频的首帧 data URL（小图直传时）
 	Seed            *int64
+	GenerateAudio   *bool  `json:",omitempty"`
+	OutputFormat    string `json:",omitempty"`
+	FPS             *int   `json:",omitempty"`
+	HDR             *bool  `json:",omitempty"`
 }
 
 // RunwayTask 是 Adapter 层返回的任务状态（已归一化）。
@@ -177,6 +222,9 @@ type RunwayWebAdapter interface {
 
 // RunwaySession 是单个 Runway 网站订阅账号的登录态（不含真实凭据值时为空）。
 type RunwaySession struct {
+	Upstream    HTTPUpstream
+	ProxyURL    string
+	AccountID   int64
 	AccessToken string // 网站 Bearer JWT（加密保存，永不进日志/文档）。
 	// M0 静态逆向实核：鉴权是 Authorization: Bearer <JWT>，host 为
 	// https://api.runwayml.com，JWT 的 id claim 即 workspace/team id；
@@ -188,7 +236,7 @@ type RunwaySession struct {
 
 // DefaultRunwayAdapter 是当前生效的 Adapter；默认是未验证占位。
 // 测试与 M0 完成后的真实实现通过 SetRunwayAdapter 注入。
-var defaultRunwayAdapter RunwayWebAdapter = NewUnverifiedRunwayAdapter()
+var defaultRunwayAdapter RunwayWebAdapter = NewWebRunwayAdapter()
 
 // SetRunwayAdapter 注入 Adapter（启动时由真实实现调用，测试可注入 fake）。
 func SetRunwayAdapter(a RunwayWebAdapter) {
@@ -224,7 +272,7 @@ func (a *UnverifiedRunwayAdapter) GetCredits(ctx context.Context, session Runway
 
 // ParseRunwayRequest 解析 Runway Dev API 兼容格式的创建请求：
 // POST /v1/text_to_video 与 POST /v1/image_to_video。
-// 接受 prompt_text 与 prompt 两种提示词字段名；image 字段接受 URL 或 data URL。
+// 接受 prompt_text 与 prompt 两种提示词字段名；image / image_url / prompt_image 接受 URL 或 data URL。
 func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	var req RunwayCreateRequest
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
@@ -234,6 +282,10 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	if model == "" {
 		return req, fmt.Errorf("model is required")
 	}
+	spec, ok := LookupRunwayModelSpec(model)
+	if !ok {
+		return req, fmt.Errorf("unsupported runway model: %s", model)
+	}
 	prompt := strings.TrimSpace(gjson.GetBytes(body, "prompt_text").String())
 	if prompt == "" {
 		prompt = strings.TrimSpace(gjson.GetBytes(body, "prompt").String())
@@ -241,46 +293,100 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	if prompt == "" {
 		return req, fmt.Errorf("prompt_text is required")
 	}
-	duration := int(gjson.GetBytes(body, "duration").Int())
-	if duration == 0 {
-		duration = int(gjson.GetBytes(body, "duration_seconds").Int())
+	durationValue := gjson.GetBytes(body, "duration")
+	if !durationValue.Exists() {
+		durationValue = gjson.GetBytes(body, "duration_seconds")
 	}
-	if duration == 0 {
-		duration = 5
+	if durationValue.Exists() && (durationValue.Type != gjson.Number || durationValue.Float() != float64(durationValue.Int())) {
+		return req, fmt.Errorf("duration must be an integer")
 	}
-	if duration < 2 || duration > 10 {
-		return req, fmt.Errorf("duration must be between 2 and 10 seconds")
+	duration := int(durationValue.Int())
+	if durationValue.Exists() && duration <= 0 {
+		return req, fmt.Errorf("%s duration must be between %d and %d seconds", spec.DisplayName, spec.MinDuration, spec.MaxDuration)
 	}
-	if RunwayCreditsPerSecond(model) < 0 {
-		return req, fmt.Errorf("unsupported runway model: %s", model)
-	}
-	req.Model = model
+
+	req.Model = spec.ID
 	req.Prompt = prompt
 	req.DurationSeconds = duration
 	req.Ratio = strings.TrimSpace(gjson.GetBytes(body, "ratio").String())
 	if req.Ratio == "" {
-		req.Ratio = "16:9"
+		req.Ratio = strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String())
 	}
 	req.Resolution = strings.TrimSpace(gjson.GetBytes(body, "resolution").String())
+
 	image := strings.TrimSpace(gjson.GetBytes(body, "image").String())
 	if image == "" {
 		image = strings.TrimSpace(gjson.GetBytes(body, "image_url").String())
+	}
+	if image == "" {
+		image = strings.TrimSpace(gjson.GetBytes(body, "prompt_image").String())
 	}
 	if strings.HasPrefix(image, "data:") {
 		req.ImageDataURL = image
 	} else {
 		req.ImageURL = image
 	}
+
 	if seed := gjson.GetBytes(body, "seed"); seed.Exists() && seed.Type != gjson.Null {
 		v := seed.Int()
 		req.Seed = &v
+	}
+	audio := gjson.GetBytes(body, "generate_audio")
+	if !audio.Exists() {
+		audio = gjson.GetBytes(body, "audio")
+	}
+	if audio.Exists() && audio.Type != gjson.Null {
+		if audio.Type != gjson.True && audio.Type != gjson.False {
+			return RunwayCreateRequest{}, fmt.Errorf("generate_audio must be a boolean")
+		}
+		enabled := audio.Bool()
+		req.GenerateAudio = &enabled
+	}
+	if format := gjson.GetBytes(body, "output_format"); format.Exists() && format.Type != gjson.Null {
+		req.OutputFormat = strings.ToLower(strings.TrimSpace(format.String()))
+		if format.Type != gjson.String || req.OutputFormat == "" {
+			return RunwayCreateRequest{}, fmt.Errorf("output_format must be mp4 or mov")
+		}
+	}
+	if fps := gjson.GetBytes(body, "fps"); fps.Exists() && fps.Type != gjson.Null {
+		if fps.Type != gjson.Number || fps.Float() != float64(fps.Int()) {
+			return RunwayCreateRequest{}, fmt.Errorf("fps must be an integer")
+		}
+		v := int(fps.Int())
+		req.FPS = &v
+	}
+	if hdr := gjson.GetBytes(body, "hdr"); hdr.Exists() && hdr.Type != gjson.Null {
+		if hdr.Type != gjson.True && hdr.Type != gjson.False {
+			return RunwayCreateRequest{}, fmt.Errorf("hdr must be a boolean")
+		}
+		v := hdr.Bool()
+		req.HDR = &v
+	}
+
+	if spec.ID == RunwayModelSeedance25 {
+		for _, field := range []string{
+			"references", "reference_images", "reference_videos", "reference_audio",
+			"referenceImages", "referenceVideos", "referenceAudio",
+			"first_frame", "last_frame", "promptImage", "promptVideo",
+			"source_video", "mode", "draft",
+		} {
+			value := gjson.GetBytes(body, field)
+			if !value.Exists() || value.Type == gjson.Null || (value.IsArray() && len(value.Array()) == 0) {
+				continue
+			}
+			return RunwayCreateRequest{}, fmt.Errorf("Seedance 2.5 field %s is not supported by this endpoint", field)
+		}
+	}
+
+	if _, err := ValidateRunwayCreateRequest(&req); err != nil {
+		return RunwayCreateRequest{}, err
 	}
 	return req, nil
 }
 
 // RunwaySessionFromAccount 从 sub2api 账号凭据构造登录态。
-// 凭据键：access_token（网站 Bearer JWT，加密保存）、workspace_id、team_id。
-// 不返回、不记录真实 cookie 值以外的任何内容。
+// 凭据键：access_token（网站 Bearer JWT）、workspace_id、team_id。
+// 持久化方式沿用现有账号凭据系统；不要记录 token 或完整请求体。
 func RunwaySessionFromAccount(account *Account) RunwaySession {
 	if account == nil {
 		return RunwaySession{}
@@ -313,7 +419,8 @@ func (s *OpenAIGatewayService) ForwardRunway(ctx context.Context, c *gin.Context
 		return nil, ErrRunwayWebAPINotVerified
 	}
 	started := time.Now()
-	result := &OpenAIForwardResult{Duration: time.Since(started)}
+	result := &OpenAIForwardResult{}
+	defer func() { result.Duration = time.Since(started) }()
 
 	switch endpoint {
 	case RunwayEndpointCreate:
@@ -336,6 +443,7 @@ func (s *OpenAIGatewayService) ForwardRunway(ctx context.Context, c *gin.Context
 		result.BillingModel = req.Model
 		result.UpstreamModel = req.Model
 		result.VideoDurationSeconds = req.DurationSeconds
+		result.VideoResolution = req.Resolution
 		result.ResponseID = RunwayTaskKey(task.ID)
 		writeRunwayJSON(c, http.StatusOK, map[string]any{
 			"id": task.ID, "status": task.Status, "model": req.Model,

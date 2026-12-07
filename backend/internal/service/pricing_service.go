@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -1773,7 +1772,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 
 	// Remote price mirrors can lag new releases. Never bill GPT Image 2.5 / 2.6
 	// using the older image model's rates when its entry is absent.
-	if isGPTImage26Model(model) {
+	if model == "gpt-image-2.6-flare" || model == "gpt-image-2.6-sunburst" {
 		return openAIGPTImage25FallbackPricing
 	}
 	for _, imageModel := range []string{"gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
@@ -1862,24 +1861,18 @@ func (s *PricingService) getHashFilePath() string {
 	return filepath.Join(s.cfg.Pricing.DataDir, "model_pricing.sha256")
 }
 
-// ListModelNamesForPlatform returns sorted catalog names for channel pricing sync.
-func (s *PricingService) ListModelNamesForPlatform(platform domain.PlatformSpec) []string {
+// ListModelNamesByProvider returns all model names in the catalog whose
+// LiteLLMProvider matches the given provider string (case-insensitive).
+// The returned slice is sorted alphabetically.
+func (s *PricingService) ListModelNamesByProvider(provider string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	provider := strings.TrimSpace(platform.LiteLLMProvider)
+	provider = strings.ToLower(strings.TrimSpace(provider))
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
-		if strings.EqualFold(p.LiteLLMProvider, provider) {
+		if strings.ToLower(p.LiteLLMProvider) == provider {
 			names = append(names, name)
-			continue
-		}
-		// Antigravity also routes Gemini models. Their catalog entries can
-		// carry different provider labels (e.g. Gemini or Vertex AI).
-		if platform.ID == domain.PlatformAntigravity && strings.HasPrefix(name, "gemini-") {
-			if _, supported := domain.DefaultAntigravityModelMapping[name]; supported {
-				names = append(names, name)
-			}
 		}
 	}
 	sort.Strings(names)

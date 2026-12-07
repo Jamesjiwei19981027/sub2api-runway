@@ -1,0 +1,653 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/google/uuid"
+)
+
+var (
+	ErrRunwayTaskNotFound = infraerrors.NotFound("RUNWAY_TASK_NOT_FOUND", "Video task not found")
+	ErrRunwayBusy         = infraerrors.TooManyRequests("RUNWAY_BUSY", "Runway account is busy, retry later")
+	ErrRunwayPricing      = infraerrors.BadRequest("RUNWAY_PRICE_REQUIRED", "Configure an explicit Runway video price for this resolution")
+)
+
+// RunwayPriceSnapshot is fixed when a task is accepted. Amounts are USD.
+type RunwayPriceSnapshot struct {
+	TotalCost  float64 `json:"total_cost"`
+	ActualCost float64 `json:"actual_cost"`
+	Multiplier float64 `json:"multiplier"`
+}
+
+type runwaySubmissionError struct {
+	Stage      string `json:"stage"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+}
+
+type RunwayVideoJob struct {
+	ID              string                 `json:"id"`
+	UpstreamID      string                 `json:"upstream_id,omitempty"`
+	UserID          int64                  `json:"user_id"`
+	APIKeyID        int64                  `json:"api_key_id"`
+	GroupID         int64                  `json:"group_id"`
+	AccountID       int64                  `json:"account_id"`
+	Model           string                 `json:"model"`
+	Duration        int                    `json:"duration"`
+	Resolution      string                 `json:"resolution"`
+	Status          string                 `json:"status"`
+	Failure         string                 `json:"failure,omitempty"`
+	SubmissionError *runwaySubmissionError `json:"submission_error,omitempty"`
+	Price           RunwayPriceSnapshot    `json:"price"`
+	KeySnapshot     APIKey                 `json:"key_snapshot"`
+	CreatedAt       time.Time              `json:"created_at"`
+	RequestHash     string                 `json:"request_hash"`
+	InboundEndpoint string                 `json:"inbound_endpoint,omitempty"`
+	Task            RunwayTask             `json:"task"`
+	LastPolledAt    time.Time              `json:"last_polled_at"`
+	Settled         bool                   `json:"settled"`
+	Lease           string                 `json:"-"`
+}
+
+// RunwayVideoService persists tasks before upstream submission and recovers
+// polling and settlement after restarts. No prompt or access token is stored.
+type RunwayVideoService struct {
+	db      *sql.DB
+	gateway *OpenAIGatewayService
+	keys    *APIKeyService
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func ProvideRunwayVideoService(db *sql.DB, gateway *OpenAIGatewayService, keys *APIKeyService) *RunwayVideoService {
+	s := &RunwayVideoService{db: db, gateway: gateway, keys: keys}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTicker(2 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				for n := 0; n < 16 && ctx.Err() == nil; n++ {
+					if !s.processNext(ctx) {
+						break
+					}
+				}
+			}
+		}
+	}()
+	return s
+}
+
+func (s *RunwayVideoService) Stop() {
+	if s != nil && s.cancel != nil {
+		s.cancel()
+		s.wg.Wait()
+	}
+}
+
+func ValidateRunwayAccount(platform, accountType string, credentials map[string]any) error {
+	if platform != PlatformRunway {
+		if accountType == AccountTypeSession {
+			return infraerrors.BadRequest("RUNWAY_ACCOUNT_TYPE", "session accounts require the Runway platform")
+		}
+		return nil
+	}
+	if accountType != AccountTypeSession {
+		return infraerrors.BadRequest("RUNWAY_ACCOUNT_TYPE", "Runway accounts require session credentials")
+	}
+	account := &Account{Credentials: credentials}
+	session := RunwaySessionFromAccount(account)
+	if session.AccessToken == "" {
+		return infraerrors.BadRequest("RUNWAY_ACCESS_TOKEN", "Runway access_token is required")
+	}
+	if _, err := runwayWebTeamID(session); err != nil {
+		return infraerrors.BadRequest("RUNWAY_WORKSPACE", "Runway workspace/team ID is required")
+	}
+	return nil
+}
+
+func runwayPrice(gateway *OpenAIGatewayService, ctx context.Context, key *APIKey, req RunwayCreateRequest) (RunwayPriceSnapshot, error) {
+	var p RunwayPriceSnapshot
+	price := LookupVideoModelPrice(key.Group.VideoModelPrices, req.Model, req.Resolution)
+	if price == nil || *price < 0 || math.IsNaN(*price) || math.IsInf(*price, 0) {
+		return p, ErrRunwayPricing
+	}
+	multiplier := gateway.ResolveUserGroupRateMultiplier(ctx, key.UserID, key.Group.ID, key.Group.RateMultiplier)
+	multiplier = resolveVideoRateMultiplier(key, multiplier)
+	if multiplier < 0 || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
+		return p, ErrRunwayPricing
+	}
+	p.TotalCost = QuantizeUsageBillingAmount(*price * float64(req.DurationSeconds))
+	p.ActualCost = QuantizeUsageBillingAmount(p.TotalCost * multiplier)
+	p.Multiplier = multiplier
+	return p, nil
+}
+
+func (s *RunwayVideoService) session(account *Account) RunwaySession {
+	session := RunwaySessionFromAccount(account)
+	session.AccountID = account.ID
+	session.Upstream = s.gateway.httpUpstream
+	session.ProxyURL = upstreamModelsProxyURL(account)
+	return session
+}
+
+func runwaySafeKey(key *APIKey) APIKey {
+	group := &Group{ID: key.Group.ID, Platform: key.Group.Platform, RateMultiplier: key.Group.RateMultiplier,
+		VideoRateIndependent: key.Group.VideoRateIndependent, VideoRateMultiplier: key.Group.VideoRateMultiplier,
+		SubscriptionType: key.Group.SubscriptionType, VideoModelPrices: key.Group.VideoModelPrices}
+	return APIKey{ID: key.ID, UserID: key.UserID, User: &User{ID: key.UserID}, GroupID: key.GroupID, Group: group,
+		Quota: key.Quota, RateLimit5h: key.RateLimit5h, RateLimit1d: key.RateLimit1d, RateLimit7d: key.RateLimit7d}
+}
+
+func (s *RunwayVideoService) Find(ctx context.Context, key *APIKey, id string) (*RunwayVideoJob, error) {
+	job, err := s.load(ctx, "id=$1 AND user_id=$2 AND api_key_id=$3 AND group_id=$4", RunwayTaskKey(id), key.UserID, key.ID, key.Group.ID)
+	if err == nil && job.Settled && job.Status == "succeeded" && time.Since(job.LastPolledAt) > time.Minute {
+		account, loadErr := s.gateway.accountRepo.GetByID(ctx, job.AccountID)
+		if loadErr == nil {
+			task, refreshErr := RunwayAdapter().GetTask(ctx, s.session(account), job.UpstreamID)
+			if refreshErr == nil && task.Status == "succeeded" && task.VideoURL != "" {
+				job.Task = task
+				job.LastPolledAt = time.Now().UTC()
+				_ = s.save(ctx, job, 0)
+			}
+		}
+	}
+	return job, err
+}
+
+func (s *RunwayVideoService) load(ctx context.Context, where string, args ...any) (*RunwayVideoJob, error) {
+	var payload []byte
+	var lease string
+	err := s.db.QueryRowContext(ctx, "SELECT payload,lease_id FROM runway_video_tasks WHERE "+where, args...).Scan(&payload, &lease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrRunwayTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var job RunwayVideoJob
+	if err = json.Unmarshal(payload, &job); err != nil {
+		return nil, err
+	}
+	job.Lease = lease
+	return &job, nil
+}
+
+func (s *RunwayVideoService) save(ctx context.Context, job *RunwayVideoJob, delay time.Duration) error {
+	payload, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE runway_video_tasks SET status=$2,settled=$3,payload=$4,
+        next_poll_at=$5,lease_until=NOW(),updated_at=NOW() WHERE id=$1 AND lease_id=$6`,
+		job.ID, job.Status, job.Settled, string(payload), time.Now().Add(delay), job.Lease)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return fmt.Errorf("Runway task lease changed")
+	}
+	return err
+}
+
+func (s *RunwayVideoService) holdCommand(job *RunwayVideoJob, action string) *BatchImageBalanceHoldCommand {
+	batchID := "runway-video:" + job.ID
+	id := BatchImageHoldRequestID(batchID)
+	if action == "capture" {
+		id = BatchImageCaptureRequestID(batchID)
+	}
+	if action == "release" {
+		id = BatchImageReleaseRequestID(batchID)
+	}
+	cmd := &BatchImageBalanceHoldCommand{RequestID: id, APIKeyID: job.APIKeyID, UserID: job.UserID,
+		BatchID: batchID, HoldAmount: job.Price.ActualCost, RequestPayloadHash: job.RequestHash}
+	if action == "capture" {
+		cmd.ActualAmount = cmd.HoldAmount
+	}
+	return cmd
+}
+
+func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byte, idempotencyKey string) (*RunwayVideoJob, error) {
+	req, err := ParseRunwayRequest(body)
+	if err != nil {
+		return nil, infraerrors.BadRequest("RUNWAY_INVALID_REQUEST", err.Error())
+	}
+	spec, ok := LookupRunwayModelSpec(req.Model)
+	if !ok {
+		return nil, infraerrors.BadRequest("RUNWAY_UNSUPPORTED", fmt.Sprintf("Unsupported Runway model: %s", req.Model))
+	}
+	hasImage := req.ImageURL != "" || req.ImageDataURL != ""
+	if hasImage && !spec.SupportsImageToVideo {
+		return nil, infraerrors.BadRequest("RUNWAY_UNSUPPORTED", fmt.Sprintf("%s does not support image-to-video", spec.DisplayName))
+	}
+	if !hasImage && !spec.SupportsTextToVideo {
+		return nil, infraerrors.BadRequest("RUNWAY_IMAGE_REQUIRED", fmt.Sprintf("%s requires an input image (use /v1/image_to_video)", spec.DisplayName))
+	}
+	if key.Group.IsSubscriptionType() {
+		return nil, infraerrors.BadRequest("RUNWAY_BALANCE_GROUP", "Runway requires a balance-billed group")
+	}
+	if len(idempotencyKey) > 256 {
+		return nil, infraerrors.BadRequest("RUNWAY_IDEMPOTENCY_KEY", "Idempotency-Key is too long")
+	}
+	canonical, _ := json.Marshal(req)
+	hash := HashUsageRequestPayload(canonical)
+	if idempotencyKey == "" {
+		idempotencyKey = uuid.NewString()
+	}
+	idemHash := HashUsageRequestPayload([]byte(idempotencyKey))
+	old, err := s.load(ctx, "user_id=$1 AND api_key_id=$2 AND idempotency_hash=$3", key.UserID, key.ID, idemHash)
+	if err == nil {
+		if old.RequestHash != hash || old.GroupID != key.Group.ID {
+			return nil, ErrUsageBillingRequestConflict
+		}
+		return old, nil
+	}
+	if !errors.Is(err, ErrRunwayTaskNotFound) {
+		return nil, err
+	}
+	price, err := runwayPrice(s.gateway, ctx, key, req)
+	if err != nil {
+		return nil, err
+	}
+	selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", req.Model, nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityRunway, false, false, false, PlatformRunway)
+	if err != nil {
+		return nil, err
+	}
+	if selection == nil || selection.Account == nil {
+		return nil, ErrNoAvailableAccounts
+	}
+	if selection.ReleaseFunc != nil {
+		defer selection.ReleaseFunc()
+	}
+	if !selection.Acquired {
+		return nil, ErrRunwayBusy
+	}
+	account := selection.Account
+	// The candidate projection intentionally excludes secrets. Validate only
+	// after the scheduler hydrates the full account, before admitting a job or
+	// reserving funds. Never put access tokens into candidate metadata.
+	if err := ValidateRunwayAccount(account.Platform, account.Type, account.Credentials); err != nil {
+		return nil, err
+	}
+	if !account.IsModelSupported(req.Model) || account.GetMappedModel(req.Model) != req.Model {
+		return nil, infraerrors.BadRequest("RUNWAY_MODEL_MAPPING", "Enable the requested Runway model on this account")
+	}
+	inboundEndpoint := "/v1/text_to_video"
+	if hasImage {
+		inboundEndpoint = "/v1/image_to_video"
+	}
+	job := &RunwayVideoJob{ID: RunwayTaskKey(uuid.NewString()), UserID: key.UserID, APIKeyID: key.ID, GroupID: key.Group.ID,
+		AccountID: account.ID, Model: req.Model, Duration: req.DurationSeconds, Resolution: req.Resolution, Price: price,
+		KeySnapshot: runwaySafeKey(key), Status: "preparing", CreatedAt: time.Now().UTC(), RequestHash: hash,
+		InboundEndpoint: inboundEndpoint, Lease: uuid.NewString()}
+	created, err := s.insert(ctx, job, idemHash)
+	if err != nil {
+		return nil, err
+	}
+	if !created {
+		old, err = s.load(ctx, "user_id=$1 AND api_key_id=$2 AND idempotency_hash=$3", key.UserID, key.ID, idemHash)
+		if err == nil && (old.RequestHash != hash || old.GroupID != key.Group.ID) {
+			return nil, ErrUsageBillingRequestConflict
+		}
+		return old, err
+	}
+	// Durable holds and all later transitions use independent, bounded contexts.
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 110*time.Second)
+	defer cancel()
+	if _, err = s.gateway.usageBillingRepo.ReserveBatchImageBalance(work, s.holdCommand(job, "hold")); err != nil {
+		job.Status = "failed"
+		job.Failure = "balance_reservation_failed"
+		_ = s.save(work, job, 0)
+		return nil, err
+	}
+	_ = s.gateway.billingCacheService.InvalidateUserBalance(work, job.UserID)
+	job.Status = "submitting"
+	// Keep the creation lease while the upstream create is in progress.
+	if err = s.save(work, job, 5*time.Minute); err != nil {
+		return nil, err
+	}
+	if _, err = s.db.ExecContext(work, "UPDATE runway_video_tasks SET lease_until=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND lease_id=$2", job.ID, job.Lease); err != nil {
+		return nil, err
+	}
+	task, err := RunwayAdapter().CreateTask(work, s.session(account), req)
+	if err != nil {
+		job.recordSubmissionError(err)
+		if detail := job.SubmissionError; detail != nil {
+			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d status=%s",
+				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, job.Status)
+		}
+		if saveErr := s.save(work, job, 0); saveErr != nil {
+			logger.LegacyPrintf("service.runway", "submission failure could not be saved id=%s", job.ID)
+		}
+		return job, nil
+	}
+	job.UpstreamID = task.ID
+	job.Status = task.Status
+	job.Task = task
+	// Creation responses may report success without returning artifacts. Fetch
+	// status before settlement so the output and duration are both verified.
+	if job.Status == "succeeded" {
+		job.Status = "running"
+	}
+	if err = s.save(work, job, 15*time.Second); err != nil {
+		logger.LegacyPrintf("service.runway", "task persistence needs reconciliation local=%s upstream=%s", job.ID, task.ID)
+		return nil, err
+	}
+	return job, nil
+}
+
+func (job *RunwayVideoJob) recordSubmissionError(err error) {
+	job.Status = "submission_unknown"
+	job.Failure = "upstream_submission_uncertain"
+	var httpErr *RunwayHTTPError
+	if errors.As(err, &httpErr) {
+		job.SubmissionError = &runwaySubmissionError{Stage: httpErr.Stage, HTTPStatus: httpErr.Status}
+		if !httpErr.Ambiguous {
+			job.Status = "failed"
+			job.Failure = "upstream_rejected"
+		}
+	}
+}
+
+func (s *RunwayVideoService) processNext(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	defer cancel()
+	lease := uuid.NewString()
+	var payload []byte
+	err := s.db.QueryRowContext(ctx, `UPDATE runway_video_tasks SET lease_id=$1,lease_until=NOW()+INTERVAL '2 minutes'
+        WHERE id=(SELECT id FROM runway_video_tasks WHERE settled=FALSE AND status<>'submission_unknown'
+        AND next_poll_at<=NOW() AND lease_until<=NOW() ORDER BY next_poll_at FOR UPDATE SKIP LOCKED LIMIT 1)
+        RETURNING payload`, lease).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		logger.LegacyPrintf("service.runway", "worker claim failed: %v", err)
+		return false
+	}
+	var job RunwayVideoJob
+	if err = json.Unmarshal(payload, &job); err != nil {
+		return false
+	}
+	job.Lease = lease
+	err = s.advance(ctx, &job)
+	if err != nil {
+		logger.LegacyPrintf("service.runway", "task advance failed id=%s: %v", job.ID, err)
+		job.Failure = "status_or_settlement_retry_pending"
+	}
+	delay := 20 * time.Second
+	var upstream *RunwayHTTPError
+	if errors.As(err, &upstream) {
+		if upstream.Status == 401 || upstream.Status == 403 {
+			delay = 5 * time.Minute
+			job.Failure = "upstream_authentication_required"
+		}
+		if upstream.Status == 429 {
+			delay = time.Minute
+		}
+	}
+	if saveErr := s.save(ctx, &job, delay); saveErr != nil {
+		logger.LegacyPrintf("service.runway", "worker save failed id=%s: %v", job.ID, saveErr)
+	}
+	return true
+}
+
+func (s *RunwayVideoService) advance(ctx context.Context, job *RunwayVideoJob) error {
+	switch job.Status {
+	case "preparing":
+		job.Status = "failed"
+		job.Failure = "submission_not_started"
+	case "submitting":
+		job.Status = "submission_unknown"
+		job.Failure = "upstream_submission_uncertain"
+		return nil
+	}
+	if job.Status == "failed" || job.Status == "cancelled" {
+		if _, err := s.gateway.usageBillingRepo.ReleaseBatchImageBalance(ctx, s.holdCommand(job, "release")); err != nil {
+			return err
+		}
+		_ = s.gateway.billingCacheService.InvalidateUserBalance(ctx, job.UserID)
+		job.Settled = true
+		return nil
+	}
+	account, err := s.gateway.accountRepo.GetByID(ctx, job.AccountID)
+	if err != nil {
+		return err
+	}
+	if job.Status != "succeeded" || job.Task.VideoURL == "" {
+		task, err := RunwayAdapter().GetTask(ctx, s.session(account), job.UpstreamID)
+		if err != nil {
+			return err
+		}
+		job.Task = task
+		job.LastPolledAt = time.Now().UTC()
+		job.Status = task.Status
+		job.Failure = ""
+		if task.Status == "failed" || task.Status == "cancelled" {
+			return nil
+		}
+		if task.Status != "succeeded" || task.VideoURL == "" {
+			if task.Status == "succeeded" {
+				job.Status = "running"
+			}
+			return nil
+		}
+		if task.DurationSeconds > 0 && task.DurationSeconds != job.Duration {
+			job.Status = "submission_unknown"
+			job.Failure = "upstream_duration_mismatch"
+			return nil
+		}
+	}
+	if job.Task.VideoURL == "" {
+		return fmt.Errorf("successful Runway task has no video output")
+	}
+	if _, err = s.gateway.usageBillingRepo.CaptureBatchImageBalance(ctx, s.holdCommand(job, "capture")); err != nil {
+		return err
+	}
+	_ = s.gateway.billingCacheService.InvalidateUserBalance(ctx, job.UserID)
+	result := &OpenAIForwardResult{RequestID: job.ID, ResponseID: job.ID, Model: job.Model, BillingModel: job.Model,
+		UpstreamModel: job.Model, VideoCount: 1, VideoResolution: job.Resolution, VideoDurationSeconds: job.Duration,
+		Duration: time.Since(job.CreatedAt), Usage: OpenAIUsage{OutputTokens: max(0, RunwayCreditsForResolution(job.Model, job.Duration, job.Resolution))}}
+	inboundEndpoint := job.InboundEndpoint
+	if inboundEndpoint == "" {
+		inboundEndpoint = "/v1/text_to_video"
+	}
+	if err = s.gateway.RecordUsage(ctx, &OpenAIRecordUsageInput{Result: result, APIKey: &job.KeySnapshot,
+		User: job.KeySnapshot.User, Account: account, RunwaySettlement: &job.Price, RequestPayloadHash: job.RequestHash,
+		APIKeyService: s.keys, QuotaPlatform: PlatformRunway, PricingAt: job.CreatedAt,
+		InboundEndpoint: inboundEndpoint, UpstreamEndpoint: "/v1/tasks"}); err != nil {
+		return err
+	}
+	job.Settled = true
+	return nil
+}
+
+func (job *RunwayVideoJob) Public() map[string]any {
+	status := job.Status
+	switch status {
+	case "preparing", "submitting":
+		status = "queued"
+	case "succeeded":
+		if !job.Settled {
+			status = "running"
+		}
+	}
+	out := map[string]any{"id": job.ID, "status": status, "model": job.Model, "duration": job.Duration,
+		"resolution": job.Resolution, "estimated_cost_usd": job.Price.ActualCost}
+	if job.Settled && job.Status == "succeeded" {
+		out["output"] = []string{job.Task.VideoURL}
+		out["video_url"] = job.Task.VideoURL
+		out["charged_cost_usd"] = job.Price.ActualCost
+		if credits := RunwayCreditsForResolution(job.Model, job.Duration, job.Resolution); credits >= 0 {
+			out["upstream_credits"] = credits
+		}
+	}
+	if job.Failure != "" {
+		out["failure_reason"] = job.Failure
+	}
+	if job.SubmissionError != nil {
+		out["submission_error"] = job.SubmissionError
+	}
+	return out
+}
+
+func (s *RunwayVideoService) ListAccount(ctx context.Context, accountID int64) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT payload FROM runway_video_tasks WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100", accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []map[string]any{}
+	for rows.Next() {
+		var payload []byte
+		if err = rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		var job RunwayVideoJob
+		if err = json.Unmarshal(payload, &job); err != nil {
+			return nil, err
+		}
+		public := job.Public()
+		public["upstream_id"] = job.UpstreamID
+		public["settled"] = job.Settled
+		result = append(result, public)
+	}
+	return result, rows.Err()
+}
+
+func (s *RunwayVideoService) Reconcile(ctx context.Context, accountID int64, id, action, upstreamID string) (*RunwayVideoJob, error) {
+	if action != "attach" && action != "release" {
+		return nil, infraerrors.BadRequest("RUNWAY_RECONCILE_ACTION", "Invalid reconciliation action")
+	}
+	if action == "attach" {
+		if len(upstreamID) == 0 || len(upstreamID) > 128 {
+			return nil, infraerrors.BadRequest("RUNWAY_UPSTREAM_ID", "Upstream task ID is required")
+		}
+		for _, ch := range upstreamID {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_') {
+				return nil, infraerrors.BadRequest("RUNWAY_UPSTREAM_ID", "Invalid upstream task ID")
+			}
+		}
+	}
+	var payload []byte
+	lease := uuid.NewString()
+	err := s.db.QueryRowContext(ctx, `UPDATE runway_video_tasks SET lease_id=$3,lease_until=NOW()+INTERVAL '30 seconds'
+        WHERE id=$1 AND account_id=$2 AND status='submission_unknown' AND settled=FALSE AND lease_until<=NOW()
+        RETURNING payload`, RunwayTaskKey(id), accountID, lease).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, infraerrors.Conflict("RUNWAY_TASK_STATE", "Task is busy or does not need reconciliation")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var job RunwayVideoJob
+	if err = json.Unmarshal(payload, &job); err != nil {
+		return nil, err
+	}
+	job.Lease = lease
+	job.Failure = ""
+	if action == "attach" {
+		job.UpstreamID = upstreamID
+		job.Status = "running"
+	} else {
+		job.Status = "failed"
+		job.Failure = "confirmed_not_created"
+	}
+	if err = s.save(ctx, &job, 0); err != nil {
+		return nil, err
+	}
+	logger.LegacyPrintf("service.runway", "admin reconciliation id=%s action=%s account=%d", job.ID, action, accountID)
+	return &job, nil
+}
+
+// insert serializes Runway admissions for one API key. Pending video holds are
+// included in its quota and spend windows until durable settlement completes.
+func (s *RunwayVideoService) insert(ctx context.Context, job *RunwayVideoJob, idemHash string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var limits APIKey
+	var groupID int64
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT quota,quota_used,rate_limit_5h,rate_limit_1d,rate_limit_7d,
+        usage_5h,usage_1d,usage_7d,window_5h_start,window_1d_start,window_7d_start,group_id,status
+        FROM api_keys WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`, job.APIKeyID, job.UserID).Scan(
+		&limits.Quota, &limits.QuotaUsed, &limits.RateLimit5h, &limits.RateLimit1d, &limits.RateLimit7d,
+		&limits.Usage5h, &limits.Usage1d, &limits.Usage7d, &limits.Window5hStart, &limits.Window1dStart, &limits.Window7dStart, &groupID, &status)
+	if err != nil {
+		return false, err
+	}
+	if groupID != job.GroupID || status != StatusActive {
+		return false, ErrAPIKeyNotFound
+	}
+	var existingHash string
+	var existingGroup int64
+	err = tx.QueryRowContext(ctx, "SELECT request_hash,group_id FROM runway_video_tasks WHERE user_id=$1 AND api_key_id=$2 AND idempotency_hash=$3",
+		job.UserID, job.APIKeyID, idemHash).Scan(&existingHash, &existingGroup)
+	if err == nil {
+		if existingHash != job.RequestHash || existingGroup != job.GroupID {
+			return false, ErrUsageBillingRequestConflict
+		}
+		return false, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	var pending float64
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM((payload->'price'->>'actual_cost')::numeric),0)
+        FROM runway_video_tasks WHERE api_key_id=$1 AND settled=FALSE`, job.APIKeyID).Scan(&pending)
+	if err != nil {
+		return false, err
+	}
+	amount := pending + job.Price.ActualCost
+	if limits.Quota > 0 && limits.QuotaUsed+amount > limits.Quota {
+		return false, ErrAPIKeyQuotaExhausted
+	}
+	if limits.RateLimit5h > 0 && limits.EffectiveUsage5h()+amount > limits.RateLimit5h {
+		return false, ErrAPIKeyRateLimit5hExceeded
+	}
+	if limits.RateLimit1d > 0 && limits.EffectiveUsage1d()+amount > limits.RateLimit1d {
+		return false, ErrAPIKeyRateLimit1dExceeded
+	}
+	if limits.RateLimit7d > 0 && limits.EffectiveUsage7d()+amount > limits.RateLimit7d {
+		return false, ErrAPIKeyRateLimit7dExceeded
+	}
+	payload, err := json.Marshal(job)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO runway_video_tasks
+        (id,user_id,api_key_id,group_id,account_id,idempotency_hash,request_hash,status,payload,next_poll_at,lease_id,lease_until)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()+INTERVAL '5 minutes',$10,NOW()+INTERVAL '5 minutes')
+        ON CONFLICT (user_id,api_key_id,idempotency_hash) DO NOTHING`, job.ID, job.UserID, job.APIKeyID, job.GroupID, job.AccountID,
+		idemHash, job.RequestHash, job.Status, string(payload), job.Lease)
+	if err != nil {
+		return false, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return count == 1, nil
+}

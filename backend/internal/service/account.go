@@ -148,25 +148,6 @@ type TempUnschedulableRule struct {
 	Scope string `json:"scope,omitempty"`
 }
 
-// matchesSchedulingGroup accepts both the full account and the scheduler projection.
-func (a *Account) matchesSchedulingGroup(groupID *int64) bool {
-	if a == nil {
-		return false
-	}
-	if groupID == nil {
-		return len(a.GroupIDs) == 0 && len(a.AccountGroups) == 0
-	}
-	if slices.Contains(a.GroupIDs, *groupID) {
-		return true
-	}
-	for _, binding := range a.AccountGroups {
-		if binding.GroupID == *groupID {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *Account) IsActive() bool {
 	return a.Status == StatusActive
 }
@@ -990,6 +971,17 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 }
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
+	if a.Platform == PlatformRunway {
+		canonical := CanonicalRunwayModelID(requestedModel)
+		if canonical == "" {
+			return false
+		}
+		mapping := a.GetModelMapping()
+		if len(mapping) == 0 {
+			return false
+		}
+		return mappingSupportsRequestedModel(mapping, canonical) || mappingSupportsRequestedModel(mapping, requestedModel)
+	}
 	// 透传模式仅替换认证、模型语义交由上游决定，因此除下面 OAuth 的异族厂商模型外放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
@@ -1958,12 +1950,11 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
 			strings.TrimSpace(a.GetCredential("base_url")) != ""
 	}
-	// Runway 网站订阅：平台 runway + 会话型账号 + 端点能力勾选 runway +
-	// 凭据 access_token（网站 Bearer JWT）非空。默认不启用，避免请求误调度到其他账号。
+	// 候选检查使用不含 access_token 的轻量调度投影，只检查平台、类型与能力。
+	// 完整凭据在选中账号并 hydration 后、创建任务与冻结余额之前校验。
 	if capability == OpenAIEndpointCapabilityRunway {
 		configured, _ := a.openAIEndpointCapabilitySet()
-		return configured["runway"] && a.Platform == PlatformRunway && a.Type == AccountTypeSession &&
-			strings.TrimSpace(a.GetCredential("access_token")) != ""
+		return configured["runway"] && a.Platform == PlatformRunway && a.Type == AccountTypeSession
 	}
 	if capability == "" {
 		return true

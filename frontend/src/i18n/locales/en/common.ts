@@ -197,6 +197,7 @@ export default {
     github: 'GitHub',
     mySubscriptions: 'My Subscriptions',
     buySubscription: 'Recharge / Subscription',
+    liandongRecharge: 'Recharge via Liandong',
     recharge: 'Recharge',
     subscribe: 'Subscription',
     docs: 'Docs',

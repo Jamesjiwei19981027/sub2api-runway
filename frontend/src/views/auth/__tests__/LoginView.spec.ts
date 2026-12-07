@@ -2,9 +2,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
-const { getPublicSettingsMock, pushMock } = vi.hoisted(() => ({
+const { getPublicSettingsMock, pushMock, appStoreState } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
-  pushMock: vi.fn()
+  pushMock: vi.fn(),
+  appStoreState: { cachedPublicSettings: null as Record<string, unknown> | null }
 }))
 
 const publicSettings = {
@@ -57,7 +58,9 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showError: vi.fn(),
     showSuccess: vi.fn(),
-    showWarning: vi.fn()
+    showWarning: vi.fn(),
+    cachedPublicSettings: appStoreState.cachedPublicSettings,
+    publicSettingsLoaded: Boolean(appStoreState.cachedPublicSettings)
   })
 }))
 
@@ -94,7 +97,29 @@ describe('LoginView registration entry', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
+    appStoreState.cachedPublicSettings = null
     getPublicSettingsMock.mockResolvedValue(publicSettings)
+  })
+
+  it('uses injected settings immediately without waiting for a settings request', () => {
+    appStoreState.cachedPublicSettings = publicSettings
+
+    const wrapper = mountLogin()
+
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    expect(getPublicSettingsMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('auth.signUp')
+  })
+
+  it('loads settings from the API when no server-injected settings are available', async () => {
+    const wrapper = mountLogin()
+
+    expect(getPublicSettingsMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    await flushPromises()
+
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
   })
 
   it('shows the registration entry when registration is enabled', async () => {

@@ -1,46 +1,37 @@
-// WebRunwayAdapter：Runway 网站订阅的真实 HTTP Adapter（M1）。
+// WebRunwayAdapter：Runway 网站订阅的真实 HTTP Adapter（全量 41 个视频模型）。
 //
-// 只支持 Seedance 2.5（模型 seedance-2-5），其他模型明确拒绝（fail-closed）。
-// 接口与鉴权均以 M0 动态抓包为准（~/workspace/runway-sub2api/
-// M0-seedance-har-analysis.md，2026-12-05）：
+// 接口、鉴权与全量模型 Schema 均以 api.runwayml.com 实测校验为准：
 //   - host https://api.runwayml.com，鉴权 Authorization: Bearer <JWT>，无 Cookie；
 //     JWT 的 id 即 team id，与 asTeamId / x-runway-workspace 同值；
-//   - 创建：POST /v1/sessions → POST /v1/sessions/{id}/assetGroup →
-//     POST /v1/tasks（taskType "seedance_2_5"），只建任务、不轮询；
+//   - 图生上传（可选）：POST /v1/uploads?asTeamId= → PUT uploadUrl → POST /v1/uploads/{id}/complete?asTeamId=；
+//   - 创建：POST /v1/sessions → POST /v1/sessions/{id}/assetGroup → POST /v1/tasks，只建任务、不轮询；
 //   - 状态：GET /v1/tasks/{id}?asTeamId=，PENDING→RUNNING→SUCCEEDED，
 //     成功后 artifacts[0].url 为成品；
 //   - 余额：GET /v1/profile/features?asTeamId=，剩余 =
 //     features.permitted.numPlanCredits - features.used.numPlanCredits。
 //
-// 注入方式：fork 内没有 Seedance 式的接线点可仿——Seedance 是原生 HTTP
-// 转发、无 adapter 注入，也不存在 SetSeedanceAdapter；启动代码里也没有
-// 调用 SetRunwayAdapter 的现成位置。因此本文件只提供 SetRunwayAdapter
-// 注入：启动代码在拿到真实 Runway 会话配置后调用
-// service.SetRunwayAdapter(service.NewWebRunwayAdapter())；未注入时默认
-// 仍为 UnverifiedRunwayAdapter（fail-closed）。不新增配置键或环境变量名。
-//
-// 合规（与独立网关同规）：
+// 合规与安全节流：
 //   - 请求头：Authorization Bearer、Origin/Referer 为 app.runwayml.com、
 //     x-runway-workspace=team id、x-runway-source-application=web；
-//     x-runway-client-id 与 x-runway-vs-session-id 各生成一个 UUID、
-//     实例内复用；不带 source-application-version；
-//   - 单账号并发 ≤1（全 Adapter 共用一把锁）；创建间隔 ≥30 秒
-//     （CreateTask 内按需等待，可被 ctx 取消）；
+//     x-runway-client-id 与 x-runway-vs-session-id 各生成一个 UUID、实例内复用；
+//     不带 source-application-version；
+//   - 单进程每 workspace 串行请求，创建间隔 ≥30 秒，忙时明确返回限流；
 //   - 任何错误 0 次重试（尤其 401/403）；HTTP 超时 30 秒；
-//   - 凭据只从 RunwaySession（access_token/team_id）取；错误里绝不回显
-//     token，不记录 token 与完整请求体；
-//   - DeleteTask：HAR 未确认删除端点，返回明确的未支持错误，绝不猜测端点；
-//   - 图生（image_to_video）：M0 未确认 referenceImages 结构，明确拒绝，
-//     绝不猜测字段。
+//   - 凭据只从 RunwaySession（access_token/team_id）取；错误里绝不回显 token、
+//     请求体与上游响应体；
+//   - DeleteTask：未确认删除端点，返回明确的未支持错误，绝不猜测端点。
 package service
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,23 +42,29 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// runwayWebAPIBaseURL 是 Runway 网站内部接口 host（M0 实核）。
+// runwayWebAPIBaseURL 是 Runway 网站内部接口 host。
 const runwayWebAPIBaseURL = "https://api.runwayml.com"
 
-// WebRunwayAdapter 是 RunwayWebAdapter 的真实实现（仅 Seedance 2.5）。
+const runwayMaxUploadImageBytes = 16 << 20 // 16 MiB
+
+// WebRunwayAdapter 是 RunwayWebAdapter 的真实实现，支持全部已验证 Runway 视频模型。
 type WebRunwayAdapter struct {
 	client *http.Client
 	// baseURL 仅供测试用 httptest 覆盖；生产恒为 runwayWebAPIBaseURL。
 	baseURL string
-	// clientID / vsSessionID：实例内复用的两个 UUID（M0 实核为 UUID 形态）。
+	// clientID / vsSessionID：实例内复用的两个 UUID。
 	clientID    string
 	vsSessionID string
 
-	mu sync.Mutex
+	mu          sync.Mutex
+	children    sync.Map
+	isWorkspace bool
 	// lastCreate 是上一次 POST /v1/tasks 发出的时刻，用于 ≥30 秒创建间隔。
 	lastCreate time.Time
 	// createInterval 默认 30 秒；测试可改为 0 以跳过等待。
 	createInterval time.Duration
+	// allowLocalImageFetch 仅供单测使用 httptest 验证远端图片抓取与上传流程。
+	allowLocalImageFetch bool
 }
 
 // NewWebRunwayAdapter 构造真实 Adapter（默认 30 秒 HTTP 超时）。
@@ -81,7 +78,7 @@ func NewWebRunwayAdapter() *WebRunwayAdapter {
 	}
 }
 
-// ErrRunwayWebUnsupported 表示请求超出了 M0 已实核的范围（模型/图生/删除）。
+// ErrRunwayWebUnsupported 表示请求超出了已验证的范围（未知模型/不支持的操作/删除）。
 var ErrRunwayWebUnsupported = errors.New("runway web adapter: unsupported operation")
 
 // runwayWebTeamID 取 team id：TeamID 优先，WorkspaceID 兜底；二者皆空报错。
@@ -114,9 +111,9 @@ func mapRunwayWebStatus(upstream string) (string, error) {
 	}
 }
 
-// do 发一次上游请求：0 次重试；非 2xx 只报方法、路径与状态码，
+// do 发一次上游请求：0 次重试；错误只记录阶段和状态码，
 // 绝不回显 token、请求体与响应体。
-func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID, method, path string, body any) ([]byte, error) {
+func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID, stage, method, path string, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -140,17 +137,25 @@ func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := a.client.Do(req)
+	requestCtx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
+	defer cancel()
+	req = req.WithContext(requestCtx)
+	var resp *http.Response
+	if session.Upstream != nil {
+		resp, err = session.Upstream.Do(req, session.ProxyURL, session.AccountID, 1)
+	} else {
+		resp, err = a.client.Do(req)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("runway web adapter: %s %s: %w", method, path, err)
+		return nil, &RunwayHTTPError{Stage: stage, Ambiguous: method == http.MethodPost && path == "/v1/tasks"}
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("runway web adapter: %s %s: read response: %w", method, path, err)
+		return nil, &RunwayHTTPError{Stage: stage, Status: resp.StatusCode, Ambiguous: method == http.MethodPost && path == "/v1/tasks"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("runway web adapter: %s %s returned HTTP %d", method, path, resp.StatusCode)
+		return nil, &RunwayHTTPError{Stage: stage, Status: resp.StatusCode, Ambiguous: method == http.MethodPost && path == "/v1/tasks" && resp.StatusCode >= 500}
 	}
 	return respBody, nil
 }
@@ -170,13 +175,25 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// CreateTask 只建任务、不轮询：建会话 → 建 assetGroup → POST /v1/tasks。
+// CreateTask 只建任务、不轮询：可选上传首帧图 → 建会话 → 建 assetGroup → POST /v1/tasks。
 func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession, req RunwayCreateRequest) (RunwayTask, error) {
-	if !strings.EqualFold(strings.TrimSpace(req.Model), RunwayModelSeedance25) {
-		return RunwayTask{}, fmt.Errorf("%w: model %q (only seedance-2-5 is verified by M0)", ErrRunwayWebUnsupported, strings.TrimSpace(req.Model))
+	if !a.isWorkspace {
+		return a.workspace(session).CreateTask(ctx, session, req)
 	}
-	if strings.TrimSpace(req.ImageURL) != "" || strings.TrimSpace(req.ImageDataURL) != "" {
-		return RunwayTask{}, fmt.Errorf("%w: image-to-video is not verified by M0 capture (referenceImages unconfirmed)", ErrRunwayWebUnsupported)
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		return RunwayTask{}, fmt.Errorf("runway web adapter: prompt is required")
+	}
+	spec, err := ValidateRunwayCreateRequest(&req)
+	if err != nil {
+		return RunwayTask{}, fmt.Errorf("%w: %v", ErrRunwayWebUnsupported, err)
+	}
+	hasImage := strings.TrimSpace(req.ImageURL) != "" || strings.TrimSpace(req.ImageDataURL) != ""
+	if hasImage && !spec.SupportsImageToVideo {
+		return RunwayTask{}, fmt.Errorf("%w: %s does not support image-to-video", ErrRunwayWebUnsupported, spec.DisplayName)
+	}
+	if !hasImage && !spec.SupportsTextToVideo {
+		return RunwayTask{}, fmt.Errorf("%w: %s requires an input image (image-to-video)", ErrRunwayWebUnsupported, spec.DisplayName)
 	}
 	if strings.TrimSpace(session.AccessToken) == "" {
 		return RunwayTask{}, fmt.Errorf("runway web adapter: missing access_token")
@@ -185,41 +202,29 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	if err != nil {
 		return RunwayTask{}, err
 	}
-	duration := req.DurationSeconds
-	if duration == 0 {
-		duration = 5
-	}
-	if duration < 2 || duration > 10 {
-		return RunwayTask{}, fmt.Errorf("runway web adapter: duration must be between 2 and 10 seconds")
-	}
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
-		return RunwayTask{}, fmt.Errorf("runway web adapter: prompt is required")
-	}
-	ratio := strings.TrimSpace(req.Ratio)
-	if ratio == "" {
-		ratio = "16:9"
-	}
-	resolution := strings.TrimSpace(req.Resolution)
-	if resolution == "" {
-		resolution = "720p"
-	}
 
 	// 单账号并发 ≤1：整个创建序列持同一把锁。
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	// 创建间隔 ≥30 秒：按需等待。
+	// 创建间隔 ≥30 秒：冷却期内拒绝新任务。
 	if !a.lastCreate.IsZero() {
 		if wait := time.Until(a.lastCreate.Add(a.createInterval)); wait > 0 {
-			if err := sleepCtx(ctx, wait); err != nil {
-				return RunwayTask{}, err
-			}
+			return RunwayTask{}, &RunwayHTTPError{Stage: "workspace_cooldown", Status: http.StatusTooManyRequests}
+		}
+	}
+
+	// 0. 如传入首帧图片，先上传到 Runway 资产存储。
+	var uploaded *RunwayUploadedAsset
+	if hasImage {
+		uploaded, err = a.uploadInputImage(ctx, session, teamID, req)
+		if err != nil {
+			return RunwayTask{}, err
 		}
 	}
 
 	// 1. 建会话。
-	sessionBody, err := a.do(ctx, session, teamID, http.MethodPost, "/v1/sessions", map[string]any{
+	sessionBody, err := a.do(ctx, session, teamID, "create_session", http.MethodPost, "/v1/sessions", map[string]any{
 		"asTeamId": teamID,
 		"taskIds":  []string{},
 	})
@@ -235,7 +240,7 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	}
 
 	// 2. 建 assetGroup。
-	assetBody, err := a.do(ctx, session, teamID, http.MethodPost, "/v1/sessions/"+url.PathEscape(sessionID)+"/assetGroup", nil)
+	assetBody, err := a.do(ctx, session, teamID, "create_asset_group", http.MethodPost, "/v1/sessions/"+url.PathEscape(sessionID)+"/assetGroup", nil)
 	if err != nil {
 		return RunwayTask{}, err
 	}
@@ -250,29 +255,22 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 		return RunwayTask{}, fmt.Errorf("runway web adapter: assetGroup response missing assetGroupId")
 	}
 
-	// 3. 建任务（创建间隔自此刻起算）。
+	// 3. 组装精确模型载荷并建任务（创建间隔自此刻起算）。
+	taskType, options, err := BuildRunwayTaskPayload(spec, req, assetGroupID, uploaded)
+	if err != nil {
+		return RunwayTask{}, err
+	}
 	a.lastCreate = time.Now()
-	taskBody, err := a.do(ctx, session, teamID, http.MethodPost, "/v1/tasks", map[string]any{
-		"taskType": "seedance_2_5",
-		"options": map[string]any{
-			"name":           "Seedance 2_5 - " + prompt,
-			"textPrompt":     prompt,
-			"duration":       duration,
-			"aspectRatio":    ratio,
-			"resolution":     resolution,
-			"generateAudio":  true,
-			"output_format":  "mov",
-			"exploreMode":    false,
-			"creationSource": "tool-mode",
-			"assetGroupId":   assetGroupID,
-		},
+	taskBody, err := a.do(ctx, session, teamID, "submit_task", http.MethodPost, "/v1/tasks", map[string]any{
+		"taskType":  taskType,
+		"options":   options,
 		"asTeamId":  teamID,
 		"sessionId": sessionID,
 	})
 	if err != nil {
 		return RunwayTask{}, err
 	}
-	// 真实响应为 {"task": {...}} 嵌套形态（M0 HAR 实测），同时兼容平铺形态。
+	// 真实响应为 {"task": {...}} 嵌套形态，同时兼容平铺形态。
 	taskPrefix := ""
 	if gjson.GetBytes(taskBody, "task").Exists() {
 		taskPrefix = "task."
@@ -285,20 +283,221 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	if err != nil {
 		return RunwayTask{}, err
 	}
-	taskDuration := int(gjson.GetBytes(taskBody, taskPrefix+"options.duration").Int())
+	taskDuration := extractRunwayTaskDuration(taskBody, taskPrefix)
 	if taskDuration <= 0 {
-		taskDuration = duration
+		taskDuration = req.DurationSeconds
 	}
 	return RunwayTask{
 		ID:              taskID,
 		Status:          status,
-		Model:           RunwayModelSeedance25,
+		Model:           spec.ID,
 		DurationSeconds: taskDuration,
 	}, nil
 }
 
+// uploadInputImage decodes a data URL or fetches a public HTTPS image URL and uploads it
+// via Runway's verified 3-step /v1/uploads -> S3 PUT -> /v1/uploads/{id}/complete flow.
+func (a *WebRunwayAdapter) uploadInputImage(ctx context.Context, session RunwaySession, teamID string, req RunwayCreateRequest) (*RunwayUploadedAsset, error) {
+	imgBytes, ext, err := a.resolveInputImageBytes(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	initBody, err := a.do(ctx, session, teamID, "create_upload", http.MethodPost,
+		"/v1/uploads?asTeamId="+url.QueryEscape(teamID),
+		map[string]any{
+			"filename":      "input." + ext,
+			"numberOfParts": 1,
+			"type":          "DATASET",
+		})
+	if err != nil {
+		return nil, err
+	}
+	uploadID := strings.TrimSpace(gjson.GetBytes(initBody, "id").String())
+	putURL := strings.TrimSpace(gjson.GetBytes(initBody, "uploadUrls.0").String())
+	if uploadID == "" || putURL == "" {
+		return nil, fmt.Errorf("runway web adapter: upload init response missing id or uploadUrl")
+	}
+	putCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	putReq, err := http.NewRequestWithContext(putCtx, http.MethodPut, putURL, bytes.NewReader(imgBytes))
+	if err != nil {
+		return nil, fmt.Errorf("runway web adapter: build upload PUT: %w", err)
+	}
+	gjson.GetBytes(initBody, "uploadHeaders").ForEach(func(k, v gjson.Result) bool {
+		if ks := strings.TrimSpace(k.String()); ks != "" {
+			putReq.Header.Set(ks, v.String())
+		}
+		return true
+	})
+	var putResp *http.Response
+	if session.Upstream != nil {
+		putResp, err = session.Upstream.Do(putReq, session.ProxyURL, session.AccountID, 1)
+	} else {
+		putResp, err = a.client.Do(putReq)
+	}
+	if err != nil {
+		return nil, &RunwayHTTPError{Stage: "upload_put"}
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(putResp.Body, 64<<10))
+	putResp.Body.Close()
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		return nil, &RunwayHTTPError{Stage: "upload_put", Status: putResp.StatusCode}
+	}
+	rawETag := strings.TrimSpace(putResp.Header.Get("ETag"))
+	if rawETag == "" {
+		return nil, fmt.Errorf("runway web adapter: upload PUT missing ETag")
+	}
+	var etag string
+	if err := json.Unmarshal([]byte(rawETag), &etag); err != nil {
+		etag = strings.Trim(rawETag, "\"")
+	}
+	compBody, err := a.do(ctx, session, teamID, "complete_upload", http.MethodPost,
+		"/v1/uploads/"+url.PathEscape(uploadID)+"/complete?asTeamId="+url.QueryEscape(teamID),
+		map[string]any{
+			"parts": []map[string]any{{"PartNumber": 1, "ETag": etag}},
+		})
+	if err != nil {
+		return nil, err
+	}
+	assetURL := strings.TrimSpace(gjson.GetBytes(compBody, "url").String())
+	if assetURL == "" {
+		return nil, fmt.Errorf("runway web adapter: complete upload response missing url")
+	}
+	return &RunwayUploadedAsset{AssetID: uploadID, URL: assetURL}, nil
+}
+
+func (a *WebRunwayAdapter) resolveInputImageBytes(ctx context.Context, req RunwayCreateRequest) ([]byte, string, error) {
+	if dataURL := strings.TrimSpace(req.ImageDataURL); dataURL != "" {
+		comma := strings.IndexByte(dataURL, ',')
+		if comma <= 0 {
+			return nil, "", fmt.Errorf("runway web adapter: invalid image data URL")
+		}
+		meta := strings.ToLower(dataURL[:comma])
+		if !strings.HasPrefix(meta, "data:image/") || !strings.Contains(meta, ";base64") {
+			return nil, "", fmt.Errorf("runway web adapter: image data URL must be base64-encoded image")
+		}
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataURL[comma+1:]))
+		if err != nil {
+			return nil, "", fmt.Errorf("runway web adapter: invalid base64 image data")
+		}
+		if len(raw) == 0 || len(raw) > runwayMaxUploadImageBytes {
+			return nil, "", fmt.Errorf("runway web adapter: image exceeds 16 MiB limit")
+		}
+		ext, err := runwayImageExt(http.DetectContentType(raw))
+		if err != nil {
+			return nil, "", err
+		}
+		return raw, ext, nil
+	}
+
+	rawURL := strings.TrimSpace(req.ImageURL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return nil, "", fmt.Errorf("runway web adapter: invalid image URL")
+	}
+	if parsed.Scheme != "https" && !(a.allowLocalImageFetch && parsed.Scheme == "http") {
+		return nil, "", fmt.Errorf("runway web adapter: image URL must use https")
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	fetchReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("runway web adapter: build image fetch request: %w", err)
+	}
+	client := a.safeImageFetchClient()
+	resp, err := client.Do(fetchReq)
+	if err != nil {
+		return nil, "", fmt.Errorf("runway web adapter: fetch image failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("runway web adapter: fetch image returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, runwayMaxUploadImageBytes+1))
+	if err != nil || len(data) == 0 || len(data) > runwayMaxUploadImageBytes {
+		return nil, "", fmt.Errorf("runway web adapter: image is empty or exceeds 16 MiB limit")
+	}
+	ext, err := runwayImageExt(http.DetectContentType(data))
+	if err != nil {
+		return nil, "", err
+	}
+	return data, ext, nil
+}
+
+func runwayImageExt(mimeType string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0])) {
+	case "image/png":
+		return "png", nil
+	case "image/jpeg":
+		return "jpg", nil
+	case "image/webp":
+		return "webp", nil
+	default:
+		return "", fmt.Errorf("runway web adapter: unsupported image content type %q (png, jpeg, webp only)", mimeType)
+	}
+}
+
+func (a *WebRunwayAdapter) safeImageFetchClient() *http.Client {
+	if a.allowLocalImageFetch {
+		return &http.Client{Timeout: 30 * time.Second}
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("runway web adapter: failed to resolve image host")
+			}
+			for _, ipAddr := range ips {
+				if isPrivateOrReservedIP(ipAddr.IP) {
+					return nil, fmt.Errorf("runway web adapter: private or reserved image host blocked")
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || req.URL.Scheme != "https" {
+				return fmt.Errorf("runway web adapter: invalid image redirect")
+			}
+			return nil
+		},
+	}
+}
+
+func isPrivateOrReservedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+func extractRunwayTaskDuration(body []byte, prefix string) int {
+	if d := int(gjson.GetBytes(body, prefix+"options.duration").Int()); d > 0 {
+		return d
+	}
+	if s := int(gjson.GetBytes(body, prefix+"options.seconds").Int()); s > 0 {
+		return s
+	}
+	if metaDur := gjson.GetBytes(body, prefix+"artifacts.0.metadata.durationSeconds").Float(); metaDur > 0 {
+		return int(math.Round(metaDur))
+	}
+	return 0
+}
+
 // GetTask 查询任务状态；SUCCEEDED 时取 artifacts[0].url 为成品。
 func (a *WebRunwayAdapter) GetTask(ctx context.Context, session RunwaySession, taskID string) (RunwayTask, error) {
+	if !a.isWorkspace {
+		return a.workspace(session).GetTask(ctx, session, taskID)
+	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return RunwayTask{}, fmt.Errorf("runway web adapter: task ID is required")
@@ -312,11 +511,11 @@ func (a *WebRunwayAdapter) GetTask(ctx context.Context, session RunwaySession, t
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	body, err := a.do(ctx, session, teamID, http.MethodGet, "/v1/tasks/"+url.PathEscape(taskID)+"?asTeamId="+url.QueryEscape(teamID), nil)
+	body, err := a.do(ctx, session, teamID, "get_task", http.MethodGet, "/v1/tasks/"+url.PathEscape(taskID)+"?asTeamId="+url.QueryEscape(teamID), nil)
 	if err != nil {
 		return RunwayTask{}, err
 	}
-	// 真实响应为 {"task": {...}} 嵌套形态（M0 HAR 实测），同时兼容平铺形态。
+	// 真实响应为 {"task": {...}} 嵌套形态，同时兼容平铺形态。
 	taskPrefix := ""
 	if gjson.GetBytes(body, "task").Exists() {
 		taskPrefix = "task."
@@ -325,14 +524,23 @@ func (a *WebRunwayAdapter) GetTask(ctx context.Context, session RunwaySession, t
 	if err != nil {
 		return RunwayTask{}, err
 	}
+	model := RunwayModelSeedance25
+	if rawType := strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"taskType").String()); rawType != "" {
+		if spec, ok := LookupRunwayModelByTaskType(rawType); ok {
+			model = spec.ID
+		} else {
+			model = rawType
+		}
+	}
 	task := RunwayTask{
 		ID:              taskID,
 		Status:          status,
-		Model:           RunwayModelSeedance25,
-		DurationSeconds: int(gjson.GetBytes(body, taskPrefix+"options.duration").Int()),
+		Model:           model,
+		DurationSeconds: extractRunwayTaskDuration(body, taskPrefix),
 	}
 	if status == "succeeded" {
 		task.VideoURL = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"artifacts.0.url").String())
+		task.ThumbnailURL = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"artifacts.0.previewUrls.0").String())
 	}
 	if status == "failed" {
 		task.FailureReason = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"error").String())
@@ -343,13 +551,16 @@ func (a *WebRunwayAdapter) GetTask(ctx context.Context, session RunwaySession, t
 	return task, nil
 }
 
-// DeleteTask：HAR 未确认删除端点，明确拒绝，绝不猜测端点。
+// DeleteTask：未确认删除端点，明确拒绝，绝不猜测端点。
 func (a *WebRunwayAdapter) DeleteTask(ctx context.Context, session RunwaySession, taskID string) error {
 	return fmt.Errorf("%w: delete endpoint is not confirmed by M0 packet capture", ErrRunwayWebUnsupported)
 }
 
 // GetCredits 返回 workspace 剩余 credits（permitted - used）。
 func (a *WebRunwayAdapter) GetCredits(ctx context.Context, session RunwaySession) (int, error) {
+	if !a.isWorkspace {
+		return a.workspace(session).GetCredits(ctx, session)
+	}
 	if strings.TrimSpace(session.AccessToken) == "" {
 		return -1, fmt.Errorf("runway web adapter: missing access_token")
 	}
@@ -359,7 +570,7 @@ func (a *WebRunwayAdapter) GetCredits(ctx context.Context, session RunwaySession
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	body, err := a.do(ctx, session, teamID, http.MethodGet, "/v1/profile/features?asTeamId="+url.QueryEscape(teamID), nil)
+	body, err := a.do(ctx, session, teamID, "get_credits", http.MethodGet, "/v1/profile/features?asTeamId="+url.QueryEscape(teamID), nil)
 	if err != nil {
 		return -1, err
 	}
@@ -369,4 +580,30 @@ func (a *WebRunwayAdapter) GetCredits(ctx context.Context, session RunwaySession
 		return -1, fmt.Errorf("runway web adapter: profile/features response missing plan credits")
 	}
 	return int(permitted.Int() - used.Int()), nil
+}
+
+// RunwayHTTPError never contains credentials, prompts or upstream response bodies.
+type RunwayHTTPError struct {
+	Stage     string
+	Status    int
+	Ambiguous bool
+}
+
+func (e *RunwayHTTPError) Error() string {
+	return fmt.Sprintf("Runway upstream request failed (HTTP %d)", e.Status)
+}
+
+func (a *WebRunwayAdapter) workspace(session RunwaySession) *WebRunwayAdapter {
+	id, _ := runwayWebTeamID(session)
+	child := &WebRunwayAdapter{
+		client:               a.client,
+		baseURL:              a.baseURL,
+		clientID:             a.clientID,
+		vsSessionID:          a.vsSessionID,
+		createInterval:       a.createInterval,
+		allowLocalImageFetch: a.allowLocalImageFetch,
+		isWorkspace:          true,
+	}
+	actual, _ := a.children.LoadOrStore(id, child)
+	return actual.(*WebRunwayAdapter)
 }

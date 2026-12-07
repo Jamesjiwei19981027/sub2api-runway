@@ -338,6 +338,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/recharge/liandong',
+    name: 'LiandongRecharge',
+    component: () => import('@/views/user/LiandongRechargeView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Recharge via Liandong',
+      titleKey: 'nav.liandongRecharge'
+    }
+  },
+  {
     path: '/orders',
     name: 'OrderList',
     component: () => import('@/views/user/UserOrdersView.vue'),
@@ -975,6 +986,7 @@ router.beforeEach(async (to, _from, next) => {
       '/admin/subscriptions',
       '/admin/redeem',
       '/subscriptions',
+      '/recharge/liandong',
       '/redeem'
     ]
 

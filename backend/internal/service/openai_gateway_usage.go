@@ -21,6 +21,7 @@ import (
 
 // OpenAIRecordUsageInput input for recording usage
 type OpenAIRecordUsageInput struct {
+	RunwaySettlement   *RunwayPriceSnapshot
 	Result             *OpenAIForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -261,6 +262,15 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		modelLongContextExempt,
 		pricingAt,
 	)
+	if input.RunwaySettlement != nil {
+		if account == nil || !account.IsRunwayAccount() || !strings.HasPrefix(result.ResponseID, "runway:") || result.VideoCount != 1 {
+			return errors.New("invalid Runway settlement context")
+		}
+		snapshot := input.RunwaySettlement
+		videoMultiplier = snapshot.Multiplier
+		cost = &CostBreakdown{TotalCost: snapshot.TotalCost, ActualCost: snapshot.ActualCost, BillingMode: string(BillingModeVideo)}
+		err = nil
+	}
 	if err != nil {
 		if !isUsagePricingUnavailableError(err) {
 			return err
@@ -432,11 +442,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ImageSizeBreakdown:       imageSizeBreakdown,
 		NativeCompactionV2:       input.NativeCompactionV2,
 	}
-	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
+	isVideoUsage := input.RunwaySettlement != nil || isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
-		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionOrDefault(result.VideoResolution))
-		videoDurationSeconds := NormalizeVideoBillingDurationSecondsOrDefault(result.VideoDurationSeconds)
+		resolution := result.VideoResolution
+		videoDurationSeconds := result.VideoDurationSeconds
+		if input.RunwaySettlement == nil {
+			resolution = NormalizeVideoBillingResolutionOrDefault(resolution)
+			videoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(videoDurationSeconds)
+		}
+		usageLog.VideoResolution = optionalTrimmedStringPtr(resolution)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
@@ -529,6 +544,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
+		BalancePrepaid:             input.RunwaySettlement != nil,
 		User:                       user,
 		APIKey:                     apiKey,
 		Account:                    account,

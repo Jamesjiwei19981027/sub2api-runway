@@ -91,6 +91,12 @@ func NormalizeInboundEndpoint(path string) string {
 	switch {
 	case strings.Contains(path, "/contents/generations/tasks"):
 		return EndpointSeedanceTasks
+	case strings.Contains(path, EndpointRunwayTextToVideo):
+		return EndpointRunwayTextToVideo
+	case strings.Contains(path, EndpointRunwayImageToVideo):
+		return EndpointRunwayImageToVideo
+	case strings.Contains(path, EndpointRunwayTasks+"/") || strings.HasSuffix(strings.TrimRight(path, "/"), EndpointRunwayTasks):
+		return EndpointRunwayTasks
 	case strings.Contains(path, EndpointResponsesInputTokens) || isResponsesInputTokensAliasPath(path):
 		return EndpointResponsesInputTokens
 	case strings.Contains(path, EndpointEmbeddings):

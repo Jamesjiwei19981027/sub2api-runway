@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/tidwall/gjson"
@@ -48,10 +47,8 @@ func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 	if doc := TrimUTF8BOM(body); LooksLikeJSON(doc) {
 		// 按内容识别 JSON，不看 Content-Type：JSON handler 不校验请求头，且宽容
 		// 读取会剥掉 BOM，两者都不能成为绕过准入的手段。gjson 只读首个顶层值。
-		// 同步解析时复用请求字节，返回的模型名独立拥有字符串。
-		root := gjson.Parse(unsafe.String(unsafe.SliceData(doc), len(doc)))
-		topLevel = jsonModelCandidates(root)
-		session = jsonSessionModelCandidates(root)
+		topLevel = jsonModelCandidates(doc)
+		session = jsonSessionModelCandidates(doc)
 	}
 	if isMultipartContentType(contentType) {
 		// multipart handler 跳过首个 boundary 之前的前导内容（可以是任意 JSON），
@@ -127,12 +124,12 @@ func jsonModelWithPaths(body []byte, paths []string) (string, string) {
 
 // jsonModelCandidates 返回顶层所有键名大小写不敏感等于 "model" 的字符串值，
 // 按出现顺序保留重复（覆盖 gjson 首 matches 与 encoding/json 末值绑定两类解析器）。
-func jsonModelCandidates(root gjson.Result) []string {
+func jsonModelCandidates(body []byte) []string {
 	var out []string
-	root.ForEach(func(key, value gjson.Result) bool {
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
 		if value.Type == gjson.String && strings.EqualFold(key.String(), "model") {
 			if trimmed := strings.TrimSpace(value.String()); trimmed != "" {
-				out = append(out, strings.Clone(trimmed))
+				out = append(out, trimmed)
 			}
 		}
 		return true
@@ -142,16 +139,16 @@ func jsonModelCandidates(root gjson.Result) []string {
 
 // jsonSessionModelCandidates 返回每个顶层 "session"（大小写不敏感）对象内
 // 所有键名大小写不敏感等于 "model" 的字符串值。
-func jsonSessionModelCandidates(root gjson.Result) []string {
+func jsonSessionModelCandidates(body []byte) []string {
 	var out []string
-	root.ForEach(func(key, value gjson.Result) bool {
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
 		if !strings.EqualFold(key.String(), "session") {
 			return true
 		}
 		value.ForEach(func(sessionKey, sessionValue gjson.Result) bool {
 			if sessionValue.Type == gjson.String && strings.EqualFold(sessionKey.String(), "model") {
 				if trimmed := strings.TrimSpace(sessionValue.String()); trimmed != "" {
-					out = append(out, strings.Clone(trimmed))
+					out = append(out, trimmed)
 				}
 			}
 			return true
@@ -165,7 +162,7 @@ func jsonSessionModelCandidates(root gjson.Result) []string {
 func sessionModelCandidates(rawSessions []string) []string {
 	var out []string
 	for _, raw := range rawSessions {
-		out = append(out, jsonModelCandidates(gjson.Parse(raw))...)
+		out = append(out, jsonModelCandidates([]byte(raw))...)
 	}
 	return out
 }

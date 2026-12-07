@@ -158,6 +158,8 @@ func DetectModelPlatform(model string) (string, bool) {
 			return PlatformMiniMax, true
 		case "typesafe", "jev":
 			return PlatformTypeSafe, true
+		case "runway":
+			return PlatformRunway, true
 		}
 		if rest != "" {
 			normalized = strings.TrimPrefix(rest, "models/")
@@ -187,7 +189,6 @@ func DetectModelPlatform(model string) (string, bool) {
 		return PlatformGrok, true
 	case normalized == "k3",
 		normalized == "k3-256k",
-		isKimiK31Model(normalized),
 		strings.HasPrefix(normalized, "kimi-"),
 		strings.HasPrefix(normalized, "moonshot-"):
 		return PlatformKimi, true
@@ -203,6 +204,9 @@ func DetectModelPlatform(model string) (string, bool) {
 	case normalized == "jev-latest" || strings.HasPrefix(normalized, "jev-"):
 		return PlatformTypeSafe, true
 	default:
+		if _, ok := LookupRunwayModelSpec(normalized); ok {
+			return PlatformRunway, true
+		}
 		return "", false
 	}
 }

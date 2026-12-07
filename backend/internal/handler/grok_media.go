@@ -32,8 +32,8 @@ func (h *OpenAIGatewayHandler) GrokImages(c *gin.Context) {
 // Runway (or composite with a Runway model — model check happens in the
 // scheduler via the runway capability).
 func (h *OpenAIGatewayHandler) GrokVideoGeneration(c *gin.Context) {
-	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key.Group != nil && key.Group.Platform == service.PlatformRunway {
-		h.handleGrokMedia(c, service.RunwayEndpointCreate, "")
+	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key.Group != nil && effectiveAPIKeyPlatform(c, key) == service.PlatformRunway {
+		h.RunwayTasks(c)
 		return
 	}
 	h.handleGrokMedia(c, service.GrokMediaEndpointVideosGenerations, "")
@@ -381,9 +381,6 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 		}
 		if failoverClientGone(c) {
-			return
-		}
-		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)

@@ -197,6 +197,7 @@ export default {
     github: 'GitHub',
     mySubscriptions: '我的订阅',
     buySubscription: '充值/订阅',
+    liandongRecharge: '充值通道（链动）',
     recharge: '充值',
     subscribe: '订阅',
     docs: '文档',
