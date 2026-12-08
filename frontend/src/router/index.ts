@@ -13,6 +13,7 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { loadAdminLocaleMessages } from '@/i18n'
 
 /**
  * Route definitions with lazy loading
@@ -915,6 +916,13 @@ router.beforeEach(async (to, _from, next) => {
       query: { redirect: to.fullPath } // Save intended destination
     })
     return
+  }
+
+  // Load admin-only i18n bundle on demand so non-admin users never download it on initial load.
+  if (requiresAdmin || to.path.startsWith('/admin')) {
+    await loadAdminLocaleMessages()
+  } else if (authStore.isAdmin) {
+    void loadAdminLocaleMessages()
   }
 
   // Check admin requirement

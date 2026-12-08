@@ -184,7 +184,25 @@ export default {
         codexCliWs: 'Codex CLI (WebSocket)',
         grokCli: 'Grok CLI',
         systemOne: 'System One',
-        opencode: 'OpenCode'
+        opencode: 'OpenCode',
+        agentPrompt: 'AI Agent 接入',
+        videoApi: '视频 API / SDK'
+      },
+      runway: {
+        description:
+          '将下方配置直接发给 Workbuddy、Antigravity、Codex Agent 等智能体即可自动调用全部 Runway 视频模型；也支持视频 REST API、Codex CLI 与 Claude Code。',
+        agentHint:
+          '推荐：直接复制下方整段配置发给 Workbuddy / Antigravity / Codex / Claude Code 等 Agent，即可自动发现全部视频模型并按提示词生成视频。',
+        videoApiDescription:
+          '通过标准视频接口（/v1/videos、/v1/text_to_video、/v1/image_to_video）或 OpenAI 兼容对话接口调用全部 Runway 视频模型。',
+        codexDescription:
+          '使用 API Key 和当前 Runway 分组的模型目录配置 Codex CLI / CockpitTools，使其在模型列表中展示全部视频模型。',
+        claudeDescription:
+          '通过 Anthropic Messages 协议（/v1/messages）让 Claude Code 或 Anthropic SDK 直接调用 Runway 视频模型。',
+        note:
+          '创建任务返回 task id 后，异步接口请轮询 GET /v1/tasks/{id} 获取成片 MP4 链接；若通过 /v1/chat/completions、/v1/responses 或 /v1/messages 调用，网关会自动轮询并直接返回成品视频链接。',
+        codexNote:
+          '启动 Codex 或配置 CockpitTools 前请先设置 SUB2API_API_KEY；点击上方拉取目录可查看当前可用视频模型清单。'
       },
       typesafe: {
         description: '通过 TypeSafe 原生 System One 端点调用 Jev。',

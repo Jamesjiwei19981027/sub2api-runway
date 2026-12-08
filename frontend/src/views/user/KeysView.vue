@@ -1214,6 +1214,7 @@
 	import { useOnboardingStore } from '@/stores/onboarding'
 	import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { readViewCache, writeViewCache } from '@/utils/viewCache'
 
 const { t } = useI18n()
 import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
@@ -1593,12 +1594,37 @@ const isAbortError = (error: unknown) => {
   return name === 'AbortError' || code === 'ERR_CANCELED'
 }
 
+const KEYS_CACHE_TTL_MS = 3 * 60 * 1000
+
+const isDefaultKeyListQuery = () =>
+  pagination.value.page === 1 &&
+  !filterSearch.value &&
+  !filterStatus.value &&
+  filterGroupId.value === ''
+
 const loadApiKeys = async () => {
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
   const { signal } = controller
-  loading.value = true
+  const useCache = isDefaultKeyListQuery()
+  if (useCache && apiKeys.value.length === 0) {
+    const cached = readViewCache<{
+      items: ApiKey[]
+      total: number
+      pages: number
+      usage?: typeof usageStats.value
+    }>('user.keys.default', KEYS_CACHE_TTL_MS)
+    if (cached && cached.items.length > 0) {
+      apiKeys.value = cached.items
+      pagination.value.total = cached.total
+      pagination.value.pages = cached.pages
+      if (cached.usage) {
+        usageStats.value = cached.usage
+      }
+    }
+  }
+  loading.value = apiKeys.value.length === 0
   usageLoading.value = false
   try {
     // Build filters
@@ -1623,6 +1649,14 @@ const loadApiKeys = async () => {
     handleSelectionChange(selectedIds.value)
     pagination.value.total = response.total
     pagination.value.pages = response.pages
+    if (useCache) {
+      writeViewCache('user.keys.default', {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        usage: usageStats.value
+      })
+    }
 
     // 用量统计要聚合 30 天的 usage_logs，可能比列表慢很多：不阻塞表格渲染，单独加载
     usageLoading.value = response.items.length > 0
@@ -1646,6 +1680,14 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
     const usageResponse = await usageAPI.getDashboardApiKeysUsage(keyIds, { signal })
     if (signal.aborted) return
     usageStats.value = usageResponse.stats
+    if (isDefaultKeyListQuery() && apiKeys.value.length > 0) {
+      writeViewCache('user.keys.default', {
+        items: apiKeys.value,
+        total: pagination.value.total,
+        pages: pagination.value.pages,
+        usage: usageResponse.stats
+      })
+    }
   } catch (e) {
     if (!isAbortError(e)) {
       console.error('Failed to load usage stats:', e)
@@ -1658,16 +1700,28 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
 }
 
 const loadGroups = async () => {
+  const cached = readViewCache<Group[]>('user.keys.groups', KEYS_CACHE_TTL_MS)
+  if (cached && groups.value.length === 0) {
+    groups.value = cached
+  }
   try {
-    groups.value = await userGroupsAPI.getAvailable()
+    const next = await userGroupsAPI.getAvailable()
+    groups.value = next
+    writeViewCache('user.keys.groups', next)
   } catch (error) {
     console.error('Failed to load groups:', error)
   }
 }
 
 const loadUserGroupRates = async () => {
+  const cached = readViewCache<Record<number, number>>('user.keys.rates', KEYS_CACHE_TTL_MS)
+  if (cached && Object.keys(userGroupRates.value).length === 0) {
+    userGroupRates.value = cached
+  }
   try {
-    userGroupRates.value = await userGroupsAPI.getUserGroupRates()
+    const next = await userGroupsAPI.getUserGroupRates()
+    userGroupRates.value = next
+    writeViewCache('user.keys.rates', next)
   } catch (error) {
     console.error('Failed to load user group rates:', error)
   }

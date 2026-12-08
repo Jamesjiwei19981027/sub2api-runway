@@ -387,4 +387,64 @@ describe('useAuthStore', () => {
       expect(store.isSimpleMode).toBe(false)
     })
   })
+
+  // --- background/foreground recovery & cross-tab sync ---
+
+  describe('session persistence across background/tabs', () => {
+    it('切后台后临期恢复前台时主动静默续签而不误清登录态', async () => {
+      mockLogin.mockResolvedValue({
+        ...fakeAuthResponse,
+        expires_in: 600 // 10 min
+      })
+      mockRefreshToken.mockResolvedValue({
+        access_token: 'refreshed-token-789',
+        refresh_token: 'refreshed-rt-789',
+        expires_in: 3600,
+        token_type: 'Bearer'
+      })
+      mockGetCurrentUser.mockResolvedValue({ data: fakeUser })
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      // Simulate browser sleeping in background past token expiry
+      localStorage.setItem('token_expires_at', String(Date.now() - 60_000))
+      await store.ensureSessionFresh()
+
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+      expect(store.token).toBe('refreshed-token-789')
+      expect(store.isAuthenticated).toBe(true)
+    })
+
+    it('跨标签页 storage 更新时自动同步最新 token', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      localStorage.setItem('auth_token', 'sibling-tab-token')
+      localStorage.setItem('refresh_token', 'sibling-tab-rt')
+      localStorage.setItem('token_expires_at', String(Date.now() + 3600_000))
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'auth_token',
+          newValue: 'sibling-tab-token'
+        })
+      )
+
+      expect(store.token).toBe('sibling-tab-token')
+      expect(store.isAuthenticated).toBe(true)
+    })
+
+    it('refreshUser 遇到瞬时 TOKEN_REFRESH_UNAVAILABLE 不清除登录态', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      mockGetCurrentUser.mockRejectedValue({ status: 401, code: 'TOKEN_REFRESH_UNAVAILABLE' })
+      await expect(store.refreshUser()).rejects.toMatchObject({ status: 401 })
+
+      expect(store.isAuthenticated).toBe(true)
+      expect(store.token).toBe('test-token-123')
+    })
+  })
 })

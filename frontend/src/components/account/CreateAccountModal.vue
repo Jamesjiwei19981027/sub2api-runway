@@ -270,7 +270,8 @@
       </div>
 
       <RunwayAccountFields v-if="form.platform === 'runway'" v-model:token="runwayToken"
-        v-model:team-id="runwayTeamID" v-model:models="runwayModels" />
+        v-model:team-id="runwayTeamID" v-model:models="runwayModels" :proxy-id="form.proxy_id"
+        @login-success="handleRunwayLoginSuccess" />
 
       <!-- Account Type Selection (Anthropic) -->
       <div v-if="form.platform === 'anthropic'">
@@ -4430,6 +4431,13 @@ const step = ref(1)
 const runwayToken = ref('')
 const runwayTeamID = ref('')
 const runwayModels = ref<string[]>([...ALL_RUNWAY_MODEL_IDS])
+const runwayExpiresAt = ref<number | null>(null)
+const handleRunwayLoginSuccess = (payload: { suggestedName: string; expiresAt?: number }) => {
+  if (!form.name.trim() && payload.suggestedName) {
+    form.name = payload.suggestedName
+  }
+  runwayExpiresAt.value = payload.expiresAt ?? null
+}
 const submitting = ref(false)
 const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
@@ -5784,6 +5792,7 @@ const handleClose = () => {
   runwayToken.value = ''
   runwayTeamID.value = ''
   runwayModels.value = [...ALL_RUNWAY_MODEL_IDS]
+  runwayExpiresAt.value = null
   antigravityMixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
@@ -6001,13 +6010,17 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 const handleSubmit = async () => {
   if (form.platform === 'runway') {
     if (!runwayModels.value.length) return
-    await createAccountAndFinish('runway', 'session', {
+    const runwayCredentials: Record<string, unknown> = {
       access_token: runwayToken.value.trim(),
       team_id: runwayTeamID.value.trim(),
       workspace_id: runwayTeamID.value.trim(),
       openai_capabilities: ['runway'],
       model_mapping: Object.fromEntries(runwayModels.value.map(model => [model, model]))
-    })
+    }
+    if (runwayExpiresAt.value) {
+      runwayCredentials.expires_at = runwayExpiresAt.value
+    }
+    await createAccountAndFinish('runway', 'session', runwayCredentials)
     return
   }
   // For OAuth-based type, handle OAuth flow (goes to step 2)

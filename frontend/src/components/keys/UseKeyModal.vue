@@ -369,6 +369,8 @@ const defaultClientTab = computed(() => {
       return 'claude'
     case 'typesafe':
       return 'systemone'
+    case 'runway':
+      return 'agent'
     default:
       return 'claude'
   }
@@ -503,6 +505,13 @@ const clientTabs = computed((): TabConfig[] => {
       return [
         { id: 'systemone', label: t('keys.useKeyModal.cliTabs.systemOne'), icon: TerminalIcon }
       ]
+    case 'runway':
+      return [
+        { id: 'agent', label: t('keys.useKeyModal.cliTabs.agentPrompt'), icon: SparkleIcon },
+        { id: 'video-api', label: t('keys.useKeyModal.cliTabs.videoApi'), icon: TerminalIcon },
+        { id: 'codex', label: t('keys.useKeyModal.cliTabs.codexCli'), icon: TerminalIcon },
+        { id: 'claude', label: t('keys.useKeyModal.cliTabs.claudeCode'), icon: TerminalIcon }
+      ]
     case 'deepseek':
     case 'minimax':
     case 'composite':
@@ -533,7 +542,7 @@ const openaiTabs: TabConfig[] = [
   { id: 'windows', label: 'Windows', icon: WindowsIcon }
 ]
 
-const showShellTabs = computed(() => activeClientTab.value !== 'opencode')
+const showShellTabs = computed(() => activeClientTab.value !== 'opencode' && activeClientTab.value !== 'agent')
 
 const showCodexAuthMode = computed(() =>
   props.platform === 'openai' &&
@@ -589,6 +598,17 @@ const platformDescription = computed(() => {
         : t('keys.useKeyModal.composite.description')
     case 'typesafe':
       return t('keys.useKeyModal.typesafe.description')
+    case 'runway':
+      if (activeClientTab.value === 'video-api') {
+        return t('keys.useKeyModal.runway.videoApiDescription')
+      }
+      if (activeClientTab.value === 'codex') {
+        return t('keys.useKeyModal.runway.codexDescription')
+      }
+      if (activeClientTab.value === 'claude') {
+        return t('keys.useKeyModal.runway.claudeDescription')
+      }
+      return t('keys.useKeyModal.runway.description')
     default:
       return t('keys.useKeyModal.description')
   }
@@ -648,6 +668,11 @@ const platformNote = computed(() => {
         : t('keys.useKeyModal.note')
     case 'typesafe':
       return t('keys.useKeyModal.typesafe.note')
+    case 'runway':
+      if (activeClientTab.value === 'codex') {
+        return t('keys.useKeyModal.runway.codexNote')
+      }
+      return t('keys.useKeyModal.runway.note')
     default:
       return t('keys.useKeyModal.note')
   }
@@ -778,6 +803,17 @@ const currentFiles = computed((): FileConfig[] => {
   switch (props.platform) {
     case 'typesafe':
       return [generateSystemOneCurl(baseRoot, apiKey)]
+    case 'runway':
+      if (activeClientTab.value === 'agent') {
+        return generateRunwayAgentFiles(apiBase, apiKey)
+      }
+      if (activeClientTab.value === 'video-api') {
+        return generateRunwayVideoApiFiles(apiBase, apiKey)
+      }
+      if (activeClientTab.value === 'codex') {
+        return generateRoutedCodexFiles(apiBase, apiKey, 'runway')
+      }
+      return generateAnthropicFiles(baseRoot, apiKey)
     case 'openai':
       if (activeClientTab.value === 'claude') {
         // Anthropic clients append /v1/messages themselves.
@@ -831,6 +867,133 @@ const currentFiles = computed((): FileConfig[] => {
       return generateAnthropicFiles(baseUrl, apiKey)
   }
 })
+
+function generateRunwayAgentFiles(apiBase: string, apiKey: string): FileConfig[] {
+  const agentPrompt = `你现在可以调用我的 Sub2API Runway 视频生成中转服务，按我的需求自动选择模型并生成视频：
+
+- Base URL: ${apiBase}
+- API Key (Bearer): ${apiKey}
+
+接口说明：
+1. 查询全部可用视频模型及参数规格（分辨率、时长范围、支持文生视频/图生视频）：
+   GET ${apiBase}/models
+   Header: Authorization: Bearer ${apiKey}
+
+2. 异步提交视频生成任务（推荐，返回 task id 后轮询进度）：
+   POST ${apiBase}/videos  （也兼容 /text_to_video 与 /image_to_video）
+   Header: Authorization: Bearer ${apiKey}, Content-Type: application/json
+   Body 示例（文生视频）：
+   {
+     "model": "seedance-2-5",
+     "prompt": "清晨海浪拍打黑色礁石，电影感慢动作镜头",
+     "duration": 5,
+     "resolution": "720p",
+     "ratio": "16:9"
+   }
+   （图生视频时增加 "image_url": "https://..." 或 base64 data URL）
+
+3. 查询任务状态与下载链接（每 5~10 秒轮询一次，直到 status == "succeeded"）：
+   GET ${apiBase}/tasks/{id}
+   Header: Authorization: Bearer ${apiKey}
+   成功后从响应中的 video_url 字段获取成片 MP4 地址。
+
+4. 同步一站式调用（也兼容 OpenAI Chat Completions / Responses / Anthropic Messages）：
+   POST ${apiBase}/chat/completions 或 ${apiBase}/responses 或 ${apiBase}/messages
+   直接传入 model（如 seedance-2-5 / gen4.5 / kling_4 / veo3_1 / xai_video_generation_1_5_lite）与用户提示词，网关会自动轮询并返回成品视频链接。
+
+注意事项：
+- 请先调 GET ${apiBase}/models 查看当前可用模型与各自支持的 duration/resolution/modes；
+- 同一账号两次提交视频任务之间间隔 ≥ 30 秒，请勿高并发重试以免触发限流。`
+
+  const envSnippet = `export SUB2API_BASE_URL="${apiBase}"
+export SUB2API_API_KEY="${apiKey}"`
+
+  return [
+    {
+      path: 'AI Agent Prompt (Workbuddy / Antigravity / Codex / Claude Code)',
+      content: agentPrompt,
+      hint: t('keys.useKeyModal.runway.agentHint')
+    },
+    {
+      path: 'Environment Variables',
+      content: envSnippet
+    }
+  ]
+}
+
+function generateRunwayVideoApiFiles(apiBase: string, apiKey: string): FileConfig[] {
+  const listCmd =
+    activeTab.value === 'powershell'
+      ? `Invoke-RestMethod -Uri "${apiBase}/models" -Headers @{ Authorization = "Bearer ${apiKey}" }`
+      : `curl "${apiBase}/models" -H "Authorization: Bearer ${apiKey}"`
+
+  const createPayload = `{
+  "model": "seedance-2-5",
+  "prompt": "A golden retriever running on a sunlit beach, cinematic slow motion",
+  "duration": 5,
+  "resolution": "720p",
+  "ratio": "16:9"
+}`
+
+  let createBlock: FileConfig
+  if (activeTab.value === 'powershell') {
+    createBlock = {
+      path: 'PowerShell — Submit & Poll Video Task',
+      content: `$headers = @{ Authorization = "Bearer ${apiKey}" }
+$body = @'
+${createPayload}
+'@
+$task = Invoke-RestMethod -Method Post -Uri "${apiBase}/videos" -Headers $headers -ContentType "application/json" -Body $body
+$task
+# Poll until status == "succeeded"
+Invoke-RestMethod -Uri "${apiBase}/tasks/$($task.id)" -Headers $headers`
+    }
+  } else if (activeTab.value === 'cmd') {
+    createBlock = {
+      path: 'Command Prompt — Submit Video Task',
+      content: `curl -X POST "${apiBase}/videos" ^
+  -H "Authorization: Bearer ${apiKey}" ^
+  -H "Content-Type: application/json" ^
+  -d "{\\"model\\":\\"seedance-2-5\\",\\"prompt\\":\\"A golden retriever running on a sunlit beach\\",\\"duration\\":5,\\"resolution\\":\\"720p\\",\\"ratio\\":\\"16:9\\"}"`
+    }
+  } else {
+    createBlock = {
+      path: 'Terminal — Submit & Poll Video Task',
+      content: `curl -X POST "${apiBase}/videos" \\
+  -H "Authorization: Bearer ${apiKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '${createPayload}'
+
+# Poll status (replace TASK_ID with the returned id)
+curl "${apiBase}/tasks/TASK_ID" -H "Authorization: Bearer ${apiKey}"`
+    }
+  }
+
+  const pythonBlock: FileConfig = {
+    path: 'Python (OpenAI SDK / Chat Completions)',
+    content: `from openai import OpenAI
+
+client = OpenAI(base_url="${apiBase}", api_key="${apiKey}")
+
+# List all available Runway video models
+models = [m.id for m in client.models.list().data]
+print("Models:", len(models), models[:5])
+
+# Generate video synchronously via Chat Completions bridge
+resp = client.chat.completions.create(
+    model="seedance-2-5",
+    messages=[{"role": "user", "content": "Ocean waves hitting volcanic rocks at sunrise, cinematic 4k"}],
+    extra_body={"duration": 5, "resolution": "720p", "ratio": "16:9"},
+)
+print(resp.choices[0].message.content)`
+  }
+
+  return [
+    { path: activeTab.value === 'powershell' ? 'PowerShell — List Models' : 'Terminal — List Models', content: listCmd },
+    createBlock,
+    pythonBlock
+  ]
+}
 
 function generateSystemOneCurl(baseUrl: string, apiKey: string): FileConfig {
   const endpoint = `${baseUrl}/v1/systemone`
@@ -1319,6 +1482,7 @@ function generateRoutedCodexFiles(
     deepseek: 'deepseek-v4-pro',
     minimax: 'MiniMax-M3',
     opencode_go: 'glm-5.3',
+    runway: 'seedance-2-5',
     composite: 'gpt-6.1-sol'
   }
   const preferredModel = preferredModels[platform] || ''
@@ -1334,12 +1498,13 @@ function generateRoutedCodexFiles(
     deepseek: 'DeepSeek',
     minimax: 'MiniMax',
     opencode_go: 'OpenCode',
+    runway: 'Runway',
     typesafe: 'TypeSafe / Jev',
     command_code: 'Command Code',
     cline: 'Cline',
     composite: 'Composite'
   }
-  const label = labels[platform]
+  const label = labels[platform] || String(platform)
   const envContent = isWindows
     ? `$env:SUB2API_API_KEY="${apiKey}"`
     : `export SUB2API_API_KEY="${apiKey}"`

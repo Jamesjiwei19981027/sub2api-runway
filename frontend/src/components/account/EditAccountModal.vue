@@ -27,7 +27,8 @@
       </div>
 
       <RunwayAccountFields v-if="account.platform === 'runway'" v-model:token="runwayToken"
-        v-model:team-id="runwayTeamID" v-model:models="runwayModels" :editing="true" />
+        v-model:team-id="runwayTeamID" v-model:models="runwayModels" :editing="true"
+        :proxy-id="form.proxy_id" @login-success="handleRunwayLoginSuccess" />
 
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
@@ -3683,6 +3684,10 @@ const editApiKey = ref('')
 const runwayToken = ref('')
 const runwayTeamID = ref('')
 const runwayModels = ref(['seedance-2-5'])
+const runwayExpiresAt = ref<number | null>(null)
+const handleRunwayLoginSuccess = (payload: { expiresAt?: number }) => {
+  runwayExpiresAt.value = payload.expiresAt ?? null
+}
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
 // account_mode 决定额度/余额监控路径，api_protocol 决定转发端点与格式；
@@ -4636,6 +4641,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedChannelWarningAction.value = null
   runwayToken.value = ''
   runwayTeamID.value = String(newAccount.credentials?.team_id || newAccount.credentials?.workspace_id || '')
+  runwayExpiresAt.value = null
   const runwayMapping = newAccount.credentials?.model_mapping
   const configuredRunwayModels = runwayMapping && typeof runwayMapping === 'object' && newAccount.platform === 'runway'
     ? ALL_RUNWAY_MODEL_IDS.filter(model => (runwayMapping as Record<string, unknown>)[model] === model)
@@ -6015,6 +6021,7 @@ const handleSubmit = async () => {
         newCredentials.openai_capabilities = ['runway']
         newCredentials.model_mapping = Object.fromEntries(runwayModels.value.map(model => [model, model]))
         if (token) newCredentials.access_token = token
+        if (runwayExpiresAt.value) newCredentials.expires_at = runwayExpiresAt.value
       }
 
       updatePayload.credentials = newCredentials

@@ -7,9 +7,16 @@ type LocaleMessages = Record<string, any>
 const LOCALE_KEY = 'sub2api_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
-const localeLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
-  en: () => import('./locales/en'),
-  zh: () => import('./locales/zh')
+// Core user-facing locale bundles (keeps ~374 KB of admin-only copy out of initial user load).
+const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
+  en: () => import('./locales/en/core'),
+  zh: () => import('./locales/zh/core')
+}
+
+// Admin-only locale bundles loaded on demand when entering /admin/* or when an admin signs in.
+const adminLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
+  en: () => import('./locales/en/adminBundle'),
+  zh: () => import('./locales/zh/adminBundle')
 }
 
 function isLocaleCode(value: string): value is LocaleCode {
@@ -40,17 +47,67 @@ export const i18n = createI18n({
   warnHtmlMessage: false
 })
 
-const loadedLocales = new Set<LocaleCode>()
+const loadedCoreLocales = new Set<LocaleCode>()
+const loadedAdminLocales = new Set<LocaleCode>()
+const inFlightCoreLoads = new Map<LocaleCode, Promise<void>>()
+const inFlightAdminLoads = new Map<LocaleCode, Promise<void>>()
+let adminBundleNeeded = false
 
 export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
-  if (loadedLocales.has(locale)) {
+  if (loadedCoreLocales.has(locale)) {
     return
   }
 
-  const loader = localeLoaders[locale]
-  const module = await loader()
-  i18n.global.setLocaleMessage(locale, module.default)
-  loadedLocales.add(locale)
+  const existing = inFlightCoreLoads.get(locale)
+  if (existing) {
+    return existing
+  }
+
+  const pending = (async () => {
+    const loader = coreLocaleLoaders[locale]
+    const module = await loader()
+    i18n.global.mergeLocaleMessage(locale, module.default)
+    loadedCoreLocales.add(locale)
+  })()
+
+  inFlightCoreLoads.set(locale, pending)
+  try {
+    await pending
+  } finally {
+    if (inFlightCoreLoads.get(locale) === pending) {
+      inFlightCoreLoads.delete(locale)
+    }
+  }
+}
+
+export async function loadAdminLocaleMessages(locale?: LocaleCode): Promise<void> {
+  adminBundleNeeded = true
+  const target = locale ?? getLocale()
+  if (loadedAdminLocales.has(target)) {
+    return
+  }
+
+  const existing = inFlightAdminLoads.get(target)
+  if (existing) {
+    return existing
+  }
+
+  const pending = (async () => {
+    await loadLocaleMessages(target)
+    const loader = adminLocaleLoaders[target]
+    const module = await loader()
+    i18n.global.mergeLocaleMessage(target, module.default)
+    loadedAdminLocales.add(target)
+  })()
+
+  inFlightAdminLoads.set(target, pending)
+  try {
+    await pending
+  } finally {
+    if (inFlightAdminLoads.get(target) === pending) {
+      inFlightAdminLoads.delete(target)
+    }
+  }
 }
 
 export async function initI18n(): Promise<void> {
@@ -65,6 +122,9 @@ export async function setLocale(locale: string): Promise<void> {
   }
 
   await loadLocaleMessages(locale)
+  if (adminBundleNeeded) {
+    await loadAdminLocaleMessages(locale)
+  }
   i18n.global.locale.value = locale
   localStorage.setItem(LOCALE_KEY, locale)
   document.documentElement.setAttribute('lang', locale)

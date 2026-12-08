@@ -507,6 +507,14 @@ func (job *RunwayVideoJob) Public() map[string]any {
 	return out
 }
 
+func (s *RunwayVideoService) Login(ctx context.Context, proxyURL, identifier, password string) (*RunwayLoginResult, error) {
+	var upstream HTTPUpstream
+	if s != nil && s.gateway != nil {
+		upstream = s.gateway.httpUpstream
+	}
+	return LoginRunwayWeb(ctx, upstream, proxyURL, identifier, password)
+}
+
 func (s *RunwayVideoService) ListAccount(ctx context.Context, accountID int64) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT payload FROM runway_video_tasks WHERE account_id=$1 ORDER BY created_at DESC LIMIT 100", accountID)
 	if err != nil {

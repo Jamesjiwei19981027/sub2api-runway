@@ -607,3 +607,255 @@ func (a *WebRunwayAdapter) workspace(session RunwaySession) *WebRunwayAdapter {
 	actual, _ := a.children.LoadOrStore(id, child)
 	return actual.(*WebRunwayAdapter)
 }
+
+// RunwayWorkspaceInfo describes one Runway workspace/team returned after login.
+type RunwayWorkspaceInfo struct {
+	ID               string `json:"id"`
+	Username         string `json:"username,omitempty"`
+	TeamName         string `json:"team_name,omitempty"`
+	Email            string `json:"email,omitempty"`
+	CurrentPlan      string `json:"current_plan,omitempty"`
+	PlanExpiration   string `json:"plan_expiration,omitempty"`
+	CreditsRemaining *int   `json:"credits_remaining,omitempty"`
+	CreditsPermitted *int   `json:"credits_permitted,omitempty"`
+}
+
+// RunwayLoginResult contains the website JWT session and workspace metadata
+// obtained by signing in with Runway credentials. The password is never stored.
+type RunwayLoginResult struct {
+	AccessToken string                `json:"access_token"`
+	ExpiresAt   *int64                `json:"expires_at,omitempty"`
+	UserID      string                `json:"user_id,omitempty"`
+	Email       string                `json:"email,omitempty"`
+	Username    string                `json:"username,omitempty"`
+	Teams       []RunwayWorkspaceInfo `json:"teams"`
+}
+
+// RunwayLoginError is returned when Runway web login fails. It intentionally
+// omits passwords, JWTs and raw upstream bodies.
+type RunwayLoginError struct {
+	Status  int
+	Message string
+}
+
+func (e *RunwayLoginError) Error() string {
+	if e == nil {
+		return "Runway login failed"
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Status > 0 {
+		return fmt.Sprintf("Runway login failed (HTTP %d)", e.Status)
+	}
+	return "Runway login failed"
+}
+
+// LoginRunwayWeb exchanges a Runway email/username and password for a website
+// JWT access token and discovers available workspaces and credit balances.
+func LoginRunwayWeb(ctx context.Context, upstream HTTPUpstream, proxyURL, identifier, password string) (*RunwayLoginResult, error) {
+	if adapter, ok := RunwayAdapter().(*WebRunwayAdapter); ok && adapter != nil {
+		return adapter.Login(ctx, upstream, proxyURL, identifier, password)
+	}
+	return NewWebRunwayAdapter().Login(ctx, upstream, proxyURL, identifier, password)
+}
+
+func (a *WebRunwayAdapter) doLoginRequest(ctx context.Context, upstream HTTPUpstream, proxyURL, method, path, bearerToken, teamID string, body any) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, fmt.Errorf("runway web login: marshal request: %w", err)
+		}
+		reader = bytes.NewReader(payload)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, method, a.baseURL+path, reader)
+	if err != nil {
+		return 0, nil, fmt.Errorf("runway web login: build request: %w", err)
+	}
+	req.Header.Set("Origin", "https://app.runwayml.com")
+	req.Header.Set("Referer", "https://app.runwayml.com/")
+	req.Header.Set("x-runway-source-application", "web")
+	req.Header.Set("x-runway-client-id", a.clientID)
+	req.Header.Set("x-runway-vs-session-id", a.vsSessionID)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	if teamID != "" {
+		req.Header.Set("x-runway-workspace", teamID)
+	}
+
+	var resp *http.Response
+	if upstream != nil {
+		resp, err = upstream.Do(req, strings.TrimSpace(proxyURL), 0, 1)
+	} else {
+		client := a.client
+		if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
+			if parsedProxy, parseErr := url.Parse(trimmedProxy); parseErr == nil {
+				client = &http.Client{
+					Timeout:   30 * time.Second,
+					Transport: &http.Transport{Proxy: http.ProxyURL(parsedProxy)},
+				}
+			}
+		}
+		resp, err = client.Do(req)
+	}
+	if err != nil {
+		return 0, nil, &RunwayLoginError{Message: "Failed to connect to Runway authentication server"}
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return resp.StatusCode, nil, &RunwayLoginError{Status: resp.StatusCode, Message: "Failed to read Runway authentication response"}
+	}
+	return resp.StatusCode, respBody, nil
+}
+
+func parseRunwayJWTClaims(token string) (userID, email string, expiresAt *int64) {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return "", "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", "", nil
+	}
+	idVal := gjson.GetBytes(raw, "id")
+	if idVal.Exists() {
+		userID = strings.TrimSpace(idVal.String())
+	}
+	email = strings.TrimSpace(gjson.GetBytes(raw, "email").String())
+	if exp := gjson.GetBytes(raw, "exp").Int(); exp > 0 {
+		expCopy := exp
+		expiresAt = &expCopy
+	}
+	return userID, email, expiresAt
+}
+
+// Login authenticates against api.runwayml.com/v1/login and loads workspaces & credit balances.
+// Passwords and JWTs are never included in returned errors.
+func (a *WebRunwayAdapter) Login(ctx context.Context, upstream HTTPUpstream, proxyURL, identifier, password string) (*RunwayLoginResult, error) {
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" || strings.TrimSpace(password) == "" {
+		return nil, &RunwayLoginError{Status: http.StatusBadRequest, Message: "Email/username and password are required"}
+	}
+	payload := map[string]any{
+		"password":  password,
+		"machineId": nil,
+	}
+	if strings.Contains(identifier, "@") {
+		payload["email"] = identifier
+	} else {
+		payload["username"] = identifier
+	}
+
+	status, loginBody, err := a.doLoginRequest(ctx, upstream, proxyURL, http.MethodPost, "/v1/login", "", "", payload)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, &RunwayLoginError{Status: status, Message: "Invalid Runway email/username or password"}
+		case http.StatusTooManyRequests:
+			return nil, &RunwayLoginError{Status: status, Message: "Runway login rate limited; please try again later"}
+		default:
+			if strings.Contains(strings.ToLower(string(loginBody)), "sso") {
+				return nil, &RunwayLoginError{Status: status, Message: "This Runway account requires SSO login; please paste Access Token manually"}
+			}
+			return nil, &RunwayLoginError{Status: status, Message: fmt.Sprintf("Runway login failed (HTTP %d)", status)}
+		}
+	}
+
+	token := strings.TrimSpace(gjson.GetBytes(loginBody, "token").String())
+	if token == "" {
+		return nil, &RunwayLoginError{Status: http.StatusBadGateway, Message: "Runway login response did not include an access token"}
+	}
+
+	userID, jwtEmail, expiresAt := parseRunwayJWTClaims(token)
+	result := &RunwayLoginResult{
+		AccessToken: token,
+		ExpiresAt:   expiresAt,
+		UserID:      userID,
+		Email:       jwtEmail,
+		Teams:       make([]RunwayWorkspaceInfo, 0, 2),
+	}
+	if result.Email == "" && strings.Contains(identifier, "@") {
+		result.Email = identifier
+	}
+
+	// Discover workspaces via GET /v1/teams
+	teamsStatus, teamsBody, teamsErr := a.doLoginRequest(ctx, upstream, proxyURL, http.MethodGet, "/v1/teams", token, userID, nil)
+	if teamsErr == nil && teamsStatus >= 200 && teamsStatus < 300 {
+		gjson.GetBytes(teamsBody, "teams").ForEach(func(_, item gjson.Result) bool {
+			id := strings.TrimSpace(item.Get("id").String())
+			if id == "" {
+				return true
+			}
+			ws := RunwayWorkspaceInfo{
+				ID:             id,
+				Username:       strings.TrimSpace(item.Get("username").String()),
+				TeamName:       strings.TrimSpace(item.Get("teamName").String()),
+				Email:          strings.TrimSpace(item.Get("email").String()),
+				CurrentPlan:    strings.TrimSpace(item.Get("currentPlan").String()),
+				PlanExpiration: strings.TrimSpace(item.Get("planExpiration").String()),
+			}
+			if result.Username == "" && ws.Username != "" {
+				result.Username = ws.Username
+			}
+			if result.Email == "" && ws.Email != "" {
+				result.Email = ws.Email
+			}
+			result.Teams = append(result.Teams, ws)
+			return true
+		})
+	}
+
+	if len(result.Teams) == 0 && userID != "" {
+		result.Teams = append(result.Teams, RunwayWorkspaceInfo{
+			ID:    userID,
+			Email: result.Email,
+		})
+	}
+
+	// Query credit balances for up to 5 discovered workspaces (best-effort)
+	maxTeamsToProbe := len(result.Teams)
+	if maxTeamsToProbe > 5 {
+		maxTeamsToProbe = 5
+	}
+	for i := 0; i < maxTeamsToProbe; i++ {
+		teamID := result.Teams[i].ID
+		if teamID == "" {
+			continue
+		}
+		featStatus, featBody, featErr := a.doLoginRequest(
+			ctx,
+			upstream,
+			proxyURL,
+			http.MethodGet,
+			"/v1/profile/features?asTeamId="+url.QueryEscape(teamID),
+			token,
+			teamID,
+			nil,
+		)
+		if featErr != nil || featStatus < 200 || featStatus >= 300 {
+			continue
+		}
+		permitted := gjson.GetBytes(featBody, "features.permitted.numPlanCredits")
+		used := gjson.GetBytes(featBody, "features.used.numPlanCredits")
+		if permitted.Exists() && used.Exists() {
+			permVal := int(permitted.Int())
+			remVal := int(permitted.Int() - used.Int())
+			result.Teams[i].CreditsPermitted = &permVal
+			result.Teams[i].CreditsRemaining = &remVal
+		}
+	}
+
+	return result, nil
+}

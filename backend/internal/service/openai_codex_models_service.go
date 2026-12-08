@@ -259,6 +259,7 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 			PlatformDeepseek,
 			PlatformMiniMax,
 			PlatformOpenCodeGo,
+			PlatformRunway,
 		},
 		false,
 	)
@@ -479,6 +480,28 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 			defaultReasoningLevel := "high"
 			descriptor.DefaultReasoningLevel = &defaultReasoningLevel
 			descriptor.SupportedReasoningLevels = configuredCodexGrokReasoningLevels(modelID)
+		}
+	}
+
+	if spec, ok := LookupRunwayModelSpec(modelID); ok {
+		modes := make([]string, 0, 2)
+		if spec.SupportsTextToVideo {
+			modes = append(modes, "text-to-video")
+		}
+		if spec.SupportsImageToVideo {
+			modes = append(modes, "image-to-video")
+		}
+		descriptor.DisplayName = fmt.Sprintf("%s (%s Video)", spec.DisplayName, spec.Provider)
+		descriptor.Description = fmt.Sprintf(
+			"Runway %s video generation model (%s; %s; %d-%ds). Send a video prompt to generate a video clip.",
+			spec.Provider,
+			strings.Join(modes, "/"),
+			strings.Join(spec.Resolutions, "/"),
+			spec.MinDuration,
+			spec.MaxDuration,
+		)
+		if spec.SupportsImageToVideo {
+			descriptor.InputModalities = []string{"text", "image"}
 		}
 	}
 
@@ -1182,7 +1205,7 @@ func groupCodexModelSupportsImageInput(
 			return false
 		}
 	}
-	if platform != PlatformOpenAI && platform != PlatformGrok && platform != PlatformDeepseek && platform != PlatformOpenCodeGo {
+	if platform != PlatformOpenAI && platform != PlatformGrok && platform != PlatformDeepseek && platform != PlatformOpenCodeGo && platform != PlatformRunway {
 		return false
 	}
 
@@ -1355,6 +1378,11 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		}
 		canonical := xai.ResolveGrokTextResponsesModelID(upstreamModel)
 		return isGrokCodexImageInputModel(canonical)
+	case PlatformRunway:
+		if spec, ok := LookupRunwayModelSpec(upstreamModel); ok {
+			return spec.SupportsImageToVideo
+		}
+		return false
 	default:
 		return false
 	}

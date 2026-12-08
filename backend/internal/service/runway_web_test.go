@@ -489,3 +489,118 @@ func TestWebRunwayAdapterSeedance25OutputSettings(t *testing.T) {
 	require.Equal(t, false, options["generateAudio"])
 	require.Equal(t, "mp4", options["output_format"])
 }
+
+func TestWebRunwayAdapter_LoginSuccessAndErrorSanitization(t *testing.T) {
+	// JWT payload: {"id":99001122,"email":"user@example.test","exp":1900000000}
+	fakeJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6OTkwMDExMjIsImVtYWlsIjoidXNlckBleGFtcGxlLnRlc3QiLCJleHAiOjE5MDAwMDAwMDB9.sig"
+	var sawLoginBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/login":
+			sawLoginBody = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&sawLoginBody)
+			if sawLoginBody["password"] != "super-secret-pass" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid credentials","password":"super-secret-pass"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": fakeJWT})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/teams":
+			if r.Header.Get("Authorization") != "Bearer "+fakeJWT {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"teams": []map[string]any{
+					{
+						"id":             99001122,
+						"username":       "demo_user",
+						"teamName":       "Demo Workspace",
+						"email":          "user@example.test",
+						"currentPlan":    "max-9.5k-monthly",
+						"planExpiration": "2027-01-09T05:17:14.000Z",
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/profile/features":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"features": map[string]any{
+					"permitted": map[string]any{"numPlanCredits": 9500},
+					"used":      map[string]any{"numPlanCredits": 680},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewWebRunwayAdapter()
+	adapter.baseURL = srv.URL
+
+	// 1. Email login succeeds and loads workspaces + remaining credits
+	res, err := adapter.Login(context.Background(), nil, "", "user@example.test", "super-secret-pass")
+	require.NoError(t, err)
+	require.Equal(t, "user@example.test", sawLoginBody["email"])
+	require.Nil(t, sawLoginBody["username"])
+	require.Equal(t, fakeJWT, res.AccessToken)
+	require.NotNil(t, res.ExpiresAt)
+	require.Equal(t, int64(1900000000), *res.ExpiresAt)
+	require.Equal(t, "99001122", res.UserID)
+	require.Equal(t, "demo_user", res.Username)
+	require.Len(t, res.Teams, 1)
+	require.Equal(t, "99001122", res.Teams[0].ID)
+	require.Equal(t, "Demo Workspace", res.Teams[0].TeamName)
+	require.Equal(t, "max-9.5k-monthly", res.Teams[0].CurrentPlan)
+	require.NotNil(t, res.Teams[0].CreditsRemaining)
+	require.Equal(t, 8820, *res.Teams[0].CreditsRemaining)
+
+	// 2. Username login populates "username" field
+	_, err = adapter.Login(context.Background(), nil, "", "demo_user", "super-secret-pass")
+	require.NoError(t, err)
+	require.Equal(t, "demo_user", sawLoginBody["username"])
+	require.Nil(t, sawLoginBody["email"])
+
+	// 3. Invalid password returns sanitized error without leaking secret
+	_, err = adapter.Login(context.Background(), nil, "", "user@example.test", "wrong-secret-pass-xyz")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "wrong-secret-pass-xyz")
+	require.NotContains(t, err.Error(), "super-secret-pass")
+}
+
+func TestParseRunwayRequest_OpenAIVideosCompatAndCodexManifest(t *testing.T) {
+	req, err := ParseRunwayRequest([]byte(`{
+		"model": "xai_video_generation_1_5_lite",
+		"prompt": "A paper boat floating on calm water",
+		"seconds": "3",
+		"size": "854x480",
+		"input_reference": "https://example.com/frame.png"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, RunwayModelXAIVideo15Lite, req.Model)
+	require.Equal(t, 3, req.DurationSeconds)
+	require.Equal(t, "480p", req.Resolution)
+	require.Equal(t, "16:9", req.Ratio)
+	require.Equal(t, "https://example.com/frame.png", req.ImageURL)
+
+	// Codex models manifest must retain Runway video models and advertise image input for I2V models.
+	filtered := FilterCodexModelIDsForGroup([]string{RunwayModelSeedance25, RunwayModelGen45, RunwayModelXAIVideo15Lite}, nil)
+	require.Len(t, filtered, 3)
+
+	manifestBytes, err := BuildCodexModelsManifest(filtered)
+	require.NoError(t, err)
+	var manifest struct {
+		Models []struct {
+			Slug            string   `json:"slug"`
+			DisplayName     string   `json:"display_name"`
+			Description     string   `json:"description"`
+			InputModalities []string `json:"input_modalities"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(manifestBytes, &manifest))
+	require.Len(t, manifest.Models, 3)
+	require.Equal(t, RunwayModelSeedance25, manifest.Models[0].Slug)
+	require.Contains(t, manifest.Models[0].DisplayName, "Video")
+	require.Contains(t, manifest.Models[0].InputModalities, "image")
+}

@@ -102,6 +102,23 @@ func extractImageURLFromPart(part gjson.Result) string {
 				return nested
 			}
 		}
+		if src := part.Get("source"); src.Exists() {
+			switch strings.ToLower(strings.TrimSpace(src.Get("type").String())) {
+			case "url":
+				if u := strings.TrimSpace(src.Get("url").String()); u != "" {
+					return u
+				}
+			case "base64":
+				data := strings.TrimSpace(src.Get("data").String())
+				mediaType := strings.TrimSpace(src.Get("media_type").String())
+				if mediaType == "" {
+					mediaType = "image/png"
+				}
+				if data != "" {
+					return "data:" + mediaType + ";base64," + data
+				}
+			}
+		}
 		if u := strings.TrimSpace(part.Get("url").String()); u != "" {
 			return u
 		}
@@ -172,7 +189,7 @@ func buildRunwayBridgeRequest(body []byte, model, prompt, imageURL string) (stri
 		"prompt_text": prompt,
 	}
 	if imageURL == "" {
-		for _, field := range []string{"prompt_image", "image_url", "image", "first_frame_image"} {
+		for _, field := range []string{"prompt_image", "image_url", "image", "input_reference", "first_frame_image"} {
 			if v := gjson.GetBytes(body, field); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
 				imageURL = strings.TrimSpace(v.String())
 				break
@@ -185,16 +202,21 @@ func buildRunwayBridgeRequest(body []byte, model, prompt, imageURL string) (stri
 		createPath = EndpointRunwayImageToVideo
 	}
 	for _, field := range []string{"duration", "duration_seconds", "seconds"} {
-		if v := gjson.GetBytes(body, field); v.Exists() && v.Type == gjson.Number && v.Int() > 0 {
-			req["duration"] = int(v.Int())
-			break
+		if v := gjson.GetBytes(body, field); v.Exists() {
+			if v.Type == gjson.Number && v.Int() > 0 {
+				req["duration"] = int(v.Int())
+				break
+			}
+			if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				req["seconds"] = strings.TrimSpace(v.String())
+				break
+			}
 		}
 	}
-	for _, field := range []string{"resolution", "size"} {
-		if v := gjson.GetBytes(body, field); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
-			req["resolution"] = strings.TrimSpace(v.String())
-			break
-		}
+	if v := gjson.GetBytes(body, "resolution"); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+		req["resolution"] = strings.TrimSpace(v.String())
+	} else if v := gjson.GetBytes(body, "size"); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+		req["size"] = strings.TrimSpace(v.String())
 	}
 	for _, field := range []string{"ratio", "aspect_ratio"} {
 		if v := gjson.GetBytes(body, field); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
@@ -502,6 +524,153 @@ func (h *OpenAIGatewayHandler) runwayChatCompletions(c *gin.Context, body []byte
 			emitChunk(gin.H{}, "stop")
 			fmt.Fprint(c.Writer, "data: [DONE]\n\n")
 			c.Writer.Flush()
+			return
+		default:
+			fail(http.StatusBadGateway, seedanceTaskMessage(task, "Runway ended with status "+result.Get("status").String())+" (task "+id+")")
+			return
+		}
+	}
+}
+
+// runwayMessages bridges Anthropic Messages API (/v1/messages) requests for any
+// Runway video model to RunwayTasks, returning a standard Anthropic message JSON
+// payload or Anthropic SSE stream.
+func (h *OpenAIGatewayHandler) runwayMessages(c *gin.Context, body []byte, streamStarted *bool) {
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || key == nil || key.Group == nil {
+		h.anthropicErrorResponse(c, http.StatusForbidden, "permission_error", "Runway requires a Runway or composite group")
+		return
+	}
+	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	prompt, imageURL := extractChatPromptAndImage(gjson.GetBytes(body, "messages"))
+	if prompt == "" {
+		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Runway video generation requires a user text prompt")
+		return
+	}
+	createPath, request := buildRunwayBridgeRequest(body, model, prompt, imageURL)
+	setActualUpstreamEndpoint(c, createPath)
+	payload, _ := json.Marshal(request)
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Minute)
+	defer cancel()
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		h.anthropicErrorResponse(c, http.StatusInternalServerError, "api_error", "Could not allocate message ID")
+		return
+	}
+
+	task := captureSeedanceTask(c, ctx, h.RunwayTasks, http.MethodPost, createPath, "", payload)
+	if task.status < 200 || task.status >= 300 {
+		h.anthropicErrorResponse(c, task.status, "runway_task_error", seedanceTaskMessage(task, "Runway task creation failed"))
+		return
+	}
+	id := gjson.GetBytes(task.body.Bytes(), "id").String()
+	if id == "" {
+		h.anthropicErrorResponse(c, http.StatusBadGateway, "runway_task_error", "Runway did not return a task ID")
+		return
+	}
+
+	c.Header("Cache-Control", "no-store")
+	msgID := fmt.Sprintf("msg_%x", nonce[:12])
+	stream := gjson.GetBytes(body, "stream").Bool()
+
+	emitSSE := func(event string, data any) {
+		encoded, _ := json.Marshal(data)
+		fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, encoded)
+		c.Writer.Flush()
+	}
+
+	if stream {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("X-Accel-Buffering", "no")
+		*streamStarted = true
+		emitSSE("message_start", gin.H{
+			"type": "message_start",
+			"message": gin.H{
+				"id":            msgID,
+				"type":          "message",
+				"role":          "assistant",
+				"model":         model,
+				"content":       []any{},
+				"stop_reason":   nil,
+				"stop_sequence": nil,
+				"usage":         gin.H{"input_tokens": 0, "output_tokens": 0},
+			},
+		})
+		emitSSE("content_block_start", gin.H{
+			"type":          "content_block_start",
+			"index":         0,
+			"content_block": gin.H{"type": "text", "text": ""},
+		})
+	}
+
+	fail := func(status int, message string) {
+		if !stream {
+			h.anthropicErrorResponse(c, status, "runway_task_error", message)
+			return
+		}
+		emitSSE("error", gin.H{
+			"type": "error",
+			"error": gin.H{
+				"type":    "runway_task_error",
+				"message": message,
+			},
+		})
+	}
+
+	ticker := time.NewTicker(runwayBridgePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			fail(http.StatusGatewayTimeout, "Runway polling stopped. Query the existing task: "+id)
+			return
+		case <-ticker.C:
+			if stream {
+				emitSSE("ping", gin.H{"type": "ping"})
+			}
+		}
+		task = captureSeedanceTask(c, ctx, h.RunwayTasks, http.MethodGet, EndpointRunwayTasks, id, nil)
+		if task.status < 200 || task.status >= 300 {
+			fail(task.status, seedanceTaskMessage(task, "Runway status query failed")+" (task "+id+")")
+			return
+		}
+		result := gjson.ParseBytes(task.body.Bytes())
+		switch result.Get("status").String() {
+		case "queued", "running", "pending":
+			continue
+		case "succeeded":
+			videoURL := result.Get("video_url").String()
+			if videoURL == "" {
+				fail(http.StatusBadGateway, "Runway returned no video URL for task "+id)
+				return
+			}
+			content := "Video: " + videoURL + "\nTask ID: " + id
+			if !stream {
+				c.JSON(http.StatusOK, gin.H{
+					"id":            msgID,
+					"type":          "message",
+					"role":          "assistant",
+					"model":         model,
+					"content":       []gin.H{{"type": "text", "text": content}},
+					"stop_reason":   "end_turn",
+					"stop_sequence": nil,
+					"usage":         gin.H{"input_tokens": 0, "output_tokens": 0},
+				})
+				return
+			}
+			emitSSE("content_block_delta", gin.H{
+				"type":  "content_block_delta",
+				"index": 0,
+				"delta": gin.H{"type": "text_delta", "text": content},
+			})
+			emitSSE("content_block_stop", gin.H{"type": "content_block_stop", "index": 0})
+			emitSSE("message_delta", gin.H{
+				"type":  "message_delta",
+				"delta": gin.H{"stop_reason": "end_turn", "stop_sequence": nil},
+				"usage": gin.H{"output_tokens": 1},
+			})
+			emitSSE("message_stop", gin.H{"type": "message_stop"})
 			return
 		default:
 			fail(http.StatusBadGateway, seedanceTaskMessage(task, "Runway ended with status "+result.Get("status").String())+" (task "+id+")")

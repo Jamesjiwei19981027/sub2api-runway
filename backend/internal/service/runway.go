@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -297,12 +298,30 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	if !durationValue.Exists() {
 		durationValue = gjson.GetBytes(body, "duration_seconds")
 	}
-	if durationValue.Exists() && (durationValue.Type != gjson.Number || durationValue.Float() != float64(durationValue.Int())) {
-		return req, fmt.Errorf("duration must be an integer")
+	if !durationValue.Exists() {
+		durationValue = gjson.GetBytes(body, "seconds")
 	}
-	duration := int(durationValue.Int())
-	if durationValue.Exists() && duration <= 0 {
-		return req, fmt.Errorf("%s duration must be between %d and %d seconds", spec.DisplayName, spec.MinDuration, spec.MaxDuration)
+	duration := 0
+	if durationValue.Exists() && durationValue.Type != gjson.Null {
+		switch durationValue.Type {
+		case gjson.Number:
+			if durationValue.Float() != float64(durationValue.Int()) {
+				return req, fmt.Errorf("duration must be an integer")
+			}
+			duration = int(durationValue.Int())
+		case gjson.String:
+			trimmed := strings.TrimSuffix(strings.TrimSpace(durationValue.String()), "s")
+			parsedDur, convErr := strconv.Atoi(strings.TrimSpace(trimmed))
+			if convErr != nil {
+				return req, fmt.Errorf("duration must be an integer")
+			}
+			duration = parsedDur
+		default:
+			return req, fmt.Errorf("duration must be an integer")
+		}
+		if duration <= 0 {
+			return req, fmt.Errorf("%s duration must be between %d and %d seconds", spec.DisplayName, spec.MinDuration, spec.MaxDuration)
+		}
 	}
 
 	req.Model = spec.ID
@@ -313,6 +332,15 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 		req.Ratio = strings.TrimSpace(gjson.GetBytes(body, "aspect_ratio").String())
 	}
 	req.Resolution = strings.TrimSpace(gjson.GetBytes(body, "resolution").String())
+	if rawSize := strings.TrimSpace(gjson.GetBytes(body, "size").String()); rawSize != "" {
+		parsedRes, parsedRatio := parseRunwaySizeHint(rawSize)
+		if req.Resolution == "" && parsedRes != "" {
+			req.Resolution = parsedRes
+		}
+		if req.Ratio == "" && parsedRatio != "" {
+			req.Ratio = parsedRatio
+		}
+	}
 
 	image := strings.TrimSpace(gjson.GetBytes(body, "image").String())
 	if image == "" {
@@ -320,6 +348,12 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	}
 	if image == "" {
 		image = strings.TrimSpace(gjson.GetBytes(body, "prompt_image").String())
+	}
+	if image == "" {
+		image = strings.TrimSpace(gjson.GetBytes(body, "input_reference").String())
+	}
+	if image == "" {
+		image = strings.TrimSpace(gjson.GetBytes(body, "first_frame_image").String())
 	}
 	if strings.HasPrefix(image, "data:") {
 		req.ImageDataURL = image
@@ -516,4 +550,67 @@ func writeRunwayJSON(c *gin.Context, status int, payload map[string]any) {
 		return
 	}
 	c.Data(status, "application/json", body)
+}
+
+// parseRunwaySizeHint translates OpenAI Videos-style pixel strings (e.g. "1280x720",
+// "720x1280", "1920x1080") or resolution tokens ("720p", "1080p", "4k") into a
+// normalized Runway resolution and aspect ratio hint.
+func parseRunwaySizeHint(raw string) (resolution, ratio string) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", ""
+	}
+	// Already a standard resolution token like 360p / 480p / 720p / 1080p / 4k
+	if strings.HasSuffix(s, "p") || s == "4k" || s == "2k" || s == "540p" {
+		return s, ""
+	}
+	sep := "x"
+	if strings.Contains(s, ":") {
+		return "", s
+	}
+	if !strings.Contains(s, sep) {
+		return "", ""
+	}
+	parts := strings.SplitN(s, sep, 2)
+	w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return "", ""
+	}
+	shortSide := w
+	if h < shortSide {
+		shortSide = h
+	}
+	switch {
+	case shortSide >= 2000:
+		resolution = "4k"
+	case shortSide >= 1000:
+		resolution = "1080p"
+	case shortSide >= 680:
+		resolution = "720p"
+	case shortSide >= 500:
+		resolution = "540p"
+	case shortSide >= 420:
+		resolution = "480p"
+	default:
+		resolution = "360p"
+	}
+	if w == h {
+		ratio = "1:1"
+	} else {
+		ar := float64(w) / float64(h)
+		switch {
+		case ar >= 2.0:
+			ratio = "21:9"
+		case ar >= 1.5:
+			ratio = "16:9"
+		case ar > 1.1:
+			ratio = "4:3"
+		case ar >= 0.7:
+			ratio = "3:4"
+		default:
+			ratio = "9:16"
+		}
+	}
+	return resolution, ratio
 }

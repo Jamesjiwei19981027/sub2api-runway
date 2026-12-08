@@ -120,8 +120,13 @@ export default defineConfig(({ mode }) => {
               return 'vendor-vue'
             }
 
-            // UI 工具库（较大，单独分离）
-            if (id.includes('/@vueuse/') || id.includes('/xlsx/')) {
+            // Excel 导出库较大，独立拆包仅在按需导出时加载，避免拖慢所有首屏页面
+            if (id.includes('/xlsx/')) {
+              return 'vendor-xlsx'
+            }
+
+            // UI 工具库（单独分离）
+            if (id.includes('/@vueuse/')) {
               return 'vendor-ui'
             }
 

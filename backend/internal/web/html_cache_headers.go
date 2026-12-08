@@ -4,13 +4,13 @@ package web
 
 import "net/http"
 
-// applyHTMLNoCacheHeaders marks settings-injected HTML as uncacheable at every
-// layer: browser memory/disk cache, back/forward cache (browsers skip bfcache
-// for no-store responses) and CDN edge caches. Settings are injected into the
-// document, so a stale copy would paint outdated branding until the next
-// revalidation.
+// applyHTMLNoCacheHeaders instructs browsers to revalidate settings-injected
+// HTML (via ETag/304) without setting `no-store`, so browser back/forward cache
+// (bfcache) and tab restoration keep working smoothly across background/foreground
+// transitions. CDN/edge caches still receive explicit `no-store` directives so
+// settings changes take effect immediately for every user.
 func applyHTMLNoCacheHeaders(header http.Header) {
-	header.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	header.Set("Cache-Control", "no-cache, must-revalidate")
 	header.Set("Pragma", "no-cache")
 	header.Set("Expires", "0")
 	header.Set("CDN-Cache-Control", "no-store")

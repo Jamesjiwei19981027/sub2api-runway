@@ -4,7 +4,9 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -463,7 +465,7 @@ func TestFrontendServer_ServeIndexHTML(t *testing.T) {
 
 func assertNoStoreHTMLHeaders(t *testing.T, header http.Header) {
 	t.Helper()
-	assert.Equal(t, "no-cache, no-store, must-revalidate", header.Get("Cache-Control"))
+	assert.Equal(t, "no-cache, must-revalidate", header.Get("Cache-Control"))
 	assert.Equal(t, "no-cache", header.Get("Pragma"))
 	assert.Equal(t, "0", header.Get("Expires"))
 	assert.Equal(t, "no-store", header.Get("CDN-Cache-Control"))
@@ -787,6 +789,31 @@ func TestFrontendServer_Middleware(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, assetWriter.Code)
 		assert.Equal(t, staticAssetsCacheControl, assetWriter.Header().Get("Cache-Control"))
+
+		// Same hashed asset with Accept-Encoding: gzip must return compressed payload + ETag + 304 support.
+		gzWriter := httptest.NewRecorder()
+		gzReq := httptest.NewRequest(http.MethodGet, "/"+fingerprintedPath, nil)
+		gzReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
+		router.ServeHTTP(gzWriter, gzReq)
+
+		assert.Equal(t, http.StatusOK, gzWriter.Code)
+		assert.Equal(t, "gzip", gzWriter.Header().Get("Content-Encoding"))
+		assert.Contains(t, gzWriter.Header().Get("Vary"), "Accept-Encoding")
+		assert.Equal(t, staticAssetsCacheControl, gzWriter.Header().Get("Cache-Control"))
+		assert.Less(t, gzWriter.Body.Len(), assetWriter.Body.Len())
+		gr, err := gzip.NewReader(bytes.NewReader(gzWriter.Body.Bytes()))
+		require.NoError(t, err)
+		decompressed, err := io.ReadAll(gr)
+		require.NoError(t, err)
+		_ = gr.Close()
+		assert.Equal(t, assetWriter.Body.Bytes(), decompressed)
+
+		notModWriter := httptest.NewRecorder()
+		notModReq := httptest.NewRequest(http.MethodGet, "/"+fingerprintedPath, nil)
+		notModReq.Header.Set("Accept-Encoding", "gzip")
+		notModReq.Header.Set("If-None-Match", gzWriter.Header().Get("ETag"))
+		router.ServeHTTP(notModWriter, notModReq)
+		assert.Equal(t, http.StatusNotModified, notModWriter.Code)
 	})
 }
 

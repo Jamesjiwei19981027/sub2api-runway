@@ -184,6 +184,24 @@ export default {
         grokCli: 'Grok CLI',
         systemOne: 'System One',
         opencode: 'OpenCode',
+        agentPrompt: 'AI Agent Prompt',
+        videoApi: 'Video API / SDK'
+      },
+      runway: {
+        description:
+          'Paste the prompt below into Workbuddy, Antigravity, Codex Agent or other AI agents to call all Runway video models immediately, or use Video REST API / Codex / Claude Code.',
+        agentHint:
+          'Recommended: copy this prompt directly to Workbuddy / Antigravity / Codex / Claude Code so the agent can discover models and generate videos on demand.',
+        videoApiDescription:
+          'Call all Runway video models via standard video endpoints (/v1/videos, /v1/text_to_video, /v1/image_to_video) or OpenAI-compatible chat endpoints.',
+        codexDescription:
+          'Configure Codex CLI / CockpitTools with your API key and remote model catalog so all Runway video models appear in the picker.',
+        claudeDescription:
+          'Call Runway video models directly through Anthropic Messages API (/v1/messages) from Claude Code or Anthropic SDKs.',
+        note:
+          'For async endpoints, poll GET /v1/tasks/{id} until status is succeeded to get video_url. Chat Completions (/v1/chat/completions), Responses (/v1/responses) and Messages (/v1/messages) poll automatically and return the final video URL.',
+        codexNote:
+          'Export SUB2API_API_KEY before starting Codex or configuring CockpitTools. Use the catalog section above to preview or download the Runway model manifest.'
       },
       typesafe: {
         description: 'Call Jev through the native TypeSafe System One endpoint.',

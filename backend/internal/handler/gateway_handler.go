@@ -1461,21 +1461,56 @@ func grokModelSupportsConfigurableReasoning(modelID string) bool {
 	}
 }
 
+type runwayModelListItem struct {
+	openai.Model
+	Provider          string   `json:"provider,omitempty"`
+	Modes             []string `json:"modes,omitempty"`
+	Resolutions       []string `json:"resolutions,omitempty"`
+	DefaultResolution string   `json:"default_resolution,omitempty"`
+	AspectRatios      []string `json:"aspect_ratios,omitempty"`
+	DefaultRatio      string   `json:"default_ratio,omitempty"`
+	MinDuration       int      `json:"min_duration,omitempty"`
+	MaxDuration       int      `json:"max_duration,omitempty"`
+	DefaultDuration   int      `json:"default_duration,omitempty"`
+	SupportsAudio     bool     `json:"supports_audio,omitempty"`
+}
+
 func writeRunwayModelsList(c *gin.Context, modelIDs []string) {
-	models := make([]openai.Model, 0, len(modelIDs))
+	models := make([]runwayModelListItem, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
-		displayName := modelID
-		if spec, ok := service.LookupRunwayModelSpec(modelID); ok && strings.TrimSpace(spec.DisplayName) != "" {
-			displayName = spec.DisplayName
+		item := runwayModelListItem{
+			Model: openai.Model{
+				ID:          modelID,
+				Object:      "model",
+				Created:     1735689600,
+				OwnedBy:     "runway",
+				Type:        "model",
+				DisplayName: modelID,
+			},
 		}
-		models = append(models, openai.Model{
-			ID:          modelID,
-			Object:      "model",
-			Created:     1735689600,
-			OwnedBy:     "runway",
-			Type:        "model",
-			DisplayName: displayName,
-		})
+		if spec, ok := service.LookupRunwayModelSpec(modelID); ok {
+			if strings.TrimSpace(spec.DisplayName) != "" {
+				item.DisplayName = spec.DisplayName
+			}
+			item.Provider = spec.Provider
+			modes := make([]string, 0, 2)
+			if spec.SupportsTextToVideo {
+				modes = append(modes, "text_to_video")
+			}
+			if spec.SupportsImageToVideo {
+				modes = append(modes, "image_to_video")
+			}
+			item.Modes = modes
+			item.Resolutions = spec.Resolutions
+			item.DefaultResolution = spec.DefaultResolution
+			item.AspectRatios = spec.Ratios
+			item.DefaultRatio = spec.DefaultRatio
+			item.MinDuration = spec.MinDuration
+			item.MaxDuration = spec.MaxDuration
+			item.DefaultDuration = spec.DefaultDuration
+			item.SupportsAudio = spec.SupportsAudio
+		}
+		models = append(models, item)
 	}
 	writeModelsListResponse(c, models)
 }

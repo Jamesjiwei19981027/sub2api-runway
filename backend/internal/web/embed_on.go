@@ -38,6 +38,7 @@ type PublicSettingsProvider interface {
 type FrontendServer struct {
 	distFS      fs.FS
 	fileServer  http.Handler
+	gzipCache   *staticGzipCache
 	baseHTML    []byte
 	cache       *HTMLCache
 	settings    PublicSettingsProvider
@@ -69,6 +70,7 @@ func NewFrontendServer(settingsProvider PublicSettingsProvider) (*FrontendServer
 	return &FrontendServer{
 		distFS:      distFS,
 		fileServer:  http.FileServer(http.FS(distFS)),
+		gzipCache:   newStaticGzipCache(distFS),
 		baseHTML:    baseHTML,
 		cache:       cache,
 		settings:    settingsProvider,
@@ -107,6 +109,11 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 
 		// Try local override first
 		if s.tryServeOverride(c, cleanPath) {
+			return
+		}
+
+		// Serve pre-compressed embedded static assets when supported by the client.
+		if s.tryServeGzipStatic(c, cleanPath) {
 			return
 		}
 
@@ -166,7 +173,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 
 		c.Header("ETag", cached.ETag)
 		applyHTMLNoCacheHeaders(c.Writer.Header())
-		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+		writeHTMLResponse(c, content)
 		c.Abort()
 		return
 	}
@@ -179,7 +186,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	if err != nil {
 		// Fallback: serve without injection
 		applyHTMLNoCacheHeaders(c.Writer.Header())
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.baseHTML)
+		writeHTMLResponse(c, s.baseHTML)
 		c.Abort()
 		return
 	}
@@ -188,7 +195,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	if err != nil {
 		// Fallback: serve without injection
 		applyHTMLNoCacheHeaders(c.Writer.Header())
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.baseHTML)
+		writeHTMLResponse(c, s.baseHTML)
 		c.Abort()
 		return
 	}
@@ -204,7 +211,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 		c.Header("ETag", cached.ETag)
 	}
 	applyHTMLNoCacheHeaders(c.Writer.Header())
-	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+	writeHTMLResponse(c, content)
 	c.Abort()
 }
 

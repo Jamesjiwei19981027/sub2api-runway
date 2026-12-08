@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
-import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
-import AdminComplianceDialog from '@/components/admin/AdminComplianceDialog.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
-import AnnouncementPopup from '@/components/common/AnnouncementPopup.vue'
 import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+
+// Defer non-critical authenticated overlays out of the initial public/login bundle.
+const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
+const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
 
 const router = useRouter()
 const route = useRoute()
@@ -58,10 +60,14 @@ watch(
   { deep: true }
 )
 
-// Watch for authentication state and manage subscription data + announcements
-function onVisibilityChange() {
+// Watch for authentication state and manage subscription data + announcements.
+// Ensure access token is refreshed first when returning from background before firing API calls.
+async function onVisibilityChange() {
   if (document.visibilityState === 'visible' && authStore.isAuthenticated) {
-    announcementStore.fetchAnnouncements()
+    await authStore.ensureSessionFresh()
+    if (authStore.isAuthenticated) {
+      announcementStore.fetchAnnouncements()
+    }
   }
 }
 
@@ -142,7 +148,15 @@ onBeforeUnmount(() => {
 onMounted(async () => {
   window.addEventListener('admin-compliance-required', onAdminComplianceRequired)
 
-  // Check if setup is needed
+  // Fast path: when server already injected window.__APP_CONFIG__ into index.html,
+  // the instance is already set up and public settings are immediately hydrated.
+  // Avoid blocking cold boot with sequential /setup/status + /settings/public calls.
+  if (appStore.publicSettingsLoaded && route.path !== '/setup') {
+    updateDocumentTitle()
+    return
+  }
+
+  // Check if setup is needed (only when settings were not pre-injected by backend)
   try {
     const status = await getSetupStatus()
     if (status.needs_setup && route.path !== '/setup') {
@@ -165,6 +179,6 @@ onMounted(async () => {
   <NavigationProgress />
   <RouterView />
   <Toast />
-  <AnnouncementPopup />
-  <AdminComplianceDialog />
+  <AnnouncementPopup v-if="authStore.isAuthenticated" />
+  <AdminComplianceDialog v-if="authStore.isAdmin" />
 </template>

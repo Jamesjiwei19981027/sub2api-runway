@@ -117,7 +117,15 @@ func RegisterGatewayRoutes(
 		// Video status/content lookups below already allow Composite groups; keep
 		// task creation aligned so composite keys that route to Grok/Runway accounts
 		// can submit video generation jobs.
-		if platform == service.PlatformGrok || platform == service.PlatformComposite {
+		if platform == service.PlatformComposite {
+			if resolved, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok && resolved == service.PlatformRunway {
+				h.OpenAIGateway.RunwayTasks(c)
+				return
+			}
+			h.OpenAIGateway.GrokVideoGeneration(c)
+			return
+		}
+		if platform == service.PlatformGrok {
 			h.OpenAIGateway.GrokVideoGeneration(c)
 			return
 		}
@@ -136,9 +144,21 @@ func RegisterGatewayRoutes(
 			return
 		}
 		// Video status requests do not carry a model, so composite groups cannot
-		// be resolved by compositeTargetPlatformMiddleware. Route them through
-		// the Grok handler and let scheduler/account selection enforce capacity.
-		if platform == service.PlatformGrok || platform == service.PlatformComposite {
+		// be resolved by compositeTargetPlatformMiddleware. Route Runway-prefixed
+		// task IDs to RunwayTasks and others to the Grok handler.
+		if platform == service.PlatformComposite {
+			taskID := strings.TrimSpace(c.Param("id"))
+			if taskID == "" {
+				taskID = strings.TrimSpace(c.Param("task_id"))
+			}
+			if strings.HasPrefix(taskID, "runway:") {
+				h.OpenAIGateway.RunwayTasks(c)
+				return
+			}
+			h.OpenAIGateway.GrokVideoStatus(c)
+			return
+		}
+		if platform == service.PlatformGrok {
 			h.OpenAIGateway.GrokVideoStatus(c)
 			return
 		}
