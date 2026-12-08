@@ -188,6 +188,12 @@ apiClient.interceptors.response.use(
                 : null
             const tokens = await refreshAuthTokens({ failedAccessToken })
 
+            try {
+              window.dispatchEvent(new CustomEvent('auth-tokens-refreshed'))
+            } catch {
+              // ignore event failures
+            }
+
             // Retry the original request with the refreshed token
             if (originalRequest.headers) {
               originalRequest.headers.Authorization = `Bearer ${tokens.access_token}`
@@ -207,6 +213,8 @@ apiClient.interceptors.response.use(
               })
             }
 
+            // Transient network drops, timeouts, 429, 5xx, or wake-from-sleep aborts
+            // must NOT wipe localStorage or kick the user to /login.
             if (axios.isAxiosError(refreshError)) {
               const refreshStatus = refreshError.response?.status ?? 0
               if (refreshStatus === 0 || refreshStatus === 429 || refreshStatus >= 500) {
@@ -216,6 +224,15 @@ apiClient.interceptors.response.use(
                   message: refreshError.response?.data?.message || refreshError.message
                 })
               }
+            } else if (
+              refreshError instanceof Error &&
+              (refreshError.name === 'AbortError' || refreshError.name === 'TimeoutError')
+            ) {
+              return Promise.reject({
+                status: 0,
+                code: 'TOKEN_REFRESH_UNAVAILABLE',
+                message: refreshError.message
+              })
             }
 
             // Clear tokens and redirect to login

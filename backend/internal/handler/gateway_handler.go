@@ -1381,6 +1381,23 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		writeRunwayModelsList(c, modelIDs)
 		return
 	}
+	if platform == service.PlatformComposite {
+		models := make([]any, 0, len(modelIDs))
+		for _, modelID := range modelIDs {
+			if _, ok := service.LookupRunwayModelSpec(modelID); ok {
+				models = append(models, buildRunwayModelListItem(modelID))
+				continue
+			}
+			models = append(models, claude.Model{
+				ID:          modelID,
+				Type:        "model",
+				DisplayName: modelID,
+				CreatedAt:   "2024-01-01T00:00:00Z",
+			})
+		}
+		writeModelsListResponse(c, models)
+		return
+	}
 	models := make([]claude.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
 		models = append(models, claude.Model{
@@ -1475,42 +1492,46 @@ type runwayModelListItem struct {
 	SupportsAudio     bool     `json:"supports_audio,omitempty"`
 }
 
+func buildRunwayModelListItem(modelID string) runwayModelListItem {
+	item := runwayModelListItem{
+		Model: openai.Model{
+			ID:          modelID,
+			Object:      "model",
+			Created:     1735689600,
+			OwnedBy:     "runway",
+			Type:        "model",
+			DisplayName: modelID,
+		},
+	}
+	if spec, ok := service.LookupRunwayModelSpec(modelID); ok {
+		if strings.TrimSpace(spec.DisplayName) != "" {
+			item.DisplayName = spec.DisplayName
+		}
+		item.Provider = spec.Provider
+		modes := make([]string, 0, 2)
+		if spec.SupportsTextToVideo {
+			modes = append(modes, "text_to_video")
+		}
+		if spec.SupportsImageToVideo {
+			modes = append(modes, "image_to_video")
+		}
+		item.Modes = modes
+		item.Resolutions = spec.Resolutions
+		item.DefaultResolution = spec.DefaultResolution
+		item.AspectRatios = spec.Ratios
+		item.DefaultRatio = spec.DefaultRatio
+		item.MinDuration = spec.MinDuration
+		item.MaxDuration = spec.MaxDuration
+		item.DefaultDuration = spec.DefaultDuration
+		item.SupportsAudio = spec.SupportsAudio
+	}
+	return item
+}
+
 func writeRunwayModelsList(c *gin.Context, modelIDs []string) {
 	models := make([]runwayModelListItem, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
-		item := runwayModelListItem{
-			Model: openai.Model{
-				ID:          modelID,
-				Object:      "model",
-				Created:     1735689600,
-				OwnedBy:     "runway",
-				Type:        "model",
-				DisplayName: modelID,
-			},
-		}
-		if spec, ok := service.LookupRunwayModelSpec(modelID); ok {
-			if strings.TrimSpace(spec.DisplayName) != "" {
-				item.DisplayName = spec.DisplayName
-			}
-			item.Provider = spec.Provider
-			modes := make([]string, 0, 2)
-			if spec.SupportsTextToVideo {
-				modes = append(modes, "text_to_video")
-			}
-			if spec.SupportsImageToVideo {
-				modes = append(modes, "image_to_video")
-			}
-			item.Modes = modes
-			item.Resolutions = spec.Resolutions
-			item.DefaultResolution = spec.DefaultResolution
-			item.AspectRatios = spec.Ratios
-			item.DefaultRatio = spec.DefaultRatio
-			item.MinDuration = spec.MinDuration
-			item.MaxDuration = spec.MaxDuration
-			item.DefaultDuration = spec.DefaultDuration
-			item.SupportsAudio = spec.SupportsAudio
-		}
-		models = append(models, item)
+		models = append(models, buildRunwayModelListItem(modelID))
 	}
 	writeModelsListResponse(c, models)
 }

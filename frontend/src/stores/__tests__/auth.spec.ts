@@ -446,5 +446,38 @@ describe('useAuthStore', () => {
       expect(store.isAuthenticated).toBe(true)
       expect(store.token).toBe('test-token-123')
     })
+
+    it('监听 auth-tokens-refreshed 与 pageshow 事件自动同步并无感续签', async () => {
+      mockLogin.mockResolvedValue({ ...fakeAuthResponse, expires_in: 3600 })
+      mockRefreshToken.mockResolvedValue({
+        access_token: 'resumed-token-abc',
+        refresh_token: 'resumed-rt-abc',
+        expires_in: 3600,
+        token_type: 'Bearer'
+      })
+      mockGetCurrentUser.mockResolvedValue({ data: fakeUser })
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      // 1. client.ts 401 刷新后派发 auth-tokens-refreshed 应立刻同步进 Pinia store
+      localStorage.setItem('auth_token', 'interceptor-token-999')
+      localStorage.setItem('refresh_token', 'interceptor-rt-999')
+      localStorage.setItem('token_expires_at', String(Date.now() + 3600_000))
+      window.dispatchEvent(new CustomEvent('auth-tokens-refreshed'))
+      expect(store.token).toBe('interceptor-token-999')
+
+      // 2. 切后台休眠过期后通过 pageshow (bfcache persisted=true) 唤醒应自动触发续签
+      localStorage.setItem('token_expires_at', String(Date.now() - 10_000))
+      const pageShowEvt = new Event('pageshow') as PageTransitionEvent
+      Object.defineProperty(pageShowEvt, 'persisted', { value: true })
+      window.dispatchEvent(pageShowEvt)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+      expect(store.token).toBe('resumed-token-abc')
+      expect(store.isAuthenticated).toBe(true)
+    })
   })
 })

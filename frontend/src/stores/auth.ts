@@ -92,6 +92,8 @@ function isPermanentUnauthorizedError(error: unknown): boolean {
   return true
 }
 
+let activeLifecycleCleanup: (() => void) | null = null
+
 export const useAuthStore = defineStore('auth', () => {
   // ==================== State ====================
 
@@ -243,15 +245,23 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function handleTokensRefreshed(): void {
+    syncFromStorage()
+  }
+
   function bindSessionLifecycleListeners(): void {
     if (lifecycleBound || typeof window === 'undefined' || typeof document === 'undefined') {
       return
     }
+    // Tear down any listener bound by a previous Pinia store instance (e.g. HMR or tests).
+    activeLifecycleCleanup?.()
     lifecycleBound = true
     window.addEventListener('storage', handleStorageEvent)
+    window.addEventListener('auth-tokens-refreshed', handleTokensRefreshed)
     document.addEventListener('visibilitychange', handleSessionResume)
     window.addEventListener('pageshow', handlePageShow)
     window.addEventListener('online', handleSessionResume)
+    activeLifecycleCleanup = unbindSessionLifecycleListeners
   }
 
   function unbindSessionLifecycleListeners(): void {
@@ -260,9 +270,13 @@ export const useAuthStore = defineStore('auth', () => {
     }
     lifecycleBound = false
     window.removeEventListener('storage', handleStorageEvent)
+    window.removeEventListener('auth-tokens-refreshed', handleTokensRefreshed)
     document.removeEventListener('visibilitychange', handleSessionResume)
     window.removeEventListener('pageshow', handlePageShow)
     window.removeEventListener('online', handleSessionResume)
+    if (activeLifecycleCleanup === unbindSessionLifecycleListeners) {
+      activeLifecycleCleanup = null
+    }
   }
 
   // ==================== Actions ====================

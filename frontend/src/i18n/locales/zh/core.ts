@@ -5,6 +5,8 @@ import dashboard from './dashboard'
 import channelMonitorV2 from './channelMonitorV2'
 import batchImage from './batchImage'
 import misc from './misc'
+import adminOverview from './admin/overview'
+import adminResources from './admin/resources'
 
 export default {
   mcp,
@@ -14,4 +16,9 @@ export default {
   ...channelMonitorV2,
   ...batchImage,
   ...misc,
+  // Shared admin namespaces referenced by user views/components (AppHeader, GroupBadge, UsageView, charts).
+  admin: {
+    ...adminOverview,
+    ...adminResources,
+  },
 }

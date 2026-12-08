@@ -59,12 +59,19 @@ import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { readViewCache, writeViewCache } from '@/utils/viewCache'
+
+const CHANNELS_CACHE_TTL_MS = 5 * 60 * 1000
 
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const channels = ref<UserAvailableChannel[]>([])
-const userGroupRates = ref<Record<number, number>>({})
+const cachedChannels = readViewCache<{
+  list: UserAvailableChannel[]
+  rates: Record<number, number>
+}>('user.availableChannels', CHANNELS_CACHE_TTL_MS)
+const channels = ref<UserAvailableChannel[]>(cachedChannels?.list ?? [])
+const userGroupRates = ref<Record<number, number>>(cachedChannels?.rates ?? {})
 const loading = ref(false)
 const searchQuery = ref('')
 
@@ -103,7 +110,7 @@ const filteredChannels = computed(() => {
 })
 
 async function loadChannels() {
-  loading.value = true
+  loading.value = channels.value.length === 0
   try {
     // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
     // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
@@ -116,6 +123,7 @@ async function loadChannels() {
     ])
     channels.value = list
     userGroupRates.value = rates
+    writeViewCache('user.availableChannels', { list, rates })
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
