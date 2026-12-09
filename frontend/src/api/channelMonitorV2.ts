@@ -269,3 +269,28 @@ export async function updateConfig(config: MonitorConfig) {
   const { data } = await apiClient.put<MonitorConfig>('/admin/channel-monitor-v2/config', config)
   return data
 }
+
+export interface PublicGroupProbePoint {
+  checked_at: string
+  ok: boolean
+  degraded?: boolean
+  latency_ms: number
+}
+
+export interface PublicGroupProbeItem {
+  group_id: number
+  group_name: string
+  platform: string
+  status: 'operational' | 'degraded' | 'down' | 'unknown'
+  success_rate?: number | null
+  avg_latency_ms: number
+  online_nodes: number
+  total_nodes: number
+  last_checked_at?: string | null
+  history: PublicGroupProbePoint[]
+}
+
+export async function getPublicProbes(signal?: AbortSignal) {
+  const { data } = await apiClient.get<{ items: PublicGroupProbeItem[] }>('/channel-monitor-v2/probes', { signal })
+  return data?.items || []
+}

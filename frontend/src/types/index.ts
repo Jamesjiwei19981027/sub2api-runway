@@ -1989,6 +1989,7 @@ export interface BatchUpdateRedeemCodesRequest {
 
 export interface RedeemCodeRequest {
   code: string
+  liandong_order_no?: string
 }
 
 // ==================== Dashboard & Statistics ====================

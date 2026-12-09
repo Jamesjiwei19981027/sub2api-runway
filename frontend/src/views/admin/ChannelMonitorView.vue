@@ -19,14 +19,25 @@
         </p>
         <div class="mt-4 border-t border-gray-100 pt-4 dark:border-dark-700">
           <div
-            class="tabs inline-flex w-full max-w-xl flex-wrap sm:w-auto"
+            class="tabs inline-flex w-full flex-wrap sm:w-auto"
             role="tablist"
             :aria-label="t('channelMonitorV2.admin.tabAria')"
           >
             <button
               type="button"
               role="tab"
-              class="tab flex-1 sm:flex-none"
+              class="tab whitespace-nowrap flex-1 sm:flex-none"
+              :class="adminMonitorTab === 'watchdog' ? 'tab-active' : ''"
+              :aria-selected="adminMonitorTab === 'watchdog'"
+              data-testid="channel-monitor-tab-watchdog"
+              @click="adminMonitorTab = 'watchdog'"
+            >
+              {{ isZh ? '上游探测 & 看门狗 (<85% 告警)' : 'Upstream Probes & Watchdog' }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab whitespace-nowrap flex-1 sm:flex-none"
               :class="adminMonitorTab === 'v2' ? 'tab-active' : ''"
               :aria-selected="adminMonitorTab === 'v2'"
               @click="adminMonitorTab = 'v2'"
@@ -36,7 +47,7 @@
             <button
               type="button"
               role="tab"
-              class="tab flex-1 sm:flex-none"
+              class="tab whitespace-nowrap flex-1 sm:flex-none"
               :class="adminMonitorTab === 'legacy' ? 'tab-active' : ''"
               :aria-selected="adminMonitorTab === 'legacy'"
               @click="adminMonitorTab = 'legacy'"
@@ -47,7 +58,8 @@
         </div>
       </header>
 
-      <MonitorSettingsPanel v-if="adminMonitorTab === 'v2'" />
+      <UpstreamWatchdogPanel v-if="adminMonitorTab === 'watchdog'" />
+      <MonitorSettingsPanel v-else-if="adminMonitorTab === 'v2'" />
 
       <TablePageLayout v-else>
       <template #filters>
@@ -199,12 +211,14 @@ import MonitorActionsCell from '@/components/admin/monitor/MonitorActionsCell.vu
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import MonitorSettingsPanel from '@/features/channel-monitor-v2/MonitorSettingsPanel.vue'
+import UpstreamWatchdogPanel from '@/components/admin/monitor/UpstreamWatchdogPanel.vue'
 import { isChannelMonitorV1Mode } from '@/utils/featureFlags'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
 const appStore = useAppStore()
 const isV1Mode = computed(() => isChannelMonitorV1Mode())
-const adminMonitorTab = ref<'v2' | 'legacy'>(isChannelMonitorV1Mode() ? 'legacy' : 'v2')
+const adminMonitorTab = ref<'watchdog' | 'v2' | 'legacy'>('watchdog')
 const {
   providerLabel,
   providerBadgeClass,

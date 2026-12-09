@@ -247,6 +247,96 @@
         />
       </section>
 
+      <!-- Live Upstream Channel Probes (sanitized per-group reachability & 20-tick timeline) -->
+      <section
+        v-if="filteredPublicProbes.length > 0"
+        data-testid="channel-status-live-probes"
+        class="card !rounded-3xl !border-0 p-4 shadow-sm ring-1 ring-gray-900/5 dark:!bg-dark-800 dark:ring-dark-700 sm:p-5"
+      >
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="h-2 w-2 rounded-full bg-emerald-500" />
+            <h2 class="text-sm font-bold text-gray-900 dark:text-white">
+              {{ isZhLocale ? '实时上游渠道探测' : 'Live Upstream Channel Probes' }}
+            </h2>
+            <span class="text-xs text-gray-500 dark:text-gray-400">
+              {{ isZhLocale ? '定时探活连通性与响应延迟（与真实流量状态互补）' : 'Periodic reachability & latency checks' }}
+            </span>
+          </div>
+          <router-link
+            v-if="isAdmin"
+            to="/admin/channels/monitor"
+            class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+          >
+            {{ isZhLocale ? '配置看门狗告警 →' : 'Configure Watchdog →' }}
+          </router-link>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div
+            v-for="probe in filteredPublicProbes"
+            :key="probe.group_id"
+            class="flex flex-col justify-between gap-2 rounded-2xl border border-gray-100 bg-gray-50/70 p-3.5 dark:border-dark-700 dark:bg-dark-900/40"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span
+                    class="h-2.5 w-2.5 shrink-0 rounded-full"
+                    :class="
+                      probe.status === 'operational'
+                        ? 'bg-emerald-500'
+                        : probe.status === 'degraded'
+                          ? 'bg-amber-400'
+                          : probe.status === 'down'
+                            ? 'bg-red-500'
+                            : 'bg-gray-400'
+                    "
+                  />
+                  <span class="truncate text-sm font-semibold text-gray-900 dark:text-white">
+                    {{ probe.group_name }}
+                  </span>
+                </div>
+                <div class="mt-0.5 flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                  <span class="uppercase">{{ probe.platform }}</span>
+                  <span>·</span>
+                  <span>
+                    {{ isZhLocale ? `在线节点 ${probe.online_nodes}/${probe.total_nodes}` : `Nodes ${probe.online_nodes}/${probe.total_nodes}` }}
+                  </span>
+                </div>
+              </div>
+              <div class="text-right font-mono text-xs shrink-0">
+                <div
+                  class="font-bold"
+                  :class="
+                    probe.success_rate == null
+                      ? 'text-gray-400'
+                      : probe.success_rate >= 85
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                  "
+                >
+                  {{ probe.success_rate != null ? `${probe.success_rate.toFixed(1)}%` : '—' }}
+                </div>
+                <div class="text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ probe.avg_latency_ms > 0 ? `${probe.avg_latency_ms} ms` : '—' }}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-0.5">
+              <span
+                v-for="slot in paddedPublicProbeHistory(probe.history)"
+                :key="slot.key"
+                class="h-3 flex-1 rounded-[2px]"
+                :class="slot.colorClass"
+                :title="slot.title"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div class="relative min-h-[320px]">
         <MonitorTrendChart
           v-if="trendView === 'line'"
@@ -511,6 +601,45 @@ const authStore = useAuthStore()
 const appStore = useAppStore()
 const { t, te, locale } = useI18n()
 const isAdmin = computed(() => authStore.isAdmin)
+const isZhLocale = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const publicProbes = ref<api.PublicGroupProbeItem[]>([])
+const filteredPublicProbes = computed(() => {
+  return publicProbes.value.filter((item) => {
+    if (filter.value.platforms.length > 0 && !filter.value.platforms.includes(item.platform)) {
+      return false
+    }
+    if (filter.value.groupIds.length > 0 && !filter.value.groupIds.includes(item.group_id)) {
+      return false
+    }
+    return true
+  })
+})
+
+function paddedPublicProbeHistory(history: api.PublicGroupProbePoint[]) {
+  const slots = 20
+  const pad = Math.max(0, slots - history.length)
+  const out: Array<{ key: string; colorClass: string; title: string }> = []
+  for (let i = 0; i < pad; i++) {
+    out.push({ key: `pad-${i}`, colorClass: 'bg-gray-200/70 dark:bg-dark-700', title: '' })
+  }
+  history.slice(-slots).forEach((pt, idx) => {
+    const colorClass = pt.ok ? (pt.degraded ? 'bg-amber-400' : 'bg-emerald-500') : 'bg-red-500'
+    out.push({
+      key: `p-${idx}-${pt.checked_at}`,
+      colorClass,
+      title: `${formatTime(pt.checked_at)} · ${pt.ok ? `${pt.latency_ms} ms` : (isZhLocale.value ? '异常' : 'Error')}`
+    })
+  })
+  return out
+}
+
+async function loadPublicProbes(signal?: AbortSignal) {
+  try {
+    publicProbes.value = await api.getPublicProbes(signal)
+  } catch {
+    // Non-critical live probe overlay: keep existing list on transient errors
+  }
+}
 /** Admins always see RPM/TPM; users honor the hide-throughput system setting. */
 const showThroughput = computed(() => isAdmin.value || !isChannelMonitorThroughputHidden())
 /** Admins always see ranking; users honor the hide-user-ranking system setting. */
@@ -736,10 +865,11 @@ async function reload(silent = true) {
   refreshing.value = true
   if (!silent) loading.value = true
   try {
-    // Catalog + metrics in parallel; catalog ignores dimension filters so options never shrink.
+    // Catalog + metrics + live probes in parallel; catalog ignores dimension filters so options never shrink.
     await Promise.all([
       loadDimensions(request.signal, id),
       loadMetrics(request.signal, id),
+      loadPublicProbes(request.signal),
     ])
   } catch (error) {
     if ((error as { name?: string }).name !== 'CanceledError') {

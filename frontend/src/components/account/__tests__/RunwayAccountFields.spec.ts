@@ -302,15 +302,22 @@ describe('Runway credentials', () => {
 
     await fields.get('[data-testid="runway-tab-sso"]').trigger('click')
 
-    // Simulate userscript announcing readiness on current origin
+    // Simulate userscript announcing readiness on current origin (v2.0.0 with cached session)
     window.dispatchEvent(
       new MessageEvent('message', {
         origin: window.location.origin,
-        data: { type: 'sub2api_runway_helper_ready', version: '1.0.0' }
+        data: {
+          type: 'sub2api_runway_helper_ready',
+          version: '2.0.0',
+          hasCachedToken: true,
+          cachedEmail: 'auto@example.test'
+        }
       })
     )
     await flushPromises()
-    expect(fields.find('[data-testid="runway-helper-status-card"]').text()).toContain('v1.0.0')
+    expect(fields.find('[data-testid="runway-helper-status-card"]').text()).toContain('v2.0.0')
+    expect(fields.find('[data-testid="runway-helper-status-card"]').text()).toContain('auto@example.test')
+    expect(fields.find('[data-testid="runway-pull-cached-token"]').exists()).toBe(true)
 
     await fields.get('[data-testid="runway-open-official-login"]').trigger('click')
     const openedUrl = String(openSpy.mock.calls[0]?.[0] || '')
@@ -338,5 +345,25 @@ describe('Runway credentials', () => {
     fields.unmount()
     openSpy.mockRestore()
     inspectSpy.mockRestore()
+  })
+
+  it('warns when an outdated v1 userscript is installed', async () => {
+    const fields = mount(RunwayAccountFields, {
+      props: { token: '', teamId: '' },
+      global: { plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: {} })] }
+    })
+
+    await fields.get('[data-testid="runway-tab-sso"]').trigger('click')
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'sub2api_runway_helper_ready', version: '1.0.0' }
+      })
+    )
+    await flushPromises()
+
+    expect(fields.find('[data-testid="runway-helper-status-card"]').text()).toContain('v2.0.0')
+    expect(fields.find('[data-testid="runway-pull-cached-token"]').exists()).toBe(false)
+    fields.unmount()
   })
 })

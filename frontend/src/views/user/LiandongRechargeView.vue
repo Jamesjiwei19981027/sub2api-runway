@@ -51,10 +51,15 @@
 
       <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
         <p class="text-sm text-gray-600 dark:text-dark-300">{{ t('liandongRecharge.stockNote') }}</p>
-        <RouterLink :to="{ name: 'Redeem' }" class="btn btn-secondary gap-2">
-          <Icon name="gift" size="sm" aria-hidden="true" />
-          {{ t('liandongRecharge.redeem') }}
-        </RouterLink>
+        <div class="flex flex-wrap items-center gap-2">
+          <RouterLink :to="{ name: 'UserOrders' }" class="btn btn-secondary gap-2">
+            查看我的订单
+          </RouterLink>
+          <RouterLink :to="{ name: 'Redeem' }" class="btn btn-secondary gap-2">
+            <Icon name="gift" size="sm" aria-hidden="true" />
+            {{ t('liandongRecharge.redeem') }}
+          </RouterLink>
+        </div>
       </div>
     </section>
   </AppLayout>

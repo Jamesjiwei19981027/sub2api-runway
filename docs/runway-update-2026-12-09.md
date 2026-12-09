@@ -107,3 +107,25 @@
   - `localeKeyCompleteness`、`BillingSplitOverviewCard`、`AccountPoolOverviewCard`、`ModelDistributionChart`、`GroupDistributionChart`、`TokenUsageTrend`、`DashboardView`、`UsageView`、`RunwayAccountFields`、`RunwayQuotaCell`、`CreateAccountModal`、`EditAccountModal`、`groupsVideoModelPricing`、`vue-tsc -b`、`vite build` 全部通过。
 - **本地全链路实测**：
   - 在隔离本地测试环境（`127.0.0.1:18088`）完成管理端/普通用户权限隔离验证、三类业务分账大盘验证、生图饼图/趋势图渲染验证、视频缓存 206 Range 播放验证与 Edge 暴力猴 MV3 脚本输出及语法校验。
+
+---
+
+## 九、后续增量迭代（Runway 油猴 v2.0.0、上游探测与 85% 看门狗、QQ 群、菜单精简与链动订单对应）
+
+1. **Runway 油猴脚本升级至 v2.0.0（彻底解决 Edge / 暴力猴 MV3 抓包失败）**：
+   - 修复 Runway 官网 `'strict-dynamic'` 严格 CSP 导致暴力猴 MV3 默认 `@inject-into auto` 降级为隔离世界无法拦截 `fetch`/`XHR` 的根因，强制指定 `// @inject-into page` 并新增 `@match https://auth.runwayml.com/*` 覆盖 OIDC 登录页；
+   - 取消无活跃会话时的静默退出，在 `app.runwayml.com` 始终后台捕获最新长效会话 JWT（过滤 `/v1/short_jwt` 短期媒体 Token，按剩余有效期 `exp` 评分），持久化缓存于 `GM_setValue`；
+   - 新增 `sub2api_runway_helper_pull` 主动拉取协议与窗口切回自动补拉机制，支持一键「直接同步已登录 Runway 会话」；前端自动检测旧版 v1.x 脚本并提示升级。
+2. **上游渠道实时主动探测 + 成功率低于 85% 邮件看门狗**：
+   - 新增后端服务 `UpstreamWatchdogService`（持久化配置与最近 50 条告警事件于 `settings` 表），支持后台定时与手工触发轻量只读探活（Runway 探测 `/v1/profile/features` 并同步回显剩余 Credits；主流 API-Key 平台探测只读 `/v1/models` 且禁止重定向防泄露密钥），单账号保留最近 20 次探测轨迹点；
+   - 同时评估「真实流量渠道成功率（ChannelMonitorV2）」与「主动探活滚动成功率」，当任意监控渠道/上游成功率低于设定阈值（**默认 85%**）且达到最小样本数时，自动向管理员邮箱发送中文 HTML 告警邮件（支持冷却防轰炸与恢复通知邮件）；
+   - 新增管理端接口 `/api/v1/admin/upstream-watchdog/{status,config,probe,check,test-email}` 与「渠道监控」首 Tab「上游探测 & 看门狗 (<85% 告警)」面板；
+   - 新增用户端脱敏分组探测接口 `GET /api/v1/channel-monitor-v2/probes`（隐藏账号名、URL、密钥与原始错误）并在用户端「渠道状态」页展示分组实时探活色块轨迹。
+3. **API 密钥页新增可复制 QQ 群交流卡片（无微信）**：
+   - 在用户端「API 密钥」页筛选栏右侧新增清爽的「使用帮助与交流」卡片，展示可一键复制的 **QQ 群：1132604278**（带复制反馈提示，不留任何微信联系方式）。
+4. **精简订阅与站内充值入口**：
+   - 侧边栏移除「我的订阅」（`/subscriptions`）与「充值/订阅」（`/purchase`）入口，顶栏移除订阅进度徽章；
+   - 路由兜底重定向：访问 `/subscriptions` 跳转 `/dashboard`，访问 `/purchase` 跳转 `/recharge/liandong`；保留「充值通道（链动）」与「我的订单」。
+5. **「我的订单」与链动小铺订单对应**：
+   - 后端免迁库复用于 `redeem_codes.notes` 的 `[LD:<orderNo>]` 标记，支持兑换卡密时提交可选字段 `liandong_order_no`，并新增 `PUT /api/v1/redeem/history/:id/order-no`（严格本人归属校验，且不向普通用户暴露内部 `notes`），同时兼容解析管理员在备注里手写的链动订单号；
+   - 「兑换」页增加可选的链动小铺订单号输入与直达「我的订单」入口；「我的订单」页改以「链动充值订单」为主视图（展示卡密、金额、入账时间、链动单号、行内一键关联/修改单号、直达链动小铺查单与「去充值（链动）」），同时兼容保留历史站内支付订单 Tab 并在内置支付关闭时静默降级不报错。

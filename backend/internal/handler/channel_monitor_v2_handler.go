@@ -14,8 +14,9 @@ import (
 )
 
 type ChannelMonitorV2Handler struct {
-	service       *service.ChannelMonitorV2Service
-	apiKeyService channelMonitorV2GroupAuthorizer
+	service          *service.ChannelMonitorV2Service
+	apiKeyService    channelMonitorV2GroupAuthorizer
+	upstreamWatchdog *service.UpstreamWatchdogService
 }
 
 type channelMonitorV2GroupAuthorizer interface {
@@ -24,6 +25,41 @@ type channelMonitorV2GroupAuthorizer interface {
 
 func NewChannelMonitorV2Handler(svc *service.ChannelMonitorV2Service, apiKeyService *service.APIKeyService) *ChannelMonitorV2Handler {
 	return &ChannelMonitorV2Handler{service: svc, apiKeyService: apiKeyService}
+}
+
+// Service exposes the underlying ChannelMonitorV2Service for route-level integrations (e.g. upstream watchdog).
+func (h *ChannelMonitorV2Handler) Service() *service.ChannelMonitorV2Service {
+	if h == nil {
+		return nil
+	}
+	return h.service
+}
+
+// SetUpstreamWatchdog attaches the shared UpstreamWatchdogService so /probes can serve sanitized group probe statuses.
+func (h *ChannelMonitorV2Handler) SetUpstreamWatchdog(wd *service.UpstreamWatchdogService) {
+	if h == nil {
+		return
+	}
+	h.upstreamWatchdog = wd
+}
+
+// Probes returns sanitized per-group live upstream probe summaries scoped to the viewer's allowed groups.
+func (h *ChannelMonitorV2Handler) Probes(c *gin.Context) {
+	if h == nil || h.upstreamWatchdog == nil {
+		response.Success(c, gin.H{"items": []service.UpstreamPublicGroupProbe{}})
+		return
+	}
+	admin := channelMonitorV2IsAdmin(c)
+	var filter service.ChannelMonitorV2Filter
+	if !h.scopeFilter(c, &filter, admin) {
+		return
+	}
+	items, err := h.upstreamWatchdog.GetPublicGroupProbes(c.Request.Context(), filter.AllowedGroupIDs, filter.RestrictGroups)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
 }
 
 // channelMonitorV2IsAdmin is true when the request already passed admin auth

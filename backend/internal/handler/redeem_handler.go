@@ -26,7 +26,13 @@ func NewRedeemHandler(redeemService *service.RedeemService) *RedeemHandler {
 
 // RedeemRequest represents the redeem code request payload
 type RedeemRequest struct {
-	Code string `json:"code" binding:"required"`
+	Code            string `json:"code" binding:"required"`
+	LiandongOrderNo string `json:"liandong_order_no,omitempty"`
+}
+
+// BindLiandongOrderNoRequest represents the request to bind/update a Liandong Shop order number on a redeemed code.
+type BindLiandongOrderNoRequest struct {
+	LiandongOrderNo string `json:"liandong_order_no"`
 }
 
 // RedeemResponse represents the redeem response
@@ -53,13 +59,43 @@ func (h *RedeemHandler) Redeem(c *gin.Context) {
 		return
 	}
 
-	result, err := h.redeemService.Redeem(c.Request.Context(), subject.UserID, req.Code)
+	result, err := h.redeemService.RedeemWithLiandongOrder(c.Request.Context(), subject.UserID, req.Code, req.LiandongOrderNo)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
 	response.Success(c, dto.RedeemCodeFromService(result).Localized(c.GetHeader("Accept-Language")))
+}
+
+// BindLiandongOrderNo binds or updates the Liandong Shop order number for a user's redeemed code.
+// PUT /api/v1/redeem/history/:id/order-no
+func (h *RedeemHandler) BindLiandongOrderNo(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid redeem record ID")
+		return
+	}
+
+	var req BindLiandongOrderNoRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	updated, err := h.redeemService.BindLiandongOrderNo(c.Request.Context(), subject.UserID, id, req.LiandongOrderNo)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, dto.RedeemCodeFromService(updated).Localized(c.GetHeader("Accept-Language")))
 }
 
 // GetHistory returns the user's redemption history

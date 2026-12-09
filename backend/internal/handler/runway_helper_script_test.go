@@ -27,15 +27,20 @@ func TestServeRunwayHelperUserScript_DynamicOrigin(t *testing.T) {
 		t.Fatalf("unexpected content-type: %q", ct)
 	}
 	if cd := w.Header().Get("Content-Disposition"); cd != "" {
-		t.Fatalf("must not force attachment download so Tampermonkey intercepts .user.js, got %q", cd)
+		t.Fatalf("must not force attachment download so Tampermonkey/Violentmonkey intercepts .user.js, got %q", cd)
 	}
 
 	body := w.Body.String()
 	for _, want := range []string{
 		"// ==UserScript==",
+		"// @version      2.0.0",
+		"// @inject-into  page",
 		"// @match        https://app.runwayml.com/*",
+		"// @match        https://auth.runwayml.com/*",
 		"// @match        https://dumisy.cn/*",
 		"// @grant        GM_addValueChangeListener",
+		"sub2api_runway_helper_pull",
+		"short_jwt",
 		"sub2api_runway_token",
 	} {
 		if !strings.Contains(body, want) {

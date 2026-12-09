@@ -123,27 +123,76 @@
           data-testid="runway-helper-status-card"
           class="rounded-lg border p-3 text-xs"
           :class="
-            helperDetected
+            helperDetected && !helperOutdated
               ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200'
-              : 'border-primary-200/80 bg-white/85 text-gray-700 dark:border-dark-600 dark:bg-dark-900/60 dark:text-gray-200'
+              : helperOutdated
+                ? 'border-amber-300 bg-amber-50/85 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-200'
+                : 'border-primary-200/80 bg-white/85 text-gray-700 dark:border-dark-600 dark:bg-dark-900/60 dark:text-gray-200'
           "
         >
-          <div v-if="helperDetected" class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2 font-medium">
+          <div v-if="helperDetected && !helperOutdated" class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 font-medium">
               <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-600 text-[10px] text-white">
                 ✓
               </span>
               <span>{{ text.helperReadyTitle(helperVersion) }}</span>
+              <span
+                v-if="helperHasCachedToken"
+                class="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+              >
+                {{ helperCachedEmail ? text.cachedSessionBadge(helperCachedEmail) : text.cachedSessionReady }}
+              </span>
             </div>
-            <a
-              :href="userscriptInstallUrl"
-              target="_blank"
-              rel="noopener"
-              data-testid="runway-install-userscript"
-              class="text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-300"
-            >
-              {{ text.reinstallUserscript }}
-            </a>
+            <div class="flex items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="runway-copy-userscript"
+                class="text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-300"
+                @click="copyUserscriptSource"
+              >
+                {{ copiedUserscript ? text.copiedUserscript : text.copyUserscriptShort }}
+              </button>
+              <a
+                :href="userscriptInstallUrl"
+                target="_blank"
+                rel="noopener"
+                data-testid="runway-install-userscript"
+                class="text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-300"
+              >
+                {{ text.reinstallUserscript }}
+              </a>
+            </div>
+          </div>
+
+          <div v-else-if="helperOutdated" class="space-y-2">
+            <div class="font-semibold">
+              {{ text.helperOutdatedTitle(helperVersion) }}
+            </div>
+            <p class="text-[11px] opacity-90">
+              {{ text.helperOutdatedHint }}
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <a
+                :href="userscriptInstallUrl"
+                target="_blank"
+                rel="noopener"
+                data-testid="runway-install-userscript"
+                class="inline-flex items-center gap-1 rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+              >
+                {{ text.upgradeUserscriptButton }} ↗
+              </a>
+              <button
+                type="button"
+                data-testid="runway-copy-userscript"
+                class="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-dark-800 dark:text-amber-200"
+                @click="copyUserscriptSource"
+              >
+                {{ copiedUserscript ? text.copiedUserscript : text.copyUserscriptButton }}
+              </button>
+            </div>
+            <p v-if="helperRecheckNotice" class="text-[11px]">
+              {{ helperRecheckNotice }}
+            </p>
           </div>
 
           <div v-else class="space-y-2">
@@ -198,7 +247,7 @@
         </div>
 
         <!-- Primary One-Click Official Login Action -->
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             data-testid="runway-open-official-login"
@@ -207,6 +256,16 @@
             @click="openOfficialRunwayLogin"
           >
             {{ inspecting ? text.inspecting : text.openRunwayLoginAuto }} ↗
+          </button>
+          <button
+            v-if="helperDetected && !helperOutdated"
+            type="button"
+            data-testid="runway-pull-cached-token"
+            class="btn btn-secondary btn-sm"
+            :disabled="inspecting || loggingIn"
+            @click="pullCachedRunwayToken"
+          >
+            {{ text.pullCachedSessionButton }}
           </button>
           <span class="text-xs text-gray-500 dark:text-gray-400">
             {{ text.ssoAutoFlowHint }}
@@ -858,12 +917,20 @@ const bookmarkletNotice = ref('')
 const awaitingOfficialLogin = ref(false)
 const loginSessionNonce = ref('')
 const helperVersion = ref('')
+const helperHasCachedToken = ref(false)
+const helperCachedEmail = ref('')
 const helperRecheckNotice = ref('')
 const lastHandledCaptureId = ref('')
 const originalTeamId = ref(props.teamId)
 const localSelectedTeamId = ref(props.teamId)
 
+const MIN_RECOMMENDED_HELPER_MAJOR = 2
 const helperDetected = computed(() => Boolean(helperVersion.value))
+const helperOutdated = computed(() => {
+  if (!helperVersion.value) return false
+  const major = Number.parseInt(helperVersion.value.split('.')[0] || '0', 10)
+  return Number.isFinite(major) && major < MIN_RECOMMENDED_HELPER_MAJOR
+})
 const userscriptInstallUrl = '/api/v1/runway/helper.user.js'
 
 // Browser snippet that scans localStorage & sessionStorage for a valid Runway JWT.
@@ -1025,6 +1092,22 @@ function cancelOfficialRunwayLogin() {
   }
 }
 
+function pullCachedRunwayToken() {
+  if (inspecting.value || loggingIn.value || typeof window === 'undefined') return
+  const nonce = `rwy_pull_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  loginSessionNonce.value = nonce
+  awaitingOfficialLogin.value = true
+  loginError.value = ''
+  try {
+    window.postMessage(
+      { type: 'sub2api_runway_helper_pull', nonce },
+      window.location.origin
+    )
+  } catch {
+    // ignore
+  }
+}
+
 function handleWindowMessage(event: MessageEvent) {
   const payload = event.data as {
     type?: unknown
@@ -1033,6 +1116,8 @@ function handleWindowMessage(event: MessageEvent) {
     nonce?: unknown
     source?: unknown
     captureId?: unknown
+    hasCachedToken?: unknown
+    cachedEmail?: unknown
   } | null
   if (!payload || typeof payload !== 'object') return
 
@@ -1048,7 +1133,15 @@ function handleWindowMessage(event: MessageEvent) {
       payload.type === 'sub2api_runway_helper_armed')
   ) {
     helperVersion.value = typeof payload.version === 'string' && payload.version ? payload.version : '1.0.0'
+    helperHasCachedToken.value = Boolean(payload.hasCachedToken)
+    helperCachedEmail.value = typeof payload.cachedEmail === 'string' ? payload.cachedEmail : ''
     helperRecheckNotice.value = ''
+    return
+  }
+
+  if (isSameWindow && payload.type === 'sub2api_runway_helper_pull_empty') {
+    awaitingOfficialLogin.value = false
+    loginError.value = text.value.pullCachedEmptyNotice
     return
   }
 
@@ -1079,8 +1172,16 @@ function handleWindowMessage(event: MessageEvent) {
 }
 
 function handleWindowFocus() {
-  if (!helperVersion.value) {
-    pingUserscriptHelper()
+  pingUserscriptHelper()
+  if (awaitingOfficialLogin.value && helperDetected.value && !helperOutdated.value && !inspecting.value) {
+    try {
+      window.postMessage(
+        { type: 'sub2api_runway_helper_pull', nonce: loginSessionNonce.value || '' },
+        window.location.origin
+      )
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -1653,7 +1754,15 @@ const text = computed(() =>
         ssoStep1: '点击跳转 Runway 官方登录页（支持 Google / Apple / 邮箱）：',
         openRunwayLogin: '去 Runway 官方页登录',
         openRunwayLoginAuto: '去 Runway 官方页登录并自动导入',
+        pullCachedSessionButton: '直接同步已登录 Runway 会话',
+        pullCachedEmptyNotice: '油猴暂未捕获到 Runway 会话：请先打开 app.runwayml.com 并登录进入工作台（或刷新一次 Runway 工作台页面），再点此同步。',
         helperReadyTitle: (ver: string) => `已检测到自动同步油猴脚本 (v${ver}) — 登录后自动回传，无需复制粘贴`,
+        cachedSessionBadge: (email: string) => `已捕获：${email}`,
+        cachedSessionReady: '已捕获有效会话',
+        helperOutdatedTitle: (ver: string) => `检测到旧版同步脚本 (v${ver})，请升级至 v2.0.0`,
+        helperOutdatedHint: 'v2.0.0 改用页面主世界注入（@inject-into page）并支持 Runway 新版 OIDC 登录与短 Token 过滤，修复了旧版抓不到 AT 的问题。',
+        upgradeUserscriptButton: '一键升级至 v2.0.0 (.user.js)',
+        copyUserscriptShort: '复制脚本',
         reinstallUserscript: '更新 / 重装脚本',
         helperInstallTitle: '首次使用：一键安装自动同步脚本（油猴 / 篡改猴，装一次终身免粘贴）',
         helperInstallHint:
@@ -1756,7 +1865,15 @@ const text = computed(() =>
         ssoStep1: 'Open Runway official login (Google / Apple / Email):',
         openRunwayLogin: 'Open Runway Login',
         openRunwayLoginAuto: 'Sign in on Runway & Auto-Sync',
+        pullCachedSessionButton: 'Sync Signed-in Runway Session',
+        pullCachedEmptyNotice: 'No cached Runway session found yet: open app.runwayml.com and sign in (or refresh the Runway dashboard), then try syncing again.',
         helperReadyTitle: (ver: string) => `Auto-sync userscript active (v${ver}) — token syncs automatically after login`,
+        cachedSessionBadge: (email: string) => `Captured: ${email}`,
+        cachedSessionReady: 'Session ready',
+        helperOutdatedTitle: (ver: string) => `Outdated userscript detected (v${ver}) — upgrade to v2.0.0`,
+        helperOutdatedHint: 'v2.0.0 uses MAIN-world injection (@inject-into page), supports Runway OIDC token exchange, and filters short_jwt to fix capture failures.',
+        upgradeUserscriptButton: 'Upgrade to v2.0.0 (.user.js)',
+        copyUserscriptShort: 'Copy script',
         reinstallUserscript: 'Reinstall script',
         helperInstallTitle: 'First time: install the auto-sync userscript once (Tampermonkey / Violentmonkey)',
         helperInstallHint:

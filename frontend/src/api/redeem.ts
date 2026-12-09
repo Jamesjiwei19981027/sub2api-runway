@@ -16,6 +16,8 @@ export interface RedeemHistoryItem {
   created_at: string
   // Notes from admin for admin_balance/admin_concurrency types
   notes?: string
+  // External Liandong Shop order number parsed from notes ([LD:...])
+  liandong_order_no?: string
   // Subscription-specific fields
   group_id?: number
   validity_days?: number
@@ -28,16 +30,22 @@ export interface RedeemHistoryItem {
 /**
  * Redeem a code
  * @param code - Redeem code string
+ * @param liandongOrderNo - Optional Liandong Shop order number for order matching
  * @returns Redemption result with updated balance or concurrency
  */
-export async function redeem(code: string): Promise<{
+export async function redeem(code: string, liandongOrderNo?: string): Promise<{
   message: string
   type: string
   value: number
   new_balance?: number
   new_concurrency?: number
+  liandong_order_no?: string
 }> {
   const payload: RedeemCodeRequest = { code }
+  const trimmedOrderNo = liandongOrderNo?.trim()
+  if (trimmedOrderNo) {
+    payload.liandong_order_no = trimmedOrderNo
+  }
 
   const { data } = await apiClient.post<{
     message: string
@@ -45,8 +53,19 @@ export async function redeem(code: string): Promise<{
     value: number
     new_balance?: number
     new_concurrency?: number
+    liandong_order_no?: string
   }>('/redeem', payload)
 
+  return data
+}
+
+/**
+ * Bind or update the Liandong Shop order number on a user's redeemed code record
+ */
+export async function bindLiandongOrderNo(id: number, liandongOrderNo: string): Promise<RedeemHistoryItem> {
+  const { data } = await apiClient.put<RedeemHistoryItem>(`/redeem/history/${id}/order-no`, {
+    liandong_order_no: liandongOrderNo.trim()
+  })
   return data
 }
 
@@ -63,7 +82,8 @@ export async function getHistory(page = 1, pageSize = 20): Promise<PaginatedResp
 
 export const redeemAPI = {
   redeem,
-  getHistory
+  getHistory,
+  bindLiandongOrderNo
 }
 
 export default redeemAPI

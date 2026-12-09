@@ -529,6 +529,9 @@ type RedeemCode struct {
 	// so users can see why they were charged or credited
 	Notes *string `json:"notes,omitempty"`
 
+	// LiandongOrderNo is parsed from notes ([LD:...]) for matching external Liandong Shop orders.
+	LiandongOrderNo string `json:"liandong_order_no,omitempty"`
+
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`
 }

@@ -2,48 +2,83 @@
   <AppLayout>
     <TablePageLayout>
       <template #filters>
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <SearchInput
-              v-model="filterSearch"
-              :placeholder="t('keys.searchPlaceholder')"
-              class="w-full sm:w-64"
-              @search="onFilterChange"
-            />
-            <Select
-              :model-value="filterGroupId"
-              class="w-40"
-              :options="groupFilterOptions"
-              @update:model-value="onGroupFilterChange"
-            />
-            <Select
-              :model-value="filterStatus"
-              class="w-40"
-              :options="statusFilterOptions"
-              @update:model-value="onStatusFilterChange"
+        <div class="flex flex-col gap-3 xl:flex-row xl:items-stretch xl:justify-between">
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+              <SearchInput
+                v-model="filterSearch"
+                :placeholder="t('keys.searchPlaceholder')"
+                class="w-full sm:w-64"
+                @search="onFilterChange"
+              />
+              <Select
+                :model-value="filterGroupId"
+                class="w-40"
+                :options="groupFilterOptions"
+                @update:model-value="onGroupFilterChange"
+              />
+              <Select
+                :model-value="filterStatus"
+                class="w-40"
+                :options="statusFilterOptions"
+                @update:model-value="onStatusFilterChange"
+              />
+            </div>
+            <EndpointPopover
+              v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
+              :api-base-url="publicSettings?.api_base_url || ''"
+              :custom-endpoints="publicSettings?.custom_endpoints || []"
             />
           </div>
-          <EndpointPopover
-            v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
-            :api-base-url="publicSettings?.api_base_url || ''"
-            :custom-endpoints="publicSettings?.custom_endpoints || []"
-          />
-          <div v-if="selectedIds.length" class="flex flex-wrap items-center gap-3 text-sm">
-            <span class="text-gray-600 dark:text-gray-300">
-              {{ t('keys.bulkEdit.selectedCount', { count: selectedIds.length }) }}
-            </span>
-            <button
-              class="btn btn-primary btn-sm"
-              :disabled="loading"
-              data-test="bulk-edit-keys"
-              @click="showBulkEditModal = true"
-            >
-              {{ t('keys.bulkEdit.title') }}
-            </button>
-            <button class="btn btn-secondary btn-sm" @click="selectedIds = []">
-              {{ t('keys.bulkEdit.clearSelection') }}
-            </button>
+
+          <!-- Help & QQ Group Card (copyable QQ group only, no WeChat contact) -->
+          <div
+            data-testid="keys-qq-group-card"
+            class="flex flex-1 flex-col justify-center gap-1.5 rounded-xl border border-gray-200/80 bg-white/90 px-4 py-2.5 text-xs shadow-sm dark:border-dark-700 dark:bg-dark-800/90 xl:max-w-xl"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">
+                <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+                </svg>
+              </span>
+              <span class="font-semibold text-gray-800 dark:text-gray-100">使用帮助与交流</span>
+              <span class="text-gray-400 dark:text-gray-500">问题答疑 · 使用指导 · 进群交流</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 pl-0.5 text-gray-600 dark:text-gray-300">
+              <span>QQ 群：</span>
+              <button
+                type="button"
+                data-testid="keys-copy-qq-group"
+                class="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-sm font-semibold text-emerald-600 transition-colors hover:bg-emerald-50 hover:text-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-900/30"
+                :title="copiedQQGroup ? '已复制 QQ 群号' : '点击复制 QQ 群号'"
+                @click="copyQQGroup"
+              >
+                <span>{{ QQ_GROUP_NUMBER }}</span>
+                <Icon v-if="copiedQQGroup" name="check" size="sm" class="text-emerald-500" :stroke-width="2.2" />
+                <Icon v-else name="clipboard" size="sm" class="text-gray-400" />
+              </button>
+              <span v-if="copiedQQGroup" class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                已复制
+              </span>
+            </div>
           </div>
+        </div>
+        <div v-if="selectedIds.length" class="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <span class="text-gray-600 dark:text-gray-300">
+            {{ t('keys.bulkEdit.selectedCount', { count: selectedIds.length }) }}
+          </span>
+          <button
+            class="btn btn-primary btn-sm"
+            :disabled="loading"
+            data-test="bulk-edit-keys"
+            @click="showBulkEditModal = true"
+          >
+            {{ t('keys.bulkEdit.title') }}
+          </button>
+          <button class="btn btn-secondary btn-sm" @click="selectedIds = []">
+            {{ t('keys.bulkEdit.clearSelection') }}
+          </button>
         </div>
       </template>
 
@@ -1271,6 +1306,20 @@ interface GroupOption {
 const appStore = useAppStore()
 const onboardingStore = useOnboardingStore()
 const { copyToClipboard: clipboardCopy } = useClipboard()
+
+const QQ_GROUP_NUMBER = '1132604278'
+const copiedQQGroup = ref(false)
+let qqCopyTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyQQGroup() {
+  const ok = await clipboardCopy(QQ_GROUP_NUMBER, `已复制 QQ 群号：${QQ_GROUP_NUMBER}`)
+  if (!ok) return
+  copiedQQGroup.value = true
+  if (qqCopyTimer) clearTimeout(qqCopyTimer)
+  qqCopyTimer = setTimeout(() => {
+    copiedQQGroup.value = false
+  }, 2000)
+}
 
 const allColumns = computed<Column[]>(() => [
   { key: 'name', label: t('common.name'), sortable: true },

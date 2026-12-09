@@ -131,6 +131,7 @@ func RegisterUserRoutes(
 		{
 			redeem.POST("", h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
+			redeem.PUT("/history/:id/order-no", h.Redeem.BindLiandongOrderNo)
 		}
 
 		// 用户订阅
@@ -160,6 +161,7 @@ func RegisterUserRoutes(
 			monitorV2.GET("/matrix", h.ChannelMonitorV2.Matrix)
 			monitorV2.GET("/errors", h.ChannelMonitorV2.Errors)
 			monitorV2.GET("/users", h.ChannelMonitorV2.Users)
+			monitorV2.GET("/probes", h.ChannelMonitorV2.Probes)
 		}
 	}
 }

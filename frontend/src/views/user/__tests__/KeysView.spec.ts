@@ -687,4 +687,19 @@ describe('user KeysView column settings', () => {
       consoleError.mockRestore()
     })
   })
+
+  describe('support QQ group card', () => {
+    it('shows copyable QQ group 1132604278 without any WeChat contact', async () => {
+      copyToClipboard.mockResolvedValue(true)
+      const wrapper = await mountView()
+
+      const qqBtn = wrapper.get('[data-testid="keys-copy-qq-group"]')
+      expect(wrapper.text()).toContain('1132604278')
+      expect(wrapper.text()).not.toContain('微信号')
+      expect(wrapper.text()).not.toContain('微信')
+
+      await qqBtn.trigger('click')
+      expect(copyToClipboard).toHaveBeenCalledWith('1132604278', '已复制 QQ 群号：1132604278')
+    })
+  })
 })

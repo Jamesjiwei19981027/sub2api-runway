@@ -46,6 +46,21 @@
               </p>
             </div>
 
+            <div>
+              <label for="liandong-order-no" class="input-label">
+                链动小铺订单号 <span class="text-xs font-normal text-gray-400">（选填，便于在「我的订单」核对）</span>
+              </label>
+              <input
+                id="liandong-order-no"
+                v-model="liandongOrderNo"
+                type="text"
+                maxlength="64"
+                placeholder="例如：LD202612090001 或链动小铺订单编号（可留空，后续也可在我的订单补填）"
+                :disabled="submitting"
+                class="input mt-1 font-mono text-sm"
+              />
+            </div>
+
             <button
               type="submit"
               :disabled="!redeemCode || submitting"
@@ -124,6 +139,14 @@
                         >{{ redeemResult.new_concurrency }} {{ t('redeem.requests') }}</span
                       >
                     </p>
+                    <div class="pt-2 flex flex-wrap gap-2">
+                      <router-link
+                        to="/orders"
+                        class="inline-flex items-center gap-1 rounded-lg bg-emerald-600/10 px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-600/20 dark:bg-emerald-500/20 dark:text-emerald-200"
+                      >
+                        查看我的订单（核对链动单号） →
+                      </router-link>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -284,6 +307,11 @@
                   <p class="text-xs text-gray-500 dark:text-dark-400">
                     {{ formatDateTime(item.used_at) }}
                   </p>
+                  <p v-if="item.liandong_order_no" class="mt-1">
+                    <span class="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                      链动单号：{{ item.liandong_order_no }}
+                    </span>
+                  </p>
                 </div>
               </div>
               <div class="text-right">
@@ -384,6 +412,7 @@ const subscriptionStore = useSubscriptionStore()
 const user = computed(() => authStore.user)
 
 const redeemCode = ref('')
+const liandongOrderNo = ref('')
 const submitting = ref(false)
 const redeemResult = ref<{
   message: string
@@ -482,7 +511,11 @@ const handleRedeem = async () => {
   redeemResult.value = null
 
   try {
-    const result = await redeemAPI.redeem(redeemCode.value.trim())
+    const trimmedCode = redeemCode.value.trim()
+    const trimmedOrderNo = liandongOrderNo.value.trim()
+    const result = trimmedOrderNo
+      ? await redeemAPI.redeem(trimmedCode, trimmedOrderNo)
+      : await redeemAPI.redeem(trimmedCode)
 
     redeemResult.value = result
 
@@ -506,6 +539,7 @@ const handleRedeem = async () => {
 
     // Clear the input
     redeemCode.value = ''
+    liandongOrderNo.value = ''
 
     // Refresh history
     await fetchHistory()

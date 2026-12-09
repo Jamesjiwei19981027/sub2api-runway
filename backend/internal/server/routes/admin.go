@@ -3,6 +3,7 @@ package routes
 
 import (
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -123,6 +124,7 @@ func RegisterAdminRoutes(
 		// 渠道监控
 		registerChannelMonitorRoutes(admin, h, settingService)
 		registerChannelMonitorV2Routes(admin, h, settingService)
+		registerUpstreamWatchdogRoutes(admin, h, settingService)
 
 		// 风控中心
 		registerContentModerationRoutes(admin, h)
@@ -923,5 +925,48 @@ func channelMonitorModeV2Guard(settingService *service.SettingService) gin.Handl
 			return
 		}
 		c.Next()
+	}
+}
+
+// registerUpstreamWatchdogRoutes wires live upstream channel probes and the <85% email watchdog.
+func registerUpstreamWatchdogRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingService *service.SettingService) {
+	if h == nil || h.Admin == nil {
+		return
+	}
+	var adminSvc service.AdminService
+	var runwaySvc *service.RunwayVideoService
+	if h.Admin.Account != nil {
+		adminSvc = h.Admin.Account.AdminService()
+		runwaySvc = h.Admin.Account.RunwayVideos
+	}
+	var emailSvc service.UpstreamWatchdogEmailSender
+	if h.Admin.Setting != nil && h.Admin.Setting.EmailService() != nil {
+		emailSvc = h.Admin.Setting.EmailService()
+	}
+	var monitorV2Svc service.UpstreamWatchdogTrafficReader
+	if h.ChannelMonitorV2 != nil && h.ChannelMonitorV2.Service() != nil {
+		monitorV2Svc = h.ChannelMonitorV2.Service()
+	}
+
+	var wd *service.UpstreamWatchdogService
+	if adminSvc != nil {
+		wd = service.NewUpstreamWatchdogService(adminSvc, settingService, emailSvc, monitorV2Svc, runwaySvc)
+		if h.ChannelMonitorV2 != nil {
+			h.ChannelMonitorV2.SetUpstreamWatchdog(wd)
+		}
+		if settingService != nil {
+			wd.Start()
+		}
+	}
+
+	wdHandler := adminhandler.NewUpstreamWatchdogHandler(wd)
+	watchdog := admin.Group("/upstream-watchdog")
+	{
+		watchdog.GET("/status", wdHandler.GetStatus)
+		watchdog.GET("/config", wdHandler.GetConfig)
+		watchdog.PUT("/config", wdHandler.UpdateConfig)
+		watchdog.POST("/probe", wdHandler.TriggerProbe)
+		watchdog.POST("/check", wdHandler.TriggerCheck)
+		watchdog.POST("/test-email", wdHandler.SendTestEmail)
 	}
 }
