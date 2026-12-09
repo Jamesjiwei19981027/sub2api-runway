@@ -129,3 +129,19 @@
 5. **「我的订单」与链动小铺订单对应**：
    - 后端免迁库复用于 `redeem_codes.notes` 的 `[LD:<orderNo>]` 标记，支持兑换卡密时提交可选字段 `liandong_order_no`，并新增 `PUT /api/v1/redeem/history/:id/order-no`（严格本人归属校验，且不向普通用户暴露内部 `notes`），同时兼容解析管理员在备注里手写的链动订单号；
    - 「兑换」页增加可选的链动小铺订单号输入与直达「我的订单」入口；「我的订单」页改以「链动充值订单」为主视图（展示卡密、金额、入账时间、链动单号、行内一键关联/修改单号、直达链动小铺查单与「去充值（链动）」），同时兼容保留历史站内支付订单 Tab 并在内置支付关闭时静默降级不报错。
+
+---
+
+## 十、上下游计费对账与上游成本根治（防倍率偏差、高峰倍率记账修复与历史账单重算）
+
+针对实际经营中「上游真实倍率（如 `0.06x` / `0.08x`）远低于账号默认倍率 `1.000x`、上游高峰倍率漏乘、以及旧账单按 `1.000x` 落库导致账面显示暴亏」的问题，本次从源头到历史数据全链路根治：
+
+1. **修复记账遗漏上游高峰倍率因子的代码 Bug**（`account_billing_rate_sync.go`、`gateway_usage_billing.go`、`openai_gateway_usage.go`）：
+   - 新增 `EffectiveAccountBillingRateMultiplier(account, pricingAt)`：当账号开启「上游倍率自动同步」且探测快照携带上游高峰时段配置时，记账瞬间自动按请求时刻叠加 `upstreamBillingPeakMultiplierAt`，使高峰时段上游成本与上游真实扣费分毫不差；关闭自动同步时完全尊重管理员手工倍率。
+2. **号池总览倍率偏差自动预警 + 一键同步上游倍率**（`account_pool_overview.go`、`account_billing_reconcile.go`、`AccountPoolOverviewCard.vue`）：
+   - 号池接口自动比对本机 `rate_multiplier` 与上游探测基准倍率 `probe_resolved_rate`，输出 `rate_mismatch`、`rate_mismatch_accounts` 与 OpenAI API-Key 账号的 `openai_long_context_billing_enabled` 状态；
+   - 新增 `POST /api/v1/admin/accounts/sync-upstream-rates`（严格仅管理员），安全分两步将上游探测倍率写入账号并开启自动探测/自动同步（同时支持勾选为 OpenAI 上游账号一键开启长上下文上游计费，对齐 `>272K` 账单）；
+   - 前端号池卡片对倍率偏差账号弹出醒目预警横幅与单行/批量「一键同步」按钮。
+3. **管理员「历史账单上游成本预览与一键重算」工具**（`usage_log_repo_recalc.go`、`RecalculateAccountCostModal.vue`）：
+   - 新增 `POST /api/v1/admin/usage/recalculate-account-cost`（严格仅管理员，普通用户返回 `403`），支持 `dry_run: true` 先预览校准前后对比（受影响笔数、用户实付不变、原上游成本 → 新上游成本、原营收 → 新营收及按账号明细）；
+   - 确认执行后在单个事务内仅修正历史 `usage_logs` 的 `account_rate_multiplier`（以及可选按最新自有号单积分成本修正 Runway 历史视频的 `account_stats_cost`），**绝不触碰任何用户的 `actual_cost` 或钱包余额**，并立刻同步重算小时/天仪表盘聚合表与清理统计缓存，让控制台总览、图表与明细即刻恢复真实盈利数字。

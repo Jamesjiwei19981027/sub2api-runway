@@ -83,12 +83,62 @@
 
         <button
           type="button"
+          class="btn btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
+          :disabled="loading"
+          data-testid="account-pool-open-recalc"
+          @click="openRecalcModal()"
+        >
+          <span>校准历史成本</span>
+        </button>
+
+        <button
+          type="button"
           class="btn btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
           :disabled="loading"
           @click="emit('refresh')"
         >
           <Icon name="refresh" size="xs" :class="{ 'animate-spin': loading }" />
           <span>{{ t('common.refresh') }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 上游倍率偏差预警横幅：防止账号倍率停留在 1.000x 而上游实际是 0.06x/0.08x 导致账面假亏 -->
+    <div
+      v-if="mismatchedItems.length > 0"
+      data-testid="account-pool-rate-mismatch-banner"
+      class="mb-3 flex flex-col gap-2.5 rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/35 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div class="space-y-1">
+        <p class="font-semibold">
+          检测到 {{ mismatchedItems.length }} 个上游账号的「本机倍率」与上游真实倍率不一致（例如上游为
+          {{ formatMultiplier(mismatchedItems[0].probe_resolved_rate ?? 1) }}x，本机记账为
+          {{ formatMultiplier(mismatchedItems[0].rate_multiplier) }}x）
+        </p>
+        <p class="text-[11px] opacity-90">
+          这会导致系统把上游成本算高数倍甚至十几倍、面板实际营收失真；点击右侧一键对齐并开启自动同步，随后可校准历史账单。
+        </p>
+        <label
+          v-if="hasOpenAIMismatchWithoutLongContext"
+          class="inline-flex cursor-pointer items-center gap-1.5 pt-0.5 text-[11px] font-medium"
+        >
+          <input
+            v-model="enableOpenAILongContextOnSync"
+            type="checkbox"
+            class="h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+          />
+          <span>同时为 OpenAI 上游账号开启长上下文计费（对齐上游 &gt;272K 账单）</span>
+        </label>
+      </div>
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="account-pool-sync-mismatched-rates"
+          class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-amber-700 disabled:opacity-60"
+          :disabled="syncingRates"
+          @click="handleSyncUpstreamRates(mismatchedItems.map((i) => i.account_id))"
+        >
+          {{ syncingRates ? '同步中...' : `一键同步全部偏差倍率 (${mismatchedItems.length})` }}
         </button>
       </div>
     </div>
@@ -131,7 +181,7 @@
     <div v-else-if="filteredItems.length > 0" class="overflow-x-auto">
       <table class="w-full text-xs">
         <thead>
-          <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-gray-400">
+          <tr class="whitespace-nowrap border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-gray-400">
             <th class="pb-2 pr-3 text-left font-medium">
               {{ t('admin.dashboard.accountPoolOverview.colAccount') }}
             </th>
@@ -282,16 +332,45 @@
               </td>
 
               <!-- Local Account Rate Multiplier -->
-              <td class="py-2 pr-3 text-right align-middle">
-                <span class="font-mono font-medium text-gray-800 dark:text-gray-200">
-                  {{ formatMultiplier(item.rate_multiplier) }}x
-                </span>
-                <span
-                  v-if="item.upstream_billing_rate_sync_enabled"
-                  class="ml-1 rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
-                >
-                  {{ t('admin.dashboard.accountPoolOverview.rateSyncTag') }}
-                </span>
+              <td class="whitespace-nowrap py-2 pr-3 text-right align-middle">
+                <div class="inline-flex flex-col items-end gap-0.5">
+                  <div class="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span
+                      class="font-mono font-medium"
+                      :class="
+                        item.rate_mismatch
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-gray-800 dark:text-gray-200'
+                      "
+                    >
+                      {{ formatMultiplier(item.rate_multiplier) }}x
+                    </span>
+                    <span
+                      v-if="item.upstream_billing_rate_sync_enabled && !item.rate_mismatch"
+                      class="whitespace-nowrap rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                    >
+                      {{ t('admin.dashboard.accountPoolOverview.rateSyncTag') }}
+                    </span>
+                    <button
+                      v-if="item.rate_mismatch && item.probe_resolved_rate != null"
+                      type="button"
+                      :data-testid="`account-pool-sync-one-${item.account_id}`"
+                      class="whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-200 disabled:opacity-50 dark:bg-amber-900/40 dark:text-amber-200 dark:hover:bg-amber-900/70"
+                      :disabled="syncingRates"
+                      :title="`同步本机倍率为上游探测值 ${formatMultiplier(item.probe_resolved_rate)}x 并开启自动同步`"
+                      @click="handleSyncUpstreamRates([item.account_id])"
+                    >
+                      同步为 {{ formatMultiplier(item.probe_resolved_rate) }}x
+                    </button>
+                  </div>
+                  <span
+                    v-if="item.platform === 'openai' && item.type === 'apikey' && item.openai_long_context_billing_enabled === false"
+                    class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 text-[10px] text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+                    title="该 OpenAI 上游账号未开启长上下文计费：上游对 >272K 请求收取 2x/1.5x 时，本机上游成本可能偏低"
+                  >
+                    未开长上下文
+                  </span>
+                </div>
               </td>
 
               <!-- Upstream Billing Rate or Runway Quota -->
@@ -346,10 +425,10 @@
               </td>
 
               <!-- Quick Link -->
-              <td class="py-2 text-right align-middle">
+              <td class="whitespace-nowrap py-2 text-right align-middle">
                 <button
                   type="button"
-                  class="rounded px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
+                  class="whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
                   @click="emit('view-usage', item)"
                 >
                   {{ t('admin.dashboard.accountPoolOverview.viewLogs') }}
@@ -378,6 +457,15 @@
     >
       {{ t('admin.dashboard.accountPoolOverview.emptyFiltered') }}
     </div>
+
+    <RecalculateAccountCostModal
+      :show="showRecalcModal"
+      :start-date="startDate"
+      :end-date="endDate"
+      :account-ids="recalcAccountIds"
+      @close="showRecalcModal = false"
+      @recalculated="emit('refresh')"
+    />
   </div>
 </template>
 
@@ -389,12 +477,17 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
+import RecalculateAccountCostModal from '@/components/admin/usage/RecalculateAccountCostModal.vue'
 import {
   getUserBreakdown,
   type AccountPoolOverviewItem,
   type AccountPoolOverviewSummary
 } from '@/api/admin/dashboard'
-import { probeUpstreamBilling, probeUpstreamBillingBatch } from '@/api/admin/accounts'
+import {
+  probeUpstreamBilling,
+  probeUpstreamBillingBatch,
+  syncUpstreamRates
+} from '@/api/admin/accounts'
 import { formatMultiplier } from '@/utils/formatters'
 import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 import type { Account, UpstreamBillingProbeSnapshot, UserBreakdownItem } from '@/types'
@@ -434,6 +527,10 @@ const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 const probingIds = reactive<Record<number, boolean>>({})
 const batchProbing = ref(false)
+const syncingRates = ref(false)
+const enableOpenAILongContextOnSync = ref(true)
+const showRecalcModal = ref(false)
+const recalcAccountIds = ref<number[]>([])
 
 onMounted(() => {
   clockTimer = setInterval(() => {
@@ -486,6 +583,50 @@ const eligibleBatchProbeIds = computed(() =>
     .slice(0, 20)
     .map((item) => item.account_id)
 )
+
+const mismatchedItems = computed(() =>
+  props.items.filter(
+    (item) => item.type === 'apikey' && Boolean(item.rate_mismatch) && item.probe_resolved_rate != null
+  )
+)
+
+const hasOpenAIMismatchWithoutLongContext = computed(() =>
+  mismatchedItems.value.some(
+    (item) => item.platform === 'openai' && item.openai_long_context_billing_enabled === false
+  )
+)
+
+const openRecalcModal = (accountIds: number[] = []) => {
+  recalcAccountIds.value = accountIds
+  showRecalcModal.value = true
+}
+
+const handleSyncUpstreamRates = async (accountIds: number[]) => {
+  if (syncingRates.value || accountIds.length === 0) return
+  syncingRates.value = true
+  try {
+    const res = await syncUpstreamRates({
+      account_ids: accountIds,
+      enable_auto_sync: true,
+      enable_openai_long_context: enableOpenAILongContextOnSync.value
+    })
+    if (res.synced_count > 0) {
+      appStore.showSuccess(
+        `已将 ${res.synced_count} 个上游账号的本机倍率同步为上游真实倍率并开启自动同步，接下来可点击「校准历史成本」修正历史账单`
+      )
+      emit('refresh')
+    } else if (res.failed_count > 0) {
+      appStore.showError(`有 ${res.failed_count} 个账号倍率同步失败，请稍后重试`)
+    } else {
+      appStore.showInfo('目标账号倍率已与上游一致，无需变更')
+    }
+  } catch (error) {
+    console.error('Failed to sync upstream billing rates:', error)
+    appStore.showError('同步上游倍率失败')
+  } finally {
+    syncingRates.value = false
+  }
+}
 
 const formatPlatformLabel = (platform: string): string => {
   const map: Record<string, string> = {

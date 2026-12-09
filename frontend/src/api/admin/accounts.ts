@@ -1134,6 +1134,43 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export interface SyncUpstreamRatesRequest {
+  account_ids?: number[]
+  enable_auto_sync?: boolean
+  enable_openai_long_context?: boolean
+  probe_missing?: boolean
+}
+
+export interface SyncUpstreamRateItem {
+  account_id: number
+  account_name: string
+  platform: string
+  old_rate_multiplier: number
+  new_rate_multiplier: number
+  auto_sync_enabled: boolean
+  long_context_enabled?: boolean
+  status: 'synced' | 'unchanged' | 'skipped' | 'failed'
+  reason?: string
+}
+
+export interface SyncUpstreamRatesResponse {
+  synced_count: number
+  unchanged_count: number
+  skipped_count: number
+  failed_count: number
+  items: SyncUpstreamRateItem[]
+}
+
+export async function syncUpstreamRates(
+  payload?: SyncUpstreamRatesRequest
+): Promise<SyncUpstreamRatesResponse> {
+  const { data } = await apiClient.post<SyncUpstreamRatesResponse>(
+    '/admin/accounts/sync-upstream-rates',
+    payload ?? {}
+  )
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1191,6 +1228,7 @@ export const accountsAPI = {
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
   probeUpstreamBillingBatch,
+  syncUpstreamRates,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getOllamaCloudUsage,

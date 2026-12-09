@@ -53,6 +53,14 @@
               </button>
             </div>
             <div class="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="usage-open-recalc-cost"
+                class="btn btn-secondary px-2.5 py-1.5 text-xs"
+                @click="showRecalcCostModal = true"
+              >
+                校准上游成本
+              </button>
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
                 <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
@@ -231,6 +239,14 @@
     :end-date="endDate"
     @close="cleanupDialogVisible = false"
   />
+  <RecalculateAccountCostModal
+    :show="showRecalcCostModal"
+    :start-date="startDate"
+    :end-date="endDate"
+    :account-ids="filters.account_id ? [filters.account_id] : []"
+    @close="showRecalcCostModal = false"
+    @recalculated="refreshData"
+  />
   <!-- Balance history modal triggered from usage table user click -->
   <UserBalanceHistoryModal
     :show="showBalanceHistoryModal"
@@ -254,6 +270,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
+import RecalculateAccountCostModal from '@/components/admin/usage/RecalculateAccountCostModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
@@ -294,6 +311,7 @@ let statsReqSeq = 0
 let modelStatsReqSeq = 0
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
+const showRecalcCostModal = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)

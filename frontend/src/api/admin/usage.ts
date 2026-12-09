@@ -207,6 +207,57 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
+export interface RecalculateAccountCostRequest {
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  account_ids?: number[]
+  sync_runway_cost_basis?: boolean
+  dry_run?: boolean
+}
+
+export interface RecalculateAccountCostAccountDelta {
+  account_id: number
+  account_name: string
+  platform: string
+  current_rate_multiplier: number
+  runway_cost_per_credit?: number
+  affected_rows: number
+  total_actual_cost: number
+  before_account_cost: number
+  after_account_cost: number
+  before_net_revenue: number
+  after_net_revenue: number
+}
+
+export interface RecalculateAccountCostResponse {
+  dry_run: boolean
+  start_date: string
+  end_date: string
+  affected_rows: number
+  total_actual_cost: number
+  before_account_cost: number
+  after_account_cost: number
+  before_net_revenue: number
+  after_net_revenue: number
+  reaggregated: boolean
+  accounts: RecalculateAccountCostAccountDelta[]
+}
+
+/**
+ * Preview or execute historical upstream account cost recalculation (admin only).
+ * Never mutates user actual_cost or user wallet balance.
+ */
+export async function recalculateAccountCost(
+  payload: RecalculateAccountCostRequest
+): Promise<RecalculateAccountCostResponse> {
+  const { data } = await apiClient.post<RecalculateAccountCostResponse>(
+    '/admin/usage/recalculate-account-cost',
+    payload
+  )
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -214,7 +265,8 @@ export const adminUsageAPI = {
   searchApiKeys,
   listCleanupTasks,
   createCleanupTask,
-  cancelCleanupTask
+  cancelCleanupTask,
+  recalculateAccountCost
 }
 
 export default adminUsageAPI

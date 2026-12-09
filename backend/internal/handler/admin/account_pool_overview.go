@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -38,11 +39,14 @@ type AccountPoolOverviewItem struct {
 	Cost                           float64                               `json:"cost"`
 	ActualCost                     float64                               `json:"actual_cost"`
 	AccountCost                    float64                               `json:"account_cost"`
-	UpstreamBillingProbeEnabled    bool                                  `json:"upstream_billing_probe_enabled"`
-	UpstreamBillingRateSyncEnabled bool                                  `json:"upstream_billing_rate_sync_enabled"`
-	UpstreamBillingProbe           *service.UpstreamBillingProbeSnapshot `json:"upstream_billing_probe,omitempty"`
-	RunwayMetadata                 map[string]any                        `json:"runway_metadata,omitempty"`
-	RunwayCostBasis                *service.RunwayCostBasis              `json:"runway_cost_basis,omitempty"`
+	UpstreamBillingProbeEnabled     bool                                  `json:"upstream_billing_probe_enabled"`
+	UpstreamBillingRateSyncEnabled  bool                                  `json:"upstream_billing_rate_sync_enabled"`
+	UpstreamBillingProbe            *service.UpstreamBillingProbeSnapshot `json:"upstream_billing_probe,omitempty"`
+	ProbeResolvedRate               *float64                              `json:"probe_resolved_rate,omitempty"`
+	RateMismatch                    bool                                  `json:"rate_mismatch"`
+	OpenAILongContextBillingEnabled *bool                                 `json:"openai_long_context_billing_enabled,omitempty"`
+	RunwayMetadata                  map[string]any                        `json:"runway_metadata,omitempty"`
+	RunwayCostBasis                 *service.RunwayCostBasis              `json:"runway_cost_basis,omitempty"`
 }
 
 // AccountPoolOverviewSummary aggregates top-level health and billing counts.
@@ -51,6 +55,7 @@ type AccountPoolOverviewSummary struct {
 	ActiveAccounts                   int     `json:"active_accounts"`
 	APIKeyAccounts                   int     `json:"api_key_accounts"`
 	ProbedAPIKeyAccounts             int     `json:"probed_api_key_accounts"`
+	RateMismatchAccounts             int     `json:"rate_mismatch_accounts"`
 	TotalRequests                    int64   `json:"total_requests"`
 	TotalTokens                      int64   `json:"total_tokens"`
 	TotalActualCost                  float64 `json:"total_actual_cost"`
@@ -151,6 +156,7 @@ func (h *AccountHandler) GetPoolOverview(c *gin.Context) {
 
 		probeEnabled := false
 		rateSyncEnabled := false
+		var openAILongCtx *bool
 		var runwayMeta map[string]any
 		var runwayCostBasis *service.RunwayCostBasis
 		if acc.Extra != nil {
@@ -159,6 +165,10 @@ func (h *AccountHandler) GetPoolOverview(c *gin.Context) {
 			}
 			if v, ok := acc.Extra[service.UpstreamBillingRateSyncEnabledExtraKey].(bool); ok {
 				rateSyncEnabled = v
+			}
+			if acc.Platform == service.PlatformOpenAI && acc.Type == service.AccountTypeAPIKey {
+				v := acc.IsOpenAILongContextBillingEnabled()
+				openAILongCtx = &v
 			}
 			if acc.Platform == service.PlatformRunway {
 				if rawMeta, ok := acc.Extra["runway_metadata"].(map[string]any); ok && len(rawMeta) > 0 {
@@ -169,29 +179,49 @@ func (h *AccountHandler) GetPoolOverview(c *gin.Context) {
 				}
 				runwayCostBasis = service.ParseRunwayCostBasisFromExtra(acc.Extra)
 			}
+		} else if acc.Platform == service.PlatformOpenAI && acc.Type == service.AccountTypeAPIKey {
+			v := acc.IsOpenAILongContextBillingEnabled()
+			openAILongCtx = &v
+		}
+
+		localRate := acc.BillingRateMultiplier()
+		var probeResolvedRate *float64
+		rateMismatch := false
+		if acc.Type == service.AccountTypeAPIKey {
+			if resolvedRate, ok := service.ResolveUpstreamProbeResolvedRate(snapshot); ok {
+				r := resolvedRate
+				probeResolvedRate = &r
+				if math.Abs(localRate-resolvedRate) > 0.0001 {
+					rateMismatch = true
+					summary.RateMismatchAccounts++
+				}
+			}
 		}
 
 		items = append(items, AccountPoolOverviewItem{
-			AccountID:                      acc.ID,
-			Name:                           acc.Name,
-			Platform:                       acc.Platform,
-			Type:                           acc.Type,
-			Status:                         acc.Status,
-			Schedulable:                    acc.Schedulable,
-			Priority:                       acc.Priority,
-			RateMultiplier:                 acc.BillingRateMultiplier(),
-			ErrorMessage:                   strings.TrimSpace(acc.ErrorMessage),
-			Groups:                         resolveAccountPoolGroups(acc, groupMap),
-			Requests:                       st.Requests,
-			TotalTokens:                    st.TotalTokens,
-			Cost:                           st.Cost,
-			ActualCost:                     st.ActualCost,
-			AccountCost:                    st.AccountCost,
-			UpstreamBillingProbeEnabled:    probeEnabled,
-			UpstreamBillingRateSyncEnabled: rateSyncEnabled,
-			UpstreamBillingProbe:           snapshot,
-			RunwayMetadata:                 runwayMeta,
-			RunwayCostBasis:                runwayCostBasis,
+			AccountID:                       acc.ID,
+			Name:                            acc.Name,
+			Platform:                        acc.Platform,
+			Type:                            acc.Type,
+			Status:                          acc.Status,
+			Schedulable:                     acc.Schedulable,
+			Priority:                        acc.Priority,
+			RateMultiplier:                  localRate,
+			ErrorMessage:                    strings.TrimSpace(acc.ErrorMessage),
+			Groups:                          resolveAccountPoolGroups(acc, groupMap),
+			Requests:                        st.Requests,
+			TotalTokens:                     st.TotalTokens,
+			Cost:                            st.Cost,
+			ActualCost:                      st.ActualCost,
+			AccountCost:                     st.AccountCost,
+			UpstreamBillingProbeEnabled:     probeEnabled,
+			UpstreamBillingRateSyncEnabled:  rateSyncEnabled,
+			UpstreamBillingProbe:            snapshot,
+			ProbeResolvedRate:               probeResolvedRate,
+			RateMismatch:                    rateMismatch,
+			OpenAILongContextBillingEnabled: openAILongCtx,
+			RunwayMetadata:                  runwayMeta,
+			RunwayCostBasis:                 runwayCostBasis,
 		})
 	}
 

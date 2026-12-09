@@ -848,8 +848,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		billingType = BillingTypeSubscription
 	}
 
-	// 创建使用日志
-	accountRateMultiplier := account.BillingRateMultiplier()
+	// 创建使用日志（开启上游倍率自动同步时，按请求时刻动态叠加高峰因子）
+	accountRateMultiplier := EffectiveAccountBillingRateMultiplier(account, pricingAt)
 	usageLog := s.buildRecordUsageLog(ctx, input, result, apiKey, user, account, subscription,
 		requestedModel, multiplier, imageMultiplier, accountRateMultiplier, billingType, cacheTTLOverridden, cost)
 

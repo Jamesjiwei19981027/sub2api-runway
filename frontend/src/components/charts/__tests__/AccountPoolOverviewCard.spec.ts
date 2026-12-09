@@ -7,6 +7,8 @@ import type { AccountPoolOverviewItem, AccountPoolOverviewSummary } from '@/api/
 const mockGetUserBreakdown = vi.fn()
 const mockProbeUpstreamBilling = vi.fn()
 const mockProbeUpstreamBillingBatch = vi.fn()
+const mockSyncUpstreamRates = vi.fn()
+const mockRecalculateAccountCost = vi.fn()
 
 vi.mock('@/api/admin/dashboard', async () => {
   const actual = await vi.importActual<typeof import('@/api/admin/dashboard')>('@/api/admin/dashboard')
@@ -18,7 +20,12 @@ vi.mock('@/api/admin/dashboard', async () => {
 
 vi.mock('@/api/admin/accounts', () => ({
   probeUpstreamBilling: (...args: any[]) => mockProbeUpstreamBilling(...args),
-  probeUpstreamBillingBatch: (...args: any[]) => mockProbeUpstreamBillingBatch(...args)
+  probeUpstreamBillingBatch: (...args: any[]) => mockProbeUpstreamBillingBatch(...args),
+  syncUpstreamRates: (...args: any[]) => mockSyncUpstreamRates(...args)
+}))
+
+vi.mock('@/api/admin/usage', () => ({
+  recalculateAccountCost: (...args: any[]) => mockRecalculateAccountCost(...args)
 }))
 
 vi.mock('@/stores/app', () => ({
@@ -208,6 +215,26 @@ describe('AccountPoolOverviewCard', () => {
         snapshot: sampleItems[0].upstream_billing_probe
       }
     ])
+    mockSyncUpstreamRates.mockResolvedValue({
+      synced_count: 1,
+      unchanged_count: 0,
+      skipped_count: 0,
+      failed_count: 0,
+      items: []
+    })
+    mockRecalculateAccountCost.mockResolvedValue({
+      dry_run: true,
+      start_date: '2026-12-01',
+      end_date: '2026-12-09',
+      affected_rows: 25,
+      total_actual_cost: 0.9078,
+      before_account_cost: 4.6199,
+      after_account_cost: 0.354,
+      before_net_revenue: -3.7121,
+      after_net_revenue: 0.5538,
+      reaggregated: false,
+      accounts: []
+    })
   })
 
   it('renders upstream billing rate cell for apikey accounts and runway credits for runway accounts', () => {
@@ -275,5 +302,59 @@ describe('AccountPoolOverviewCard', () => {
     await wrapper.get('[data-testid="account-pool-batch-probe"]').trigger('click')
     await flushPromises()
     expect(mockProbeUpstreamBillingBatch).toHaveBeenCalledWith([101])
+  })
+
+  it('shows rate mismatch alert banner, syncs mismatched upstream rates, and opens recalculation modal', async () => {
+    const mismatchedItem: AccountPoolOverviewItem = {
+      ...sampleItems[0],
+      rate_multiplier: 1.0,
+      probe_resolved_rate: 0.08,
+      rate_mismatch: true,
+      openai_long_context_billing_enabled: false,
+      upstream_billing_rate_sync_enabled: false
+    }
+    const wrapper = mount(AccountPoolOverviewCard, {
+      props: {
+        items: [mismatchedItem],
+        summary: { ...sampleSummary, rate_mismatch_accounts: 1 },
+        startDate: '2026-12-01',
+        endDate: '2026-12-09'
+      },
+      global: {
+        plugins: [i18n],
+        stubs: {
+          Icon: true,
+          HelpTooltip: { template: '<div><slot name="trigger" /><slot /></div>' },
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+          },
+          UserBreakdownSubTable: true
+        }
+      }
+    })
+
+    expect(wrapper.find('[data-testid="account-pool-rate-mismatch-banner"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('未开长上下文')
+
+    await wrapper.get('[data-testid="account-pool-sync-mismatched-rates"]').trigger('click')
+    await flushPromises()
+    expect(mockSyncUpstreamRates).toHaveBeenCalledWith({
+      account_ids: [101],
+      enable_auto_sync: true,
+      enable_openai_long_context: true
+    })
+
+    await wrapper.get('[data-testid="account-pool-open-recalc"]').trigger('click')
+    await flushPromises()
+    expect(mockRecalculateAccountCost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        start_date: '2026-12-01',
+        end_date: '2026-12-09',
+        dry_run: true
+      })
+    )
+    expect(wrapper.text()).toContain('$4.6199')
+    expect(wrapper.text()).toContain('$0.3540')
   })
 })

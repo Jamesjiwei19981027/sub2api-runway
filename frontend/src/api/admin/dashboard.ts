@@ -363,6 +363,9 @@ export interface AccountPoolOverviewItem {
   upstream_billing_probe_enabled: boolean
   upstream_billing_rate_sync_enabled: boolean
   upstream_billing_probe?: UpstreamBillingProbeSnapshot | null
+  probe_resolved_rate?: number | null
+  rate_mismatch?: boolean
+  openai_long_context_billing_enabled?: boolean | null
   runway_metadata?: Record<string, any> | null
   runway_cost_basis?: RunwayCostBasis | null
 }
@@ -408,6 +411,7 @@ export interface AccountPoolOverviewSummary {
   active_accounts: number
   api_key_accounts: number
   probed_api_key_accounts: number
+  rate_mismatch_accounts?: number
   total_requests: number
   total_tokens: number
   total_actual_cost: number
