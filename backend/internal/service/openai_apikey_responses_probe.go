@@ -282,6 +282,21 @@ func responsesProbeVerdictIsConclusive(status int, body []byte) bool {
 	if status < 200 || status >= 300 {
 		return true
 	}
+	if sse := parseResponsesProbeSSE(body); sse.isSSE {
+		if sse.hasFunctionCall {
+			return true
+		}
+		if sse.hasError || sse.terminalStatus == "failed" {
+			return false
+		}
+		if sse.terminalStatus == "incomplete" {
+			return sse.incompleteReason != "max_output_tokens"
+		}
+		return sse.terminalStatus == "completed"
+	}
+	if gjson.ValidBytes(body) && !gjson.GetBytes(body, "output").Exists() && responsesProbeHasErrorEnvelope(body) {
+		return false
+	}
 	switch strings.TrimSpace(gjson.GetBytes(body, "status").String()) {
 	case "failed":
 		return false
@@ -330,6 +345,9 @@ func decideResponsesProbeSupport(status int, body []byte) bool {
 	if status < 200 || status >= 300 {
 		return true
 	}
+	if sse := parseResponsesProbeSSE(body); sse.isSSE {
+		return sse.hasFunctionCall
+	}
 	return responsesProbeBodyHasFunctionCall(body)
 }
 
@@ -345,13 +363,113 @@ func isResponsesProbeModelUnavailable(status int, body []byte) bool {
 			return true
 		}
 	}
-	return isExplicitOpenAIModelAvailabilityMessage(extractUpstreamErrorMessage(body))
+	msg := extractUpstreamErrorMessage(body)
+	if isExplicitOpenAIModelAvailabilityMessage(msg) {
+		return true
+	}
+	return isResponsesProbeRelayModelUnavailableMessage(msg)
+}
+
+func isResponsesProbeRelayModelUnavailableMessage(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if lower == "" {
+		return false
+	}
+	for _, phrase := range []string{
+		"no available channel for model",
+		"no available accounts for model",
+		"no available account for model",
+		"channel not found for model",
+		"model is not enabled",
+		"model not enabled",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	for _, prefix := range []string{`model "`, `the model "`, "model `", "the model `", "model '", "the model '"} {
+		if strings.HasPrefix(lower, prefix) &&
+			(strings.Contains(lower, " is not supported") || strings.Contains(lower, " is unsupported")) {
+			return true
+		}
+	}
+	return false
+}
+
+func responsesProbeHasErrorEnvelope(body []byte) bool {
+	for _, path := range []string{"error", "response.error"} {
+		field := gjson.GetBytes(body, path)
+		if !field.Exists() || field.Type == gjson.Null {
+			continue
+		}
+		if field.Type == gjson.String && strings.TrimSpace(field.String()) == "" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+type responsesProbeSSESummary struct {
+	isSSE            bool
+	terminalStatus   string
+	incompleteReason string
+	hasFunctionCall  bool
+	hasError         bool
+}
+
+// parseResponsesProbeSSE 解析始终以 SSE（text/event-stream）返回 200 响应的
+// Responses 上游，避免将强制流式的 Codex/Responses 中转站误判为不支持。
+func parseResponsesProbeSSE(body []byte) responsesProbeSSESummary {
+	var summary responsesProbeSSESummary
+	if len(body) == 0 || gjson.ValidBytes(body) {
+		return summary
+	}
+	for _, rawLine := range strings.Split(string(body), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" || !gjson.Valid(payload) {
+			continue
+		}
+		summary.isSSE = true
+		eventType := strings.TrimSpace(gjson.Get(payload, "type").String())
+		switch eventType {
+		case "response.output_item.added", "response.output_item.done":
+			if strings.TrimSpace(gjson.Get(payload, "item.type").String()) == "function_call" {
+				summary.hasFunctionCall = true
+			}
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			summary.hasFunctionCall = true
+		case "response.completed":
+			summary.terminalStatus = "completed"
+			if responsesProbeOutputHasFunctionCall(gjson.Get(payload, "response.output")) {
+				summary.hasFunctionCall = true
+			}
+		case "response.incomplete":
+			summary.terminalStatus = "incomplete"
+			summary.incompleteReason = strings.TrimSpace(gjson.Get(payload, "response.incomplete_details.reason").String())
+			if responsesProbeOutputHasFunctionCall(gjson.Get(payload, "response.output")) {
+				summary.hasFunctionCall = true
+			}
+		case "response.failed":
+			summary.terminalStatus = "failed"
+		case "error":
+			summary.hasError = true
+		}
+	}
+	return summary
 }
 
 // responsesProbeBodyHasFunctionCall 判断非流式 Responses 响应体的 output 数组里
 // 是否存在 function_call 输出项。
 func responsesProbeBodyHasFunctionCall(body []byte) bool {
-	output := gjson.GetBytes(body, "output")
+	return responsesProbeOutputHasFunctionCall(gjson.GetBytes(body, "output"))
+}
+
+func responsesProbeOutputHasFunctionCall(output gjson.Result) bool {
 	if !output.IsArray() {
 		return false
 	}

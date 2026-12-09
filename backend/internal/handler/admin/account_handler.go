@@ -25,6 +25,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
@@ -1219,13 +1220,32 @@ func (h *AccountHandler) Update(c *gin.Context) {
 		return
 	}
 
-	// OpenAI APIKey: credentials 修改后重新探测上游能力（base_url/api_key 可能变更）。
+	// OpenAI APIKey: credentials 修改或切换回 auto 模式后重新探测上游能力
+	//（base_url/api_key 可能变更，或解除陈旧的 openai_responses_supported=false 标记）。
 	// 异步执行，探测失败不影响账号更新响应。
-	if len(req.Credentials) > 0 {
+	if len(req.Credentials) > 0 || shouldRescheduleOpenAIResponsesProbeOnExtraUpdate(req.Extra) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
+}
+
+func shouldRescheduleOpenAIResponsesProbeOnExtraUpdate(extra map[string]any) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	rawMode, exists := extra[openai_compat.ExtraKeyResponsesMode]
+	if !exists {
+		return false
+	}
+	if rawMode == nil {
+		return true
+	}
+	mode, ok := rawMode.(string)
+	if !ok {
+		return false
+	}
+	return openai_compat.NormalizeResponsesSupportMode(strings.TrimSpace(mode)) == openai_compat.ResponsesSupportModeAuto
 }
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。

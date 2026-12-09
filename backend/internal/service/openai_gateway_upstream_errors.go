@@ -474,6 +474,10 @@ const (
 	// OpenAIHTTPContinuationUnsupportedReason identifies accounts that cannot
 	// preserve an official Responses HTTP continuation without dropping state.
 	OpenAIHTTPContinuationUnsupportedReason = GatewayFailureReason("openai_http_continuation_unsupported")
+	// OpenAIResponsesToolCallsUnsupportedReason identifies accounts that can only
+	// forward via Chat Completions when the target model requires Responses for
+	// tool calls.
+	OpenAIResponsesToolCallsUnsupportedReason = GatewayFailureReason("openai_responses_tool_calls_unsupported")
 )
 
 // isOpenAIUpstreamAccessStateError recognizes provider-side credential state

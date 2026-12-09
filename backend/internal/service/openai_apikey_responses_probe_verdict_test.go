@@ -166,6 +166,18 @@ func TestResponsesProbeVerdictIsConclusive(t *testing.T) {
 		// 非 2xx 只看状态码，不读 body。
 		{"404_ignores_body_status", 404, `{"status":"failed"}`, true},
 		{"500_ignores_body_status", 500, `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}`, true},
+		// HTTP 200 携带 JSON error 包裹（无 output）不得误标为不支持。
+		{"200_error_envelope_without_output", 200, `{"error":{"message":"rate limit exceeded"}}`, false},
+		// 始终流式返回 SSE 的 Responses 上游：正确解析终态与工具调用。
+		{"200_sse_completed_with_function_call", 200, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"probe_ping\"}]}}\n\n", true},
+		{"200_sse_output_item_done_function_call", 200, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"probe_ping\"}}\n\n", true},
+		{"200_sse_completed_reasoning_only", 200, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\"}]}}\n\n", true},
+		{"200_sse_incomplete_max_output_tokens", 200, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"reasoning\"}]}}\n\n", false},
+		{"200_sse_failed", 200, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n", false},
+		{"200_sse_truncated_without_terminal", 200, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"status\":\"in_progress\"}}\n\n", false},
+		// 中转站 404 模型不可用文案不得误判为端点不存在。
+		{"404_relay_no_available_channel_for_model", 404, `{"error":{"message":"No available channel for model gpt-5.4"}}`, false},
+		{"404_relay_quoted_model_not_supported", 404, `{"error":{"message":"Model \"gpt-5.4\" is not supported by this upstream"}}`, false},
 	}
 
 	for _, tc := range cases {
@@ -173,4 +185,26 @@ func TestResponsesProbeVerdictIsConclusive(t *testing.T) {
 			require.Equal(t, tc.want, responsesProbeVerdictIsConclusive(tc.status, []byte(tc.body)))
 		})
 	}
+}
+
+func TestProbeOpenAIAPIKeyResponsesSupport_SSEAndErrorEnvelope(t *testing.T) {
+	sseWithFunctionCall := "event: response.created\n" +
+		"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n" +
+		"event: response.output_item.done\n" +
+		"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"probe_ping\"}}\n\n" +
+		"event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"probe_ping\"}]}}\n\n"
+
+	updates := runResponsesProbe(t, http.StatusOK, sseWithFunctionCall)
+	require.NotNil(t, updates)
+	require.Equal(t, true, updates[openai_compat.ExtraKeyResponsesSupported])
+
+	sseReasoningOnly := "event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\"}]}}\n\n"
+	updates = runResponsesProbe(t, http.StatusOK, sseReasoningOnly)
+	require.NotNil(t, updates)
+	require.Equal(t, false, updates[openai_compat.ExtraKeyResponsesSupported])
+
+	require.Nil(t, runResponsesProbe(t, http.StatusOK, `{"error":{"message":"upstream busy"}}`))
+	require.Nil(t, runResponsesProbe(t, http.StatusNotFound, `{"error":{"message":"No available channel for model gpt-5.4"}}`))
 }
