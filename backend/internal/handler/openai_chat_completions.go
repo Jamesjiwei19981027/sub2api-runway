@@ -176,6 +176,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// 分组利润控制：chat completions 文本入口请求级装门并固定 pricingAt。
 	ccPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(ccPricingCtx)
+	requiredCapability := openAIResponsesRequiredCapabilityForRequest(
+		false,
+		service.OpenAIRequestRequiresResponsesForToolCalls(service.APIProtocolChatCompletions, forwardModel, body),
+		requestPlatform,
+	)
 
 	for {
 		if failoverClientGone(c) {
@@ -190,7 +195,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
-			service.OpenAIEndpointCapabilityChatCompletions,
+			requiredCapability,
 			false,
 			false,
 			true,
@@ -231,6 +236,26 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if toolCallErrMsg := h.gatewayService.AccountChatOnlyToolCallError(c.Request.Context(), account, service.APIProtocolChatCompletions, forwardModel, "", body); toolCallErrMsg != "" {
+			failedAccountIDs[account.ID] = struct{}{}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusBadRequest,
+				Stage:            service.GatewayFailureStageInference,
+				Scope:            service.GatewayFailureScopeRequest,
+				Reason:           service.OpenAIResponsesToolCallsUnsupportedReason,
+				ClientStatusCode: http.StatusBadRequest,
+				ClientMessage:    toolCallErrMsg,
+			}
+			reqLog.Debug("openai_chat_completions.account_skipped_responses_tool_calls_unsupported",
+				zap.Int64("account_id", account.ID),
+				zap.String("account_type", account.Type),
+			)
+			continue
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_chat_completions.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision

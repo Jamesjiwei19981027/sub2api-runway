@@ -674,7 +674,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 仅对 OpenAI 平台生效：Grok 生图走独立的 forwardGrokResponses 路径，不应被过滤。
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
-	needsResponses := nativeV2 || legacyCompact
+	needsResponsesForTools := service.OpenAIRequestRequiresResponsesForToolCalls(service.APIProtocolResponses, forwardModel, forwardBody)
+	needsResponses := nativeV2 || legacyCompact || needsResponsesForTools
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	imageSizeRouted := imageIntent && requestPlatform == service.PlatformOpenAI
 	imageSize := ""
@@ -789,6 +790,26 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				ClientMessage:    "previous_response_id requires an OpenAI API-key account for HTTP requests",
 			}
 			reqLog.Debug("openai.account_skipped_http_continuation_unsupported",
+				zap.Int64("account_id", account.ID),
+				zap.String("account_type", account.Type),
+			)
+			continue
+		}
+		if toolCallErrMsg := h.gatewayService.AccountChatOnlyToolCallError(c.Request.Context(), account, service.APIProtocolResponses, forwardModel, "", forwardBody); toolCallErrMsg != "" {
+			failedAccountIDs[account.ID] = struct{}{}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusBadRequest,
+				Stage:            service.GatewayFailureStageInference,
+				Scope:            service.GatewayFailureScopeRequest,
+				Reason:           service.OpenAIResponsesToolCallsUnsupportedReason,
+				ClientStatusCode: http.StatusBadRequest,
+				ClientMessage:    toolCallErrMsg,
+			}
+			reqLog.Debug("openai.account_skipped_responses_tool_calls_unsupported",
 				zap.Int64("account_id", account.ID),
 				zap.String("account_type", account.Type),
 			)
@@ -1349,6 +1370,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if effectiveMappedModel != "" {
 			currentRoutingModel = effectiveMappedModel
 		}
+		messagesRequiredCapability := openAIResponsesRequiredCapabilityForRequest(
+			false,
+			service.OpenAIRequestRequiresResponsesForToolCalls(service.APIProtocolAnthropic, currentRoutingModel, body),
+			requestPlatform,
+		)
 		reqLog.Debug("openai_messages.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			c.Request.Context(),
@@ -1358,7 +1384,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			currentRoutingModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
-			service.OpenAIEndpointCapabilityChatCompletions,
+			messagesRequiredCapability,
 			false,
 			false,
 			true,
@@ -1400,6 +1426,26 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if toolCallErrMsg := h.gatewayService.AccountChatOnlyToolCallError(c.Request.Context(), account, service.APIProtocolAnthropic, currentRoutingModel, strings.TrimSpace(effectiveMappedModel), body); toolCallErrMsg != "" {
+			failedAccountIDs[account.ID] = struct{}{}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusBadRequest,
+				Stage:            service.GatewayFailureStageInference,
+				Scope:            service.GatewayFailureScopeRequest,
+				Reason:           service.OpenAIResponsesToolCallsUnsupportedReason,
+				ClientStatusCode: http.StatusBadRequest,
+				ClientMessage:    toolCallErrMsg,
+			}
+			reqLog.Debug("openai_messages.account_skipped_responses_tool_calls_unsupported",
+				zap.Int64("account_id", account.ID),
+				zap.String("account_type", account.Type),
+			)
+			continue
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
@@ -1666,6 +1712,14 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr != nil {
 		copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
+	}
+	if failoverErr != nil && failoverErr.Reason == service.OpenAIResponsesToolCallsUnsupportedReason {
+		message := strings.TrimSpace(failoverErr.ClientMessage)
+		if message == "" {
+			message = "This model requires Responses for tool calls; this account only supports Chat Completions"
+		}
+		h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+		return
 	}
 	if failoverErr != nil && failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
@@ -2882,13 +2936,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return ensureUserSlotHeld()
 	}
 
-	// 与 HTTP Responses 路径保持一致：生图意图请求要求账号支持 Responses API（#4417）。
-	// WSv2 传输本身已隐含 Responses 支持，此处为防御性对齐。
+	// 与 HTTP Responses 路径保持一致：生图意图及必须走 Responses 工具调用的模型请求
+	// 要求账号支持 Responses API（#4417）。WSv2 传输本身已隐含 Responses 支持，
+	// HTTP bridge 模式下必须排除仅支持 Chat Completions 的账号。
 	// 使用 IsExplicitImageGenerationIntent 排除被动 namespace 声明（#4476）。
-	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-	if service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, firstMessage) && requestPlatform == service.PlatformOpenAI {
-		requiredCapability = service.OpenAIEndpointCapabilityResponses
-	}
+	wsImageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, firstMessage)
+	wsNeedsResponses := service.OpenAIRequestRequiresResponsesForToolCalls(service.APIProtocolResponses, wsForwardModel, firstMessage)
+	requiredCapability := openAIResponsesRequiredCapabilityForRequest(wsImageIntent, wsNeedsResponses, requestPlatform)
 
 	// 分组利润控制：WS 桥按连接装配定价上下文并装门（选号与抢槽共用该
 	// ctx）。连接内不重选号，但每个 turn 开始经 BeforeTurn 重新冻结 pricingAt
@@ -2939,6 +2993,26 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if toolCallErrMsg := h.gatewayService.AccountChatOnlyToolCallError(ctx, account, service.APIProtocolResponses, wsForwardModel, "", firstMessage); toolCallErrMsg != "" {
+			failedAccountIDs[account.ID] = struct{}{}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:       http.StatusBadRequest,
+				Stage:            service.GatewayFailureStageInference,
+				Scope:            service.GatewayFailureScopeRequest,
+				Reason:           service.OpenAIResponsesToolCallsUnsupportedReason,
+				ClientStatusCode: http.StatusBadRequest,
+				ClientMessage:    toolCallErrMsg,
+			}
+			reqLog.Debug("openai.websocket_account_skipped_responses_tool_calls_unsupported",
+				zap.Int64("account_id", account.ID),
+				zap.String("account_type", account.Type),
+			)
+			continue
+		}
 		accountMaxConcurrency := account.Concurrency
 		if selection.WaitPlan != nil && selection.WaitPlan.MaxConcurrency > 0 {
 			accountMaxConcurrency = selection.WaitPlan.MaxConcurrency
@@ -3676,6 +3750,14 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		message := strings.TrimSpace(failoverErr.ClientMessage)
 		if message == "" {
 			message = "previous_response_id requires an OpenAI API-key account for HTTP requests"
+		}
+		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAIResponsesToolCallsUnsupportedReason {
+		message := strings.TrimSpace(failoverErr.ClientMessage)
+		if message == "" {
+			message = "This model requires Responses for tool calls; this account only supports Chat Completions"
 		}
 		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
 		return
