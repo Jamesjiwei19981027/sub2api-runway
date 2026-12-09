@@ -271,7 +271,9 @@
 
       <RunwayAccountFields v-if="form.platform === 'runway'" v-model:token="runwayToken"
         v-model:team-id="runwayTeamID" v-model:models="runwayModels" :proxy-id="form.proxy_id"
-        @login-success="handleRunwayLoginSuccess" />
+        :proxy-name="selectedRunwayProxyName"
+        @login-success="handleRunwayLoginSuccess"
+        @metadata-change="handleRunwayMetadataChange" />
 
       <!-- Account Type Selection (Anthropic) -->
       <div v-if="form.platform === 'anthropic'">
@@ -4233,6 +4235,7 @@ import {
   type OpenCodeGoProtocolRule
 } from '@/components/account/credentialsBuilder'
 import RunwayAccountFields from './RunwayAccountFields.vue'
+import type { RunwayMetadata } from '@/api/admin/runway'
 import { ALL_RUNWAY_MODEL_IDS } from '@/constants/runwayModels'
 import { listPlatforms } from '@/constants/platformCatalog'
 import {
@@ -4432,11 +4435,45 @@ const runwayToken = ref('')
 const runwayTeamID = ref('')
 const runwayModels = ref<string[]>([...ALL_RUNWAY_MODEL_IDS])
 const runwayExpiresAt = ref<number | null>(null)
-const handleRunwayLoginSuccess = (payload: { suggestedName: string; expiresAt?: number }) => {
-  if (!form.name.trim() && payload.suggestedName) {
-    form.name = payload.suggestedName
+const runwayMetadata = ref<RunwayMetadata | null>(null)
+const runwayBoundConflict = ref(false)
+const runwayAutoSuggestedName = ref('')
+const selectedRunwayProxyName = computed(() => {
+  if (!form.proxy_id) return ''
+  const matched = props.proxies.find((p) => p.id === form.proxy_id)
+  return matched?.name || `#${form.proxy_id}`
+})
+const handleRunwayMetadataChange = (payload: {
+  metadata: RunwayMetadata | null
+  expiresAt?: number | null
+  hasBoundConflict?: boolean
+}) => {
+  runwayMetadata.value = payload.metadata
+  if (payload.expiresAt !== undefined) {
+    runwayExpiresAt.value = payload.expiresAt ?? null
   }
-  runwayExpiresAt.value = payload.expiresAt ?? null
+  runwayBoundConflict.value = Boolean(payload.hasBoundConflict)
+}
+const handleRunwayLoginSuccess = (payload: {
+  suggestedName: string
+  expiresAt?: number
+  metadata?: RunwayMetadata | null
+  hasBoundConflict?: boolean
+}) => {
+  if (
+    payload.suggestedName &&
+    (!form.name.trim() || form.name.trim() === runwayAutoSuggestedName.value)
+  ) {
+    form.name = payload.suggestedName
+    runwayAutoSuggestedName.value = payload.suggestedName
+  }
+  if (payload.expiresAt !== undefined) {
+    runwayExpiresAt.value = payload.expiresAt ?? null
+  }
+  if (payload.metadata !== undefined) {
+    runwayMetadata.value = payload.metadata ?? null
+  }
+  runwayBoundConflict.value = Boolean(payload.hasBoundConflict)
 }
 const submitting = ref(false)
 const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
@@ -5189,6 +5226,10 @@ watch(
     runwayToken.value = ''
     runwayTeamID.value = ''
     runwayModels.value = [...ALL_RUNWAY_MODEL_IDS]
+    runwayExpiresAt.value = null
+    runwayMetadata.value = null
+    runwayBoundConflict.value = false
+    runwayAutoSuggestedName.value = ''
     if (newPlatform === 'runway') { accountCategory.value = 'apikey'; form.concurrency = 1 }
     // Reset base URL based on platform
     if (isMultiProtocolApiKeyPlatform(newPlatform)) {
@@ -5793,6 +5834,9 @@ const handleClose = () => {
   runwayTeamID.value = ''
   runwayModels.value = [...ALL_RUNWAY_MODEL_IDS]
   runwayExpiresAt.value = null
+  runwayMetadata.value = null
+  runwayBoundConflict.value = false
+  runwayAutoSuggestedName.value = ''
   antigravityMixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
@@ -6010,6 +6054,10 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 const handleSubmit = async () => {
   if (form.platform === 'runway') {
     if (!runwayModels.value.length) return
+    if (runwayBoundConflict.value) {
+      appStore.showError('该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再创建')
+      return
+    }
     const runwayCredentials: Record<string, unknown> = {
       access_token: runwayToken.value.trim(),
       team_id: runwayTeamID.value.trim(),
@@ -6020,7 +6068,10 @@ const handleSubmit = async () => {
     if (runwayExpiresAt.value) {
       runwayCredentials.expires_at = runwayExpiresAt.value
     }
-    await createAccountAndFinish('runway', 'session', runwayCredentials)
+    const runwayExtra = runwayMetadata.value
+      ? { runway_metadata: runwayMetadata.value }
+      : undefined
+    await createAccountAndFinish('runway', 'session', runwayCredentials, runwayExtra)
     return
   }
   // For OAuth-based type, handle OAuth flow (goes to step 2)

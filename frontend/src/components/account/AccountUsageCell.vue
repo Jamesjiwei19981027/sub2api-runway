@@ -544,6 +544,11 @@
       </div>
     </template>
 
+    <!-- Runway platform: show persisted plan, credits balance and live refresh button -->
+    <template v-else-if="account.platform === 'runway'">
+      <RunwayQuotaCell :account="account" />
+    </template>
+
     <!-- Gemini platform: show quota + local usage window -->
     <template v-else-if="account.platform === 'gemini'">
       <!-- Auth Type + Tier Badge (first line) -->
@@ -791,6 +796,7 @@ import {
   isMultiProtocolApiKeyPlatform
 } from './credentialsBuilder'
 import OpenCodeGoUsageCell from './OpenCodeGoUsageCell.vue'
+import RunwayQuotaCell from './RunwayQuotaCell.vue'
 
 // Module-level cache shared across all AccountUsageCell instances
 const _usageCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
@@ -869,12 +875,18 @@ const showUsageWindows = computed(() => {
   if (isMultiProtocolApiKeyPlatform(props.account.platform)) {
     return true
   }
+  if (props.account.platform === 'runway') {
+    return true
+  }
   return props.account.type === 'oauth' || props.account.type === 'setup-token'
 })
 
 const shouldFetchUsage = computed(() => {
   if (props.account.platform === 'anthropic') {
-    return props.account.type === 'oauth' || props.account.type === 'setup-token'
+    if (props.account.platform === 'runway') {
+    return true
+  }
+  return props.account.type === 'oauth' || props.account.type === 'setup-token'
   }
   if (props.account.platform === 'gemini') {
     return !isGeminiThirdPartyApiKey.value && !isGeminiVertex.value

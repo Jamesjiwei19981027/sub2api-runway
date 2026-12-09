@@ -28,7 +28,12 @@
 
       <RunwayAccountFields v-if="account.platform === 'runway'" v-model:token="runwayToken"
         v-model:team-id="runwayTeamID" v-model:models="runwayModels" :editing="true"
-        :proxy-id="form.proxy_id" @login-success="handleRunwayLoginSuccess" />
+        :account-id="account.id" :proxy-id="form.proxy_id"
+        :proxy-name="selectedRunwayProxyName"
+        :initial-metadata="runwayMetadata"
+        :initial-expires-at="runwayInitialExpiresAt"
+        @login-success="handleRunwayLoginSuccess"
+        @metadata-change="handleRunwayMetadataChange" />
 
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
@@ -3407,6 +3412,7 @@
 
 <script setup lang="ts">
 import RunwayAccountFields from './RunwayAccountFields.vue'
+import type { RunwayMetadata } from '@/api/admin/runway'
 import { ALL_RUNWAY_MODEL_IDS } from '@/constants/runwayModels'
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -3685,8 +3691,44 @@ const runwayToken = ref('')
 const runwayTeamID = ref('')
 const runwayModels = ref(['seedance-2-5'])
 const runwayExpiresAt = ref<number | null>(null)
-const handleRunwayLoginSuccess = (payload: { expiresAt?: number }) => {
-  runwayExpiresAt.value = payload.expiresAt ?? null
+const runwayInitialExpiresAt = ref<number | null>(null)
+const runwayMetadata = ref<RunwayMetadata | null>(null)
+const runwayMetadataTouched = ref(false)
+const runwayBoundConflict = ref(false)
+const selectedRunwayProxyName = computed(() => {
+  if (!form.proxy_id) return ''
+  const matched = props.proxies.find((p) => p.id === form.proxy_id)
+  return matched?.name || `#${form.proxy_id}`
+})
+const handleRunwayMetadataChange = (payload: {
+  metadata: RunwayMetadata | null
+  expiresAt?: number | null
+  hasBoundConflict?: boolean
+}) => {
+  if (payload.metadata) {
+    runwayMetadata.value = payload.metadata
+    runwayMetadataTouched.value = true
+  }
+  if (payload.expiresAt !== undefined && payload.expiresAt !== null) {
+    runwayExpiresAt.value = payload.expiresAt
+    runwayInitialExpiresAt.value = payload.expiresAt
+  }
+  runwayBoundConflict.value = Boolean(payload.hasBoundConflict)
+}
+const handleRunwayLoginSuccess = (payload: {
+  expiresAt?: number
+  metadata?: RunwayMetadata | null
+  hasBoundConflict?: boolean
+}) => {
+  if (payload.expiresAt !== undefined) {
+    runwayExpiresAt.value = payload.expiresAt ?? null
+    runwayInitialExpiresAt.value = payload.expiresAt ?? null
+  }
+  if (payload.metadata) {
+    runwayMetadata.value = payload.metadata
+    runwayMetadataTouched.value = true
+  }
+  runwayBoundConflict.value = Boolean(payload.hasBoundConflict)
 }
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
@@ -4642,6 +4684,22 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   runwayToken.value = ''
   runwayTeamID.value = String(newAccount.credentials?.team_id || newAccount.credentials?.workspace_id || '')
   runwayExpiresAt.value = null
+  const savedRunwayExp = newAccount.credentials?.expires_at
+  const parsedRunwayExp =
+    typeof savedRunwayExp === 'number'
+      ? savedRunwayExp
+      : typeof savedRunwayExp === 'string'
+        ? Number(savedRunwayExp)
+        : NaN
+  runwayInitialExpiresAt.value =
+    Number.isFinite(parsedRunwayExp) && parsedRunwayExp > 0 ? parsedRunwayExp : null
+  const savedRunwayMeta = newAccount.extra?.runway_metadata
+  runwayMetadata.value =
+    savedRunwayMeta && typeof savedRunwayMeta === 'object'
+      ? { ...(savedRunwayMeta as RunwayMetadata) }
+      : null
+  runwayMetadataTouched.value = false
+  runwayBoundConflict.value = false
   const runwayMapping = newAccount.credentials?.model_mapping
   const configuredRunwayModels = runwayMapping && typeof runwayMapping === 'object' && newAccount.platform === 'runway'
     ? ALL_RUNWAY_MODEL_IDS.filter(model => (runwayMapping as Record<string, unknown>)[model] === model)
@@ -6014,6 +6072,10 @@ const handleSubmit = async () => {
 
       if (props.account.platform === 'runway') {
         if (!runwayModels.value.length) return
+        if (runwayBoundConflict.value) {
+          appStore.showError('该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再保存')
+          return
+        }
         const teamID = runwayTeamID.value.trim()
         const token = runwayToken.value.trim()
         newCredentials.team_id = teamID
@@ -6022,6 +6084,14 @@ const handleSubmit = async () => {
         newCredentials.model_mapping = Object.fromEntries(runwayModels.value.map(model => [model, model]))
         if (token) newCredentials.access_token = token
         if (runwayExpiresAt.value) newCredentials.expires_at = runwayExpiresAt.value
+        if (runwayMetadataTouched.value && runwayMetadata.value) {
+          const currentExtra = (updatePayload.extra as Record<string, unknown>) ||
+            ((props.account.extra as Record<string, unknown>) || {})
+          updatePayload.extra = {
+            ...currentExtra,
+            runway_metadata: runwayMetadata.value
+          }
+        }
       }
 
       updatePayload.credentials = newCredentials

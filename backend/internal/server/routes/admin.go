@@ -410,6 +410,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/usage", h.Admin.Account.GetUsage)
 		accounts.GET("/:id/runway/tasks", h.Admin.Account.ListRunwayTasks)
 		accounts.POST("/:id/runway/tasks/:task_id/reconcile", h.Admin.Account.ReconcileRunwayTask)
+		accounts.POST("/:id/runway/inspect", h.Admin.Account.InspectAccountRunway)
 		accounts.GET("/:id/today-stats", h.Admin.Account.GetTodayStats)
 		accounts.POST("/usage/batch", h.Admin.Account.GetBatchUsage)
 		accounts.POST("/today-stats/batch", h.Admin.Account.GetBatchTodayStats)
@@ -518,6 +519,7 @@ func registerRunwayRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	runway := admin.Group("/runway")
 	{
 		runway.POST("/login", h.Admin.Account.RunwayLogin)
+		runway.POST("/inspect", h.Admin.Account.RunwayInspect)
 	}
 }
 

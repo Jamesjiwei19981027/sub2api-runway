@@ -1179,6 +1179,11 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	// 确定是否跳过混合渠道检查
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
+	if err := h.validateRunwayUpdateSafety(c.Request.Context(), accountID, req.Credentials); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
 		Name:                  req.Name,
 		Notes:                 req.Notes,

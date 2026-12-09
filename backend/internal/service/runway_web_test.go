@@ -604,3 +604,124 @@ func TestParseRunwayRequest_OpenAIVideosCompatAndCodexManifest(t *testing.T) {
 	require.Contains(t, manifest.Models[0].DisplayName, "Video")
 	require.Contains(t, manifest.Models[0].InputModalities, "image")
 }
+
+func TestExtractRunwayToken_FormatsAndSanitization(t *testing.T) {
+	// Payload: {"id":99001122,"email":"sso@example.test","exp":1900000000}
+	fakeJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6OTkwMDExMjIsImVtYWlsIjoic3NvQGV4YW1wbGUudGVzdCIsImV4cCI6MTkwMDAwMDAwMH0.sig1234567890"
+
+	// 1. Plain JWT
+	got, err := ExtractRunwayToken(fakeJWT)
+	require.NoError(t, err)
+	require.Equal(t, fakeJWT, got)
+
+	// 2. Authorization Bearer header
+	got, err = ExtractRunwayToken("Authorization: Bearer " + fakeJWT)
+	require.NoError(t, err)
+	require.Equal(t, fakeJWT, got)
+
+	// 3. Copy as cURL snippet
+	curlSnippet := `curl 'https://api.runwayml.com/v1/teams' -H 'authorization: Bearer ` + fakeJWT + `' -H 'origin: https://app.runwayml.com'`
+	got, err = ExtractRunwayToken(curlSnippet)
+	require.NoError(t, err)
+	require.Equal(t, fakeJWT, got)
+
+	// 4. JSON blob
+	got, err = ExtractRunwayToken(`{"token":"` + fakeJWT + `"}`)
+	require.NoError(t, err)
+	require.Equal(t, fakeJWT, got)
+
+	// 5. Invalid input must not echo raw secret
+	_, err = ExtractRunwayToken("not-a-valid-secret-value-xyz")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "not-a-valid-secret-value-xyz")
+}
+
+func TestWebRunwayAdapter_InspectToken_MultiWorkspaceAndValidation(t *testing.T) {
+	// Payload: {"id":99001122,"email":"sso@example.test","exp":1900000000}
+	validJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6OTkwMDExMjIsImVtYWlsIjoic3NvQGV4YW1wbGUudGVzdCIsImV4cCI6MTkwMDAwMDAwMH0.sig1234567890"
+	// Payload: {"id":99001122,"email":"sso@example.test","exp":1000000000} (expired)
+	expiredJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6OTkwMDExMjIsImVtYWlsIjoic3NvQGV4YW1wbGUudGVzdCIsImV4cCI6MTAwMDAwMDAwMH0.sig1234567890"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+validJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/teams":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"teams": []map[string]any{
+					{
+						"id":          99001122,
+						"teamName":    "Personal Free",
+						"currentPlan": "free",
+					},
+					{
+						"id":             88005566,
+						"teamName":       "Studio Paid",
+						"currentPlan":    "unlimited-monthly",
+						"planExpiration": "2027-01-01T00:00:00.000Z",
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/profile/features":
+			teamID := r.URL.Query().Get("asTeamId")
+			if teamID == "88005566" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"features": map[string]any{
+						"permitted": map[string]any{"numPlanCredits": 9500},
+						"used":      map[string]any{"numPlanCredits": 500},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"features": map[string]any{
+					"permitted": map[string]any{"numPlanCredits": 125},
+					"used":      map[string]any{"numPlanCredits": 125},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewWebRunwayAdapter()
+	adapter.baseURL = srv.URL
+
+	// 1. Inspect via cURL returns all workspaces and their credits
+	res, err := adapter.InspectToken(context.Background(), nil, "", "curl 'https://api.runwayml.com/v1/teams' -H 'authorization: Bearer "+validJWT+"'")
+	require.NoError(t, err)
+	require.Equal(t, validJWT, res.AccessToken)
+	require.Len(t, res.Teams, 2)
+	require.Equal(t, "99001122", res.Teams[0].ID)
+	require.Equal(t, 0, *res.Teams[0].CreditsRemaining)
+	require.Equal(t, "88005566", res.Teams[1].ID)
+	require.Equal(t, 9000, *res.Teams[1].CreditsRemaining)
+	require.Equal(t, 9500, *res.Teams[1].CreditsPermitted)
+	require.Empty(t, res.Warnings)
+
+	// 2. Expired JWT is rejected immediately before upstream call
+	_, err = adapter.InspectToken(context.Background(), nil, "", expiredJWT)
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "expired")
+
+	// 3. ValidateRunwayAccount rejects expired JWT and NormalizeRunwayCredentials syncs expires_at
+	err = ValidateRunwayAccount(PlatformRunway, AccountTypeSession, map[string]any{
+		"access_token": expiredJWT,
+		"team_id":      "99001122",
+	})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "expired")
+
+	creds := map[string]any{
+		"access_token": validJWT,
+		"team_id":      "88005566",
+	}
+	NormalizeRunwayCredentials(creds)
+	require.Equal(t, "88005566", creds["workspace_id"])
+	require.Equal(t, int64(1900000000), creds["expires_at"])
+}

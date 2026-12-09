@@ -481,9 +481,41 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	return account, nil
 }
 
+func (s *adminServiceImpl) ensureUniqueRunwayWorkspace(ctx context.Context, excludeAccountID int64, credentials map[string]any) error {
+	teamID := RunwayWorkspaceIDFromCredentials(credentials)
+	if teamID == "" || s.accountRepo == nil {
+		return nil
+	}
+	existingAccounts, err := s.accountRepo.ListByPlatform(ctx, PlatformRunway)
+	if err != nil {
+		return err
+	}
+	for i := range existingAccounts {
+		acc := existingAccounts[i]
+		if excludeAccountID > 0 && acc.ID == excludeAccountID {
+			continue
+		}
+		if RunwayWorkspaceIDFromCredentials(acc.Credentials) == teamID {
+			return infraerrors.Conflict(
+				"RUNWAY_WORKSPACE_ALREADY_BOUND",
+				fmt.Sprintf("Runway Workspace ID %s is already bound to account #%d (%s)", teamID, acc.ID, acc.Name),
+			)
+		}
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
+	if input.Platform == PlatformRunway {
+		NormalizeRunwayCredentials(input.Credentials)
+	}
 	if err := ValidateRunwayAccount(input.Platform, input.Type, input.Credentials); err != nil {
 		return nil, err
+	}
+	if input.Platform == PlatformRunway {
+		if err := s.ensureUniqueRunwayWorkspace(ctx, 0, input.Credentials); err != nil {
+			return nil, err
+		}
 	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
 	if err != nil {
@@ -594,9 +626,17 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	effectiveCredentials := account.Credentials
 	if input.Credentials != nil {
 		effectiveCredentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		if account.Platform == PlatformRunway {
+			NormalizeRunwayCredentials(effectiveCredentials)
+		}
 	}
 	if err := ValidateRunwayAccount(account.Platform, effectiveType, effectiveCredentials); err != nil {
 		return nil, err
+	}
+	if account.Platform == PlatformRunway && input.Credentials != nil {
+		if err := s.ensureUniqueRunwayWorkspace(ctx, account.ID, effectiveCredentials); err != nil {
+			return nil, err
+		}
 	}
 	if account.Platform == PlatformTypeSafe && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
@@ -670,6 +710,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		// 敏感子键采用"incoming 没提供就保留"的合并语义：前端响应已脱敏，
 		// 全对象 PUT 编辑时不会再带回 token，避免覆盖时清空已有凭证。
 		account.Credentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		if account.Platform == PlatformRunway {
+			NormalizeRunwayCredentials(account.Credentials)
+		}
 		// 校验并规范化请求头覆写配置（header 名小写化、格式检查）
 		if err := NormalizeHeaderOverrideCredentials(account.Credentials); err != nil {
 			return nil, err
@@ -729,6 +772,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		} {
 			if v, ok := account.Extra[key]; ok {
 				normalizedExtra[key] = v
+			}
+		}
+		if _, provided := normalizedExtra[RunwayMetadataExtraKey]; !provided {
+			if v, ok := account.Extra[RunwayMetadataExtraKey]; ok {
+				normalizedExtra[RunwayMetadataExtraKey] = v
 			}
 		}
 		normalizedExtra = prepareCodexFingerprintExtraForUpdate(account, normalizedExtra)

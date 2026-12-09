@@ -1,66 +1,218 @@
 <template>
   <div class="space-y-4">
-    <!-- Auto-login card: sign in with Runway email/username + password to obtain JWT & Workspace -->
+    <!-- Auth Card: Password Login + Google/Apple/SSO Session Import -->
     <div
       class="rounded-xl border border-primary-200/80 bg-primary-50/40 p-4 dark:border-primary-800/60 dark:bg-primary-950/20"
     >
-      <div class="flex items-start justify-between gap-2">
+      <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
-            {{ text.loginTitle }}
+            {{ text.authCardTitle }}
           </h4>
           <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-400">
-            {{ text.loginHint }}
+            {{ text.authCardHint }}
           </p>
         </div>
-      </div>
 
-      <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label class="input-label text-xs" for="runway-login-identifier">
-            {{ text.identifierLabel }}
-          </label>
-          <input
-            id="runway-login-identifier"
-            v-model="loginIdentifier"
-            type="text"
-            autocomplete="off"
-            :placeholder="text.identifierPlaceholder"
-            class="input text-sm"
-            :disabled="loggingIn"
-            @keydown.enter.prevent="handleRunwayLogin"
-          />
-        </div>
-        <div>
-          <label class="input-label text-xs" for="runway-login-password">
-            {{ text.passwordLabel }}
-          </label>
-          <input
-            id="runway-login-password"
-            v-model="loginPassword"
-            type="password"
-            autocomplete="new-password"
-            :placeholder="text.passwordPlaceholder"
-            class="input text-sm"
-            :disabled="loggingIn"
-            @keydown.enter.prevent="handleRunwayLogin"
-          />
-        </div>
-      </div>
-
-      <div class="mt-3 flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          data-testid="runway-login-submit"
-          :disabled="loggingIn || !loginIdentifier.trim() || !loginPassword"
-          @click="handleRunwayLogin"
+        <!-- Mode Tabs -->
+        <div
+          class="inline-flex rounded-lg border border-gray-200 bg-white/80 p-0.5 text-xs dark:border-dark-600 dark:bg-dark-800"
         >
-          {{ loggingIn ? text.loggingIn : text.loginButton }}
-        </button>
-        <span class="text-xs text-gray-500 dark:text-gray-400">
-          {{ text.passwordSecurityNote }}
+          <button
+            type="button"
+            data-testid="runway-tab-password"
+            class="rounded-md px-2.5 py-1 font-medium transition-colors"
+            :class="
+              authTab === 'password'
+                ? 'bg-primary-600 text-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+            "
+            @click="authTab = 'password'"
+          >
+            {{ text.tabPassword }}
+          </button>
+          <button
+            type="button"
+            data-testid="runway-tab-sso"
+            class="rounded-md px-2.5 py-1 font-medium transition-colors"
+            :class="
+              authTab === 'sso'
+                ? 'bg-primary-600 text-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+            "
+            @click="authTab = 'sso'"
+          >
+            {{ text.tabSSO }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Proxy reminder banner so admins do not accidentally log in via direct server IP -->
+      <div
+        class="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px]"
+        :class="
+          proxyId && proxyId > 0
+            ? 'border border-emerald-200/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300'
+            : 'border border-amber-200/80 bg-amber-50/70 text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300'
+        "
+        data-testid="runway-proxy-banner"
+      >
+        <span class="font-medium">
+          {{ proxyId && proxyId > 0 ? text.proxyActivePrefix : text.proxyDirectWarning }}
         </span>
+        <span v-if="proxyId && proxyId > 0" class="font-mono">
+          {{ proxyName || `#${proxyId}` }}
+        </span>
+      </div>
+
+      <!-- Tab 1: Email / Username + Password -->
+      <div v-show="authTab === 'password'" class="mt-3">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="input-label text-xs" for="runway-login-identifier">
+              {{ text.identifierLabel }}
+            </label>
+            <input
+              id="runway-login-identifier"
+              v-model="loginIdentifier"
+              type="text"
+              autocomplete="off"
+              :placeholder="text.identifierPlaceholder"
+              class="input text-sm"
+              :disabled="loggingIn || inspecting"
+              @keydown.enter.prevent="handleRunwayLogin"
+            />
+          </div>
+          <div>
+            <label class="input-label text-xs" for="runway-login-password">
+              {{ text.passwordLabel }}
+            </label>
+            <input
+              id="runway-login-password"
+              v-model="loginPassword"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="text.passwordPlaceholder"
+              class="input text-sm"
+              :disabled="loggingIn || inspecting"
+              @keydown.enter.prevent="handleRunwayLogin"
+            />
+          </div>
+        </div>
+
+        <div class="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            data-testid="runway-login-submit"
+            :disabled="loggingIn || inspecting || !loginIdentifier.trim() || !loginPassword"
+            @click="handleRunwayLogin"
+          >
+            {{ loggingIn ? text.loggingIn : text.loginButton }}
+          </button>
+          <span class="text-xs text-gray-500 dark:text-gray-400">
+            {{ editing ? text.editReloginNotice : text.passwordSecurityNote }}
+          </span>
+        </div>
+      </div>
+
+      <!-- Tab 2: Google / Apple / SSO Session Import -->
+      <div v-show="authTab === 'sso'" class="mt-3 space-y-3" data-testid="runway-sso-panel">
+        <div class="space-y-2 rounded-lg border border-gray-200/80 bg-white/75 p-3 text-xs dark:border-dark-600 dark:bg-dark-900/50">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-100 text-[11px] font-semibold text-primary-700 dark:bg-primary-900/50 dark:text-primary-300">
+              1
+            </span>
+            <span class="text-gray-700 dark:text-gray-200">{{ text.ssoStep1 }}</span>
+            <a
+              href="https://app.runwayml.com/login"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 rounded-md border border-primary-300 bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-100 dark:border-primary-700 dark:bg-primary-950/60 dark:text-primary-300 dark:hover:bg-primary-900/60"
+            >
+              {{ text.openRunwayLogin }} ↗
+            </a>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-100 text-[11px] font-semibold text-primary-700 dark:bg-primary-900/50 dark:text-primary-300">
+              2
+            </span>
+            <span class="text-gray-700 dark:text-gray-200">{{ text.ssoStep2 }}</span>
+            <a
+              :href="bookmarkletHref"
+              draggable="true"
+              data-testid="runway-sso-bookmarklet"
+              class="inline-flex cursor-grab items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 shadow-sm hover:bg-emerald-100 active:cursor-grabbing dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200"
+              :title="text.bookmarkletTitle"
+              @click.prevent="handleBookmarkletClick"
+            >
+              ★ {{ text.bookmarkletLabel }}
+            </a>
+            <button
+              type="button"
+              class="text-[11px] text-primary-600 hover:underline dark:text-primary-400"
+              data-testid="runway-sso-fallback-toggle"
+              @click="showConsoleHelper = !showConsoleHelper"
+            >
+              {{ showConsoleHelper ? text.hideFallbackHelper : text.showFallbackHelper }}
+            </button>
+          </div>
+
+          <div
+            v-if="showConsoleHelper"
+            class="mt-1 space-y-1.5 rounded-md border border-gray-200 bg-gray-50 p-2.5 text-[11px] text-gray-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300"
+          >
+            <p>{{ text.fallbackCurlHint }}</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="runway-copy-console-script"
+                class="rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+                @click="copyConsoleSnippet"
+              >
+                {{ copiedScript ? text.copied : text.copyConsoleScript }}
+              </button>
+              <span class="text-gray-500 dark:text-gray-400">{{ text.consoleScriptHint }}</span>
+            </div>
+          </div>
+
+          <p v-if="bookmarkletNotice" class="text-[11px] text-amber-700 dark:text-amber-300">
+            {{ bookmarkletNotice }}
+          </p>
+        </div>
+
+        <div>
+          <label class="input-label text-xs" for="runway-sso-input">
+            {{ text.ssoStep3Label }}
+          </label>
+          <textarea
+            id="runway-sso-input"
+            v-model="ssoRawInput"
+            data-testid="runway-sso-input"
+            rows="3"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="text.ssoInputPlaceholder"
+            class="input font-mono text-xs"
+            :disabled="inspecting || loggingIn"
+          ></textarea>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            data-testid="runway-sso-inspect"
+            :disabled="inspecting || loggingIn || !ssoRawInput.trim()"
+            @click="handleInspectRawInput(ssoRawInput)"
+          >
+            {{ inspecting ? text.inspecting : text.ssoInspectButton }}
+          </button>
+          <span class="text-xs text-gray-500 dark:text-gray-400">
+            {{ text.ssoSecurityNote }}
+          </span>
+        </div>
       </div>
 
       <p
@@ -70,43 +222,226 @@
       >
         {{ loginError }}
       </p>
+    </div>
 
+    <!-- Persistent Workspace, Plan & Credits Panel (always visible so info is never mysteriously missing) -->
+    <div
+      data-testid="runway-workspace-panel"
+      class="rounded-xl border border-gray-200 bg-white/80 p-4 dark:border-dark-700 dark:bg-dark-800/50"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ text.workspacePanelTitle }}
+          </h4>
+          <span
+            v-if="displayEmailOrUser"
+            class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+          >
+            {{ displayEmailOrUser }}
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            v-if="editing && accountId"
+            type="button"
+            data-testid="runway-account-refresh"
+            class="rounded-md border border-primary-300 bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-700 hover:bg-primary-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-primary-700 dark:bg-primary-950/50 dark:text-primary-300 dark:hover:bg-primary-900/50"
+            :disabled="refreshingAccount || inspecting || loggingIn"
+            @click="handleRefreshStoredAccount"
+          >
+            {{ refreshingAccount ? text.refreshing : text.refreshStoredAccount }}
+          </button>
+          <button
+            v-if="token.trim()"
+            type="button"
+            data-testid="runway-token-inspect"
+            class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+            :disabled="inspecting || loggingIn || refreshingAccount"
+            @click="handleInspectRawInput(token)"
+          >
+            {{ inspecting ? text.inspecting : text.inspectCurrentToken }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Success status banner after live login/inspect -->
       <div
         v-if="loginResult"
         data-testid="runway-login-success"
-        class="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+        class="mt-2.5 space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 p-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
       >
         <div class="flex flex-wrap items-center justify-between gap-2 font-medium">
-          <span>{{ text.loginSuccess }}</span>
-          <span v-if="expiresAtLabel" class="font-mono text-[11px] opacity-85">
+          <span>{{ lastActionSuccessText }}</span>
+          <span v-if="expiresAtLabel" class="font-mono text-[11px] opacity-90">
             {{ text.expiresAtPrefix }}: {{ expiresAtLabel }}
           </span>
         </div>
+        <div v-if="selectedWorkspace" class="text-[11px] opacity-90">
+          {{ formatWorkspaceOption(selectedWorkspace) }}
+        </div>
+      </div>
 
-        <div v-if="loginResult.teams.length > 1" class="pt-1">
-          <label class="mb-1 block text-xs font-medium" for="runway-workspace-select">
-            {{ text.selectWorkspace }}
-          </label>
-          <select
-            id="runway-workspace-select"
-            data-testid="runway-workspace-select"
-            class="input text-xs"
-            :value="teamId"
-            @change="onWorkspaceSelect(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="ws in loginResult.teams" :key="ws.id" :value="ws.id">
-              {{ formatWorkspaceOption(ws) }}
-            </option>
-          </select>
+      <!-- Summary Cards: Active Workspace, Plan, Credits, Token Expiry -->
+      <div
+        v-if="hasDisplayableMetadata"
+        data-testid="runway-metadata-summary"
+        class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+      >
+        <div class="rounded-lg border border-gray-200/80 bg-gray-50/80 p-2.5 dark:border-dark-700 dark:bg-dark-900/40">
+          <div class="text-[11px] text-gray-500 dark:text-gray-400">{{ text.summaryWorkspace }}</div>
+          <div class="mt-0.5 truncate text-xs font-semibold text-gray-900 dark:text-white" :title="activeSummary.workspaceLabel">
+            {{ activeSummary.workspaceLabel || '-' }}
+          </div>
+          <div v-if="activeSummary.teamId" class="mt-0.5 truncate font-mono text-[11px] text-gray-500 dark:text-gray-400">
+            ID: {{ activeSummary.teamId }}
+          </div>
         </div>
 
-        <div v-else-if="selectedWorkspace" class="text-[11px] opacity-90">
-          {{ formatWorkspaceOption(selectedWorkspace) }}
+        <div class="rounded-lg border border-gray-200/80 bg-gray-50/80 p-2.5 dark:border-dark-700 dark:bg-dark-900/40">
+          <div class="text-[11px] text-gray-500 dark:text-gray-400">{{ text.summaryPlan }}</div>
+          <div class="mt-0.5 truncate text-xs font-semibold text-gray-900 dark:text-white">
+            {{ activeSummary.plan || text.planUnknown }}
+          </div>
+          <div v-if="activeSummary.planExpirationLabel" class="mt-0.5 truncate text-[11px] text-gray-500 dark:text-gray-400">
+            {{ text.planExpiresPrefix }}: {{ activeSummary.planExpirationLabel }}
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-gray-200/80 bg-gray-50/80 p-2.5 dark:border-dark-700 dark:bg-dark-900/40">
+          <div class="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
+            <span>{{ text.summaryCredits }}</span>
+            <span
+              v-if="expiresAtLabel"
+              class="font-mono text-[10px]"
+              :class="tokenExpiryToneClass"
+            >
+              {{ tokenExpired ? text.tokenExpiredBadge : expiresAtShortLabel }}
+            </span>
+          </div>
+          <div class="mt-0.5 text-xs font-semibold text-gray-900 dark:text-white">
+            {{ activeSummary.creditsLabel }}
+          </div>
+          <div
+            v-if="activeSummary.creditsPercent !== null"
+            class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700"
+          >
+            <div
+              class="h-full rounded-full transition-all"
+              :class="activeSummary.creditsPercent <= 15 ? 'bg-amber-500' : 'bg-emerald-500'"
+              :style="{ width: `${activeSummary.creditsPercent}%` }"
+            ></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty state when no workspace/plan/credits loaded yet -->
+      <p
+        v-else
+        data-testid="runway-metadata-empty"
+        class="mt-2.5 rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-2.5 text-xs text-gray-500 dark:border-dark-600 dark:bg-dark-900/30 dark:text-gray-400"
+      >
+        {{ editing ? text.emptyMetadataEditing : text.emptyMetadataCreating }}
+      </p>
+
+      <!-- Unsettled tasks lock warning (edit mode) -->
+      <p
+        v-if="editing && unsettledTaskCount > 0"
+        data-testid="runway-unsettled-warning"
+        class="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      >
+        {{ text.unsettledTasksLock(unsettledTaskCount) }}
+      </p>
+
+      <!-- Workspace changed warning in edit mode -->
+      <p
+        v-if="editing && isWorkspaceChangedFromOriginal"
+        data-testid="runway-workspace-changed-warning"
+        class="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      >
+        {{ text.workspaceChangedWarning }}
+      </p>
+
+      <!-- Upstream warnings (never silently hide partial failures) -->
+      <div
+        v-if="inspectWarnings.length > 0"
+        data-testid="runway-inspect-warnings"
+        class="mt-2.5 space-y-1 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      >
+        <p v-for="(warn, idx) in inspectWarnings" :key="idx">⚠ {{ warn }}</p>
+      </div>
+
+      <!-- Duplicate workspace conflict alert -->
+      <p
+        v-if="selectedWorkspaceConflict"
+        data-testid="runway-workspace-conflict"
+        class="mt-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+      >
+        {{ text.workspaceBoundConflict(selectedWorkspaceConflict) }}
+      </p>
+
+      <!-- Multi-workspace visual picker (also keeps native <select> accessible if >1 teams) -->
+      <div v-if="discoveredTeams.length > 0" class="mt-3 space-y-2" data-testid="runway-workspace-list">
+        <div class="flex items-center justify-between text-xs font-medium text-gray-700 dark:text-gray-200">
+          <span>{{ text.availableWorkspaces }} ({{ discoveredTeams.length }})</span>
+          <span v-if="discoveredTeams.length > 1" class="text-[11px] font-normal text-gray-500 dark:text-gray-400">
+            {{ text.multiWorkspaceHint }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            v-for="ws in discoveredTeams"
+            :key="ws.id"
+            type="button"
+            :data-testid="`runway-workspace-option-${ws.id}`"
+            :disabled="isWorkspaceBoundByOther(ws) || (editing && unsettledTaskCount > 0 && ws.id !== originalTeamId)"
+            class="flex flex-col rounded-lg border p-2.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+            :class="
+              activeTeamId === ws.id
+                ? 'border-primary-500 bg-primary-50/70 ring-1 ring-primary-500/40 dark:border-primary-500 dark:bg-primary-950/40'
+                : isWorkspaceBoundByOther(ws)
+                  ? 'border-red-200 bg-red-50/40 dark:border-red-900/50 dark:bg-red-950/20'
+                  : 'border-gray-200 bg-white hover:border-primary-300 dark:border-dark-600 dark:bg-dark-900/40 dark:hover:border-primary-700'
+            "
+            @click="onWorkspaceSelect(ws.id)"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="truncate font-semibold text-gray-900 dark:text-white">
+                {{ ws.team_name || ws.username || ws.email || ws.id }}
+              </span>
+              <span
+                v-if="isWorkspaceBoundByOther(ws)"
+                class="shrink-0 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:bg-red-900/50 dark:text-red-300"
+              >
+                {{ text.boundBadge(ws) }}
+              </span>
+              <span
+                v-else-if="activeTeamId === ws.id"
+                class="shrink-0 rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-700 dark:bg-primary-900/60 dark:text-primary-300"
+              >
+                {{ text.selectedBadge }}
+              </span>
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300">
+              <span class="font-mono text-gray-500 dark:text-gray-400">{{ ws.id }}</span>
+              <span v-if="ws.current_plan" class="rounded bg-gray-100 px-1.5 py-0.2 dark:bg-dark-700">
+                {{ ws.current_plan }}
+              </span>
+              <span v-if="typeof ws.credits_remaining === 'number'" class="font-medium text-emerald-700 dark:text-emerald-300">
+                {{
+                  typeof ws.credits_permitted === 'number'
+                    ? `${ws.credits_remaining}/${ws.credits_permitted} credits`
+                    : `${ws.credits_remaining} credits`
+                }}
+              </span>
+            </div>
+          </button>
         </div>
       </div>
     </div>
 
-    <!-- Credentials (auto-filled by login above, or manually editable for SSO accounts) -->
+    <!-- Credentials (auto-filled by login/SSO above, or manually editable) -->
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
         <label class="input-label" for="runway-team-id">Runway Workspace ID</label>
@@ -234,11 +569,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  inspectRunwayAccount,
+  inspectRunwayToken,
   loginRunwayAccount,
   type RunwayLoginResponse,
+  type RunwayMetadata,
   type RunwayWorkspaceInfo
 } from '@/api/admin/runway'
 import {
@@ -255,6 +593,9 @@ export interface RunwayLoginSuccessPayload {
   teamId: string
   email?: string
   username?: string
+  workspace?: RunwayWorkspaceInfo | null
+  metadata?: RunwayMetadata | null
+  hasBoundConflict?: boolean
 }
 
 const props = withDefaults(
@@ -264,10 +605,18 @@ const props = withDefaults(
     models?: string[]
     editing?: boolean
     proxyId?: number | null
+    proxyName?: string
+    accountId?: number | null
+    initialMetadata?: RunwayMetadata | null
+    initialExpiresAt?: number | null
   }>(),
   {
     models: () => [...ALL_RUNWAY_MODEL_IDS],
-    proxyId: null
+    proxyId: null,
+    proxyName: '',
+    accountId: null,
+    initialMetadata: null,
+    initialExpiresAt: null
   }
 )
 const emit = defineEmits<{
@@ -275,24 +624,121 @@ const emit = defineEmits<{
   'update:teamId': [value: string]
   'update:models': [value: string[]]
   'login-success': [payload: RunwayLoginSuccessPayload]
+  'metadata-change': [payload: { metadata: RunwayMetadata | null; expiresAt?: number | null; hasBoundConflict?: boolean }]
 }>()
 
+const authTab = ref<'password' | 'sso'>('password')
 const loginIdentifier = ref('')
 const loginPassword = ref('')
+const ssoRawInput = ref('')
 const loggingIn = ref(false)
+const inspecting = ref(false)
+const refreshingAccount = ref(false)
 const loginError = ref('')
 const loginResult = ref<RunwayLoginResponse | null>(null)
+const lastSuccessSource = ref<'login' | 'inspect' | 'refresh'>('login')
+const unsettledTaskCount = ref(0)
+const showConsoleHelper = ref(false)
+const copiedScript = ref(false)
+const bookmarkletNotice = ref('')
+const originalTeamId = ref(props.teamId)
+const localSelectedTeamId = ref(props.teamId)
 
-const selectedWorkspace = computed(() => {
-  if (!loginResult.value?.teams?.length) return null
+// Browser snippet that scans localStorage & sessionStorage for a valid Runway JWT and copies it.
+const EXTRACT_RUNWAY_TOKEN_SNIPPET = `(function(){var r=/eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/g,best='',bs=-1;function scan(s){if(!s||typeof s!=='string')return;var m=s.match(r);if(!m)return;m.forEach(function(t){try{var p=JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));var sc=1+(p.id?4:0)+(p.exp?2:0)+(p.email?2:0);if(p.exp&&p.exp*1000<Date.now())sc-=10;if(sc>bs){bs=sc;best=t;}}catch(e){}});}function walk(st){try{for(var i=0;i<st.length;i++){var k=st.key(i);scan(st.getItem(k));}}catch(e){}}walk(localStorage);walk(sessionStorage);if(!best){alert('未在当前页面存储中找到有效的 Runway 登录 Token。请确认已在 app.runwayml.com 登录，或按 F12 -> Network 复制任意 api.runwayml.com 请求的 Copy as cURL 粘贴回后台。');return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(best).then(function(){alert('已复制 Runway Token，请切回后台粘贴识别！');},function(){prompt('请按 Ctrl+C 复制 Runway Token：',best);});}else{prompt('请按 Ctrl+C 复制 Runway Token：',best);}})();`
+const bookmarkletHref = `javascript:${encodeURIComponent(EXTRACT_RUNWAY_TOKEN_SNIPPET)}`
+
+function resetTransientState() {
+  loginIdentifier.value = ''
+  loginPassword.value = ''
+  ssoRawInput.value = ''
+  loginError.value = ''
+  loginResult.value = null
+  unsettledTaskCount.value = 0
+  bookmarkletNotice.value = ''
+  originalTeamId.value = props.teamId
+  localSelectedTeamId.value = props.teamId
+}
+
+watch(
+  () => [props.accountId, props.editing],
+  () => {
+    resetTransientState()
+  }
+)
+
+watch(
+  () => props.teamId,
+  (val) => {
+    localSelectedTeamId.value = val
+    if (props.editing && !originalTeamId.value && val) {
+      originalTeamId.value = val
+    }
+  }
+)
+
+const activeTeamId = computed(() => props.teamId.trim() || localSelectedTeamId.value.trim())
+
+const discoveredTeams = computed<RunwayWorkspaceInfo[]>(() => loginResult.value?.teams || [])
+
+const inspectWarnings = computed<string[]>(() => loginResult.value?.warnings || [])
+
+const selectedWorkspace = computed<RunwayWorkspaceInfo | null>(() => {
+  if (!discoveredTeams.value.length) return null
   return (
-    loginResult.value.teams.find((t) => t.id === props.teamId) ||
-    loginResult.value.teams[0]
+    discoveredTeams.value.find((t) => t.id === activeTeamId.value) || discoveredTeams.value[0]
   )
 })
 
+function isWorkspaceBoundByOther(ws: RunwayWorkspaceInfo): boolean {
+  if (!ws.bound_account_id) return false
+  if (props.editing && props.accountId && ws.bound_account_id === props.accountId) {
+    return false
+  }
+  return true
+}
+
+const selectedWorkspaceConflict = computed<RunwayWorkspaceInfo | null>(() => {
+  const ws = selectedWorkspace.value
+  if (!ws) return null
+  return isWorkspaceBoundByOther(ws) ? ws : null
+})
+
+const isWorkspaceChangedFromOriginal = computed(() => {
+  if (!props.editing || !originalTeamId.value) return false
+  return props.teamId.trim() !== '' && props.teamId.trim() !== originalTeamId.value.trim()
+})
+
+const effectiveExpiresAt = computed<number | null>(() => {
+  if (loginResult.value?.expires_at && loginResult.value.expires_at > 0) {
+    return loginResult.value.expires_at
+  }
+  if (props.initialExpiresAt && props.initialExpiresAt > 0) {
+    return props.initialExpiresAt
+  }
+  return null
+})
+
+const tokenExpired = computed(() => {
+  const exp = effectiveExpiresAt.value
+  if (!exp) return false
+  return exp * 1000 <= Date.now()
+})
+
+const tokenExpiringSoon = computed(() => {
+  const exp = effectiveExpiresAt.value
+  if (!exp || tokenExpired.value) return false
+  return exp * 1000 - Date.now() <= 24 * 60 * 60 * 1000
+})
+
+const tokenExpiryToneClass = computed(() => {
+  if (tokenExpired.value) return 'text-red-600 dark:text-red-400 font-semibold'
+  if (tokenExpiringSoon.value) return 'text-amber-600 dark:text-amber-400 font-medium'
+  return 'text-gray-500 dark:text-gray-400'
+})
+
 const expiresAtLabel = computed(() => {
-  const exp = loginResult.value?.expires_at
+  const exp = effectiveExpiresAt.value
   if (!exp) return ''
   try {
     return new Date(exp * 1000).toLocaleString()
@@ -300,6 +746,145 @@ const expiresAtLabel = computed(() => {
     return ''
   }
 })
+
+const expiresAtShortLabel = computed(() => {
+  const exp = effectiveExpiresAt.value
+  if (!exp) return ''
+  try {
+    return new Date(exp * 1000).toLocaleDateString()
+  } catch {
+    return ''
+  }
+})
+
+function formatPlanExpiration(raw?: string): string {
+  if (!raw) return ''
+  try {
+    const d = new Date(raw)
+    if (Number.isNaN(d.getTime())) return raw
+    return d.toLocaleDateString()
+  } catch {
+    return raw
+  }
+}
+
+const displayEmailOrUser = computed(() => {
+  return (
+    loginResult.value?.email ||
+    loginResult.value?.username ||
+    props.initialMetadata?.email ||
+    props.initialMetadata?.username ||
+    ''
+  )
+})
+
+const activeSummary = computed(() => {
+  const ws = selectedWorkspace.value
+  const init = props.initialMetadata
+  const teamId = ws?.id || props.teamId || init?.team_id || ''
+  const workspaceLabel = ws
+    ? ws.team_name || ws.username || ws.email || ws.id
+    : init?.team_name || init?.username || init?.email || teamId
+  const plan = ws?.current_plan || init?.current_plan || ''
+  const planExpirationLabel = formatPlanExpiration(ws?.plan_expiration || init?.plan_expiration)
+  const remaining =
+    typeof ws?.credits_remaining === 'number'
+      ? ws.credits_remaining
+      : typeof init?.credits_remaining === 'number'
+        ? init.credits_remaining
+        : null
+  const permitted =
+    typeof ws?.credits_permitted === 'number'
+      ? ws.credits_permitted
+      : typeof init?.credits_permitted === 'number'
+        ? init.credits_permitted
+        : null
+
+  let creditsLabel = text.value.creditsUnknown
+  let creditsPercent: number | null = null
+  if (remaining !== null) {
+    creditsLabel =
+      permitted !== null && permitted > 0
+        ? `${remaining.toLocaleString()} / ${permitted.toLocaleString()} credits`
+        : `${remaining.toLocaleString()} credits`
+    if (permitted !== null && permitted > 0) {
+      creditsPercent = Math.max(0, Math.min(100, Math.round((remaining / permitted) * 100)))
+    }
+  }
+
+  return {
+    teamId,
+    workspaceLabel,
+    plan,
+    planExpirationLabel,
+    creditsLabel,
+    creditsPercent
+  }
+})
+
+const hasDisplayableMetadata = computed(() => {
+  if (selectedWorkspace.value) return true
+  const m = props.initialMetadata
+  if (!m) return false
+  return Boolean(
+    m.team_name ||
+      m.current_plan ||
+      typeof m.credits_remaining === 'number' ||
+      m.email ||
+      m.username
+  )
+})
+
+const lastActionSuccessText = computed(() => {
+  if (lastSuccessSource.value === 'refresh') return text.value.refreshSuccess
+  if (lastSuccessSource.value === 'inspect') return text.value.inspectSuccess
+  return text.value.loginSuccess
+})
+
+function buildMetadataForWorkspace(
+  ws: RunwayWorkspaceInfo | null,
+  res: RunwayLoginResponse | null
+): RunwayMetadata | null {
+  if (!ws && !res) return null
+  const meta: RunwayMetadata = {
+    updated_at: Math.floor(Date.now() / 1000)
+  }
+  if (res?.user_id) meta.user_id = res.user_id
+  if (res?.email) meta.email = res.email
+  if (res?.username) meta.username = res.username
+  if (ws) {
+    meta.team_id = ws.id
+    if (ws.team_name) meta.team_name = ws.team_name
+    if (ws.current_plan) meta.current_plan = ws.current_plan
+    if (ws.plan_expiration) meta.plan_expiration = ws.plan_expiration
+    if (typeof ws.credits_remaining === 'number') meta.credits_remaining = ws.credits_remaining
+    if (typeof ws.credits_permitted === 'number') meta.credits_permitted = ws.credits_permitted
+  }
+  return meta
+}
+
+function pickPreferredWorkspace(teams: RunwayWorkspaceInfo[]): RunwayWorkspaceInfo | null {
+  if (!teams.length) return null
+  // When editing an existing account, strictly preserve its current Workspace ID if present.
+  if (props.editing && props.teamId.trim()) {
+    const current = teams.find((t) => t.id === props.teamId.trim())
+    if (current) return current
+  }
+  // When creating, prefer unbound workspaces with the highest remaining credits / paid plan.
+  const unbound = teams.filter((t) => !isWorkspaceBoundByOther(t))
+  const pool = unbound.length > 0 ? unbound : teams
+  const scored = pool.map((ws, idx) => {
+    const credits = typeof ws.credits_remaining === 'number' ? ws.credits_remaining : -1
+    const isPaid = ws.current_plan && ws.current_plan.toLowerCase() !== 'free' ? 1 : 0
+    return { ws, idx, credits, isPaid }
+  })
+  scored.sort((a, b) => {
+    if (b.credits !== a.credits) return b.credits - a.credits
+    if (b.isPaid !== a.isPaid) return b.isPaid - a.isPaid
+    return a.idx - b.idx
+  })
+  return scored[0]?.ws || teams[0]
+}
 
 function formatWorkspaceOption(ws: RunwayWorkspaceInfo): string {
   const name = ws.team_name || ws.username || ws.email || ws.id
@@ -317,8 +902,74 @@ function formatWorkspaceOption(ws: RunwayWorkspaceInfo): string {
   return parts.join(' · ')
 }
 
+function applyDiscoveredSession(
+  res: RunwayLoginResponse,
+  source: 'login' | 'inspect' | 'refresh',
+  fallbackLabel = ''
+) {
+  loginResult.value = res
+  lastSuccessSource.value = source
+  if (source !== 'refresh' && res.access_token) {
+    emit('update:token', res.access_token)
+  }
+
+  const chosen = pickPreferredWorkspace(res.teams || [])
+  const resolvedTeamId = chosen?.id || (props.editing ? props.teamId : res.user_id || '')
+  if (resolvedTeamId) {
+    localSelectedTeamId.value = resolvedTeamId
+  }
+  if (resolvedTeamId && (source !== 'refresh' || !props.teamId.trim())) {
+    emit('update:teamId', resolvedTeamId)
+  }
+
+  const label = chosen?.team_name || res.username || res.email || fallbackLabel || resolvedTeamId
+  const metadata = buildMetadataForWorkspace(chosen, res)
+  const hasBoundConflict = chosen ? isWorkspaceBoundByOther(chosen) : false
+
+  emit('metadata-change', {
+    metadata,
+    expiresAt: res.expires_at ?? null,
+    hasBoundConflict
+  })
+  emit('login-success', {
+    suggestedName: label ? `Runway - ${label}` : 'Runway',
+    expiresAt: res.expires_at,
+    teamId: resolvedTeamId,
+    email: res.email,
+    username: res.username,
+    workspace: chosen,
+    metadata,
+    hasBoundConflict
+  })
+}
+
 function onWorkspaceSelect(nextTeamId: string) {
+  const ws = discoveredTeams.value.find((t) => t.id === nextTeamId) || null
+  if (ws && isWorkspaceBoundByOther(ws)) {
+    return
+  }
+  localSelectedTeamId.value = nextTeamId
   emit('update:teamId', nextTeamId)
+  const metadata = buildMetadataForWorkspace(ws, loginResult.value)
+  const hasBoundConflict = ws ? isWorkspaceBoundByOther(ws) : false
+  emit('metadata-change', {
+    metadata,
+    expiresAt: loginResult.value?.expires_at ?? props.initialExpiresAt ?? null,
+    hasBoundConflict
+  })
+  if (ws) {
+    const label = ws.team_name || ws.username || ws.email || ws.id
+    emit('login-success', {
+      suggestedName: `Runway - ${label}`,
+      expiresAt: loginResult.value?.expires_at,
+      teamId: ws.id,
+      email: loginResult.value?.email,
+      username: loginResult.value?.username,
+      workspace: ws,
+      metadata,
+      hasBoundConflict
+    })
+  }
 }
 
 async function handleRunwayLogin() {
@@ -328,30 +979,21 @@ async function handleRunwayLogin() {
   loggingIn.value = true
   loginError.value = ''
   try {
-    const res = await loginRunwayAccount({
+    const payload: {
+      identifier: string
+      password: string
+      proxy_id: number | null
+      exclude_account_id?: number
+    } = {
       identifier,
       password,
       proxy_id: props.proxyId
-    })
-    loginResult.value = res
-    emit('update:token', res.access_token)
-    const primaryTeam = res.teams?.[0]
-    const resolvedTeamId = primaryTeam?.id || res.user_id || ''
-    if (resolvedTeamId) {
-      emit('update:teamId', resolvedTeamId)
     }
-    const label =
-      primaryTeam?.team_name ||
-      res.username ||
-      res.email ||
-      identifier
-    emit('login-success', {
-      suggestedName: `Runway - ${label}`,
-      expiresAt: res.expires_at,
-      teamId: resolvedTeamId,
-      email: res.email,
-      username: res.username
-    })
+    if (props.editing && props.accountId && props.accountId > 0) {
+      payload.exclude_account_id = props.accountId
+    }
+    const res = await loginRunwayAccount(payload)
+    applyDiscoveredSession(res, 'login', identifier)
     // Clear password immediately from component memory after successful exchange.
     loginPassword.value = ''
   } catch (err: unknown) {
@@ -360,6 +1002,72 @@ async function handleRunwayLogin() {
       e?.response?.data?.message || e?.message || text.value.loginFailedFallback
   } finally {
     loggingIn.value = false
+  }
+}
+
+async function handleInspectRawInput(raw: string) {
+  const trimmed = raw.trim()
+  if (!trimmed || inspecting.value) return
+  inspecting.value = true
+  loginError.value = ''
+  try {
+    const res = await inspectRunwayToken({
+      raw_input: trimmed,
+      proxy_id: props.proxyId,
+      exclude_account_id: props.editing && props.accountId ? props.accountId : null
+    })
+    applyDiscoveredSession(res, 'inspect')
+    ssoRawInput.value = ''
+  } catch (err: unknown) {
+    const e = err as { message?: string; response?: { data?: { message?: string } } }
+    loginError.value =
+      e?.response?.data?.message || e?.message || text.value.inspectFailedFallback
+  } finally {
+    inspecting.value = false
+  }
+}
+
+async function handleRefreshStoredAccount() {
+  if (!props.editing || !props.accountId || refreshingAccount.value) return
+  refreshingAccount.value = true
+  loginError.value = ''
+  try {
+    const res = await inspectRunwayAccount(props.accountId, props.proxyId)
+    unsettledTaskCount.value = res.unsettled_task_count || 0
+    applyDiscoveredSession(
+      {
+        access_token: '',
+        expires_at: res.expires_at,
+        user_id: res.user_id,
+        email: res.email,
+        username: res.username,
+        teams: res.teams || [],
+        warnings: res.warnings
+      },
+      'refresh'
+    )
+  } catch (err: unknown) {
+    const e = err as { message?: string; response?: { data?: { message?: string } } }
+    loginError.value =
+      e?.response?.data?.message || e?.message || text.value.refreshFailedFallback
+  } finally {
+    refreshingAccount.value = false
+  }
+}
+
+function handleBookmarkletClick() {
+  bookmarkletNotice.value = text.value.bookmarkletDragTip
+}
+
+async function copyConsoleSnippet() {
+  try {
+    await navigator.clipboard.writeText(EXTRACT_RUNWAY_TOKEN_SNIPPET)
+    copiedScript.value = true
+    setTimeout(() => {
+      copiedScript.value = false
+    }, 2000)
+  } catch {
+    bookmarkletNotice.value = text.value.copyFallbackTip
   }
 }
 
@@ -439,9 +1147,13 @@ const { locale } = useI18n()
 const text = computed(() =>
   locale.value.startsWith('zh')
     ? {
-        loginTitle: '账号登录自动获取 Token（推荐）',
-        loginHint:
-          '直接输入 Runway 邮箱/用户名和密码，自动获取 Access Token、工作区 ID 及积分余额；若为 Google/Apple SSO 账号，可在下方手动粘贴 Token。',
+        authCardTitle: '自动获取 Runway Token 与工作区信息（推荐）',
+        authCardHint:
+          '支持邮箱密码登录，或 Google / Apple / SSO 登录导入；自动填充 Access Token、Workspace ID、可用工作区、套餐及 Credits。',
+        tabPassword: '邮箱 / 密码登录',
+        tabSSO: 'Google / Apple / SSO',
+        proxyActivePrefix: '当前登录/探测代理：',
+        proxyDirectWarning: '当前未选择代理，登录/探测将通过服务器直连 Runway（如需走代理，请先在下方选择代理）',
         identifierLabel: 'Runway 邮箱或用户名',
         identifierPlaceholder: 'name@example.com',
         passwordLabel: 'Runway 密码',
@@ -449,12 +1161,61 @@ const text = computed(() =>
         loginButton: '登录获取 Token',
         loggingIn: '正在登录 Runway...',
         passwordSecurityNote: '密码仅用于本次向 Runway 鉴权，绝不落盘或记录日志',
+        editReloginNotice: '不操作则保留原 Token；重新登录会签发新 Token，需点击保存后生效',
+        ssoStep1: '在浏览器完成 Google / Apple / SSO 登录：',
+        openRunwayLogin: '打开 app.runwayml.com',
+        ssoStep2: '将右侧按钮拖到书签栏（仅需一次），登录 Runway 后点书签自动复制 Token：',
+        bookmarkletLabel: '提取 Runway Token',
+        bookmarkletTitle: '请按住并拖动到浏览器书签栏，在已登录的 app.runwayml.com 页面点击即可复制 Token',
+        bookmarkletDragTip: '提示：请将「★ 提取 Runway Token」直接拖动到浏览器书签栏后再去 Runway 页面点击（不要在此处点击）。',
+        showFallbackHelper: '没有书签栏 / 未提取到？',
+        hideFallbackHelper: '收起备用方式',
+        fallbackCurlHint:
+          '备用方式：在 Runway 页面按 F12 → Network → 右键任意 api.runwayml.com 请求 → Copy as cURL，直接粘贴到下方输入框即可自动识别。',
+        copyConsoleScript: '一键复制 F12 控制台脚本',
+        copied: '已复制脚本',
+        copyFallbackTip: '剪贴板写入失败，请直接使用 F12 Copy as cURL 粘贴。',
+        consoleScriptHint: '在 Runway 页面按 F12 切到 Console 粘贴运行即可自动复制 Token',
+        ssoStep3Label: '3. 粘贴书签复制的 Token、Bearer 请求头或 F12 Copy as cURL：',
+        ssoInputPlaceholder: "支持直接粘贴 eyJ... JWT、Authorization: Bearer ... 或整段 curl 'https://api.runwayml.com/...' 命令",
+        ssoInspectButton: '识别并获取工作区与积分',
+        inspecting: '正在识别并拉取信息...',
+        ssoSecurityNote: '后端自动提取 JWT 并通过所选代理拉取工作区、套餐与积分，不记录请求原文',
+        workspacePanelTitle: '工作区、账号套餐与 Credits',
+        refreshStoredAccount: '刷新实时工作区与积分',
+        refreshing: '正在刷新...',
+        inspectCurrentToken: '检测当前 Token',
         loginSuccess: '登录成功，已自动填充 Workspace ID 与 Access Token',
+        inspectSuccess: '识别成功，已自动填充 Workspace ID、Access Token 与工作区信息',
+        refreshSuccess: '已刷新最新工作区、套餐与 Credits 信息',
         expiresAtPrefix: 'Token 有效期至',
-        selectWorkspace: '选择工作区',
+        tokenExpiredBadge: 'Token 已过期',
+        summaryWorkspace: '当前选中工作区',
+        summaryPlan: '账号套餐',
+        summaryCredits: '剩余 Credits',
+        planUnknown: '未获取到套餐',
+        planExpiresPrefix: '到期',
+        creditsUnknown: '暂无积分数据',
+        emptyMetadataCreating:
+          '尚未获取工作区信息：请在上方完成账号密码登录或 Google/Apple SSO 识别（也可在下方粘贴 Token 后点「检测当前 Token」）。',
+        emptyMetadataEditing:
+          '当前账号尚无缓存的套餐与积分快照，可点击右上角「刷新实时工作区与积分」立即拉取。',
+        availableWorkspaces: '可用工作区',
+        multiWorkspaceHint: '已优先选中未绑定且积分最多的工作区，可点击切换',
+        selectedBadge: '当前选中',
+        boundBadge: (ws: RunwayWorkspaceInfo) =>
+          `已绑定：${ws.bound_account_name || '#' + ws.bound_account_id}`,
+        workspaceBoundConflict: (ws: RunwayWorkspaceInfo) =>
+          `工作区 ${ws.id} 已被账号「${ws.bound_account_name || '#' + ws.bound_account_id}」绑定，后端会拒绝重复创建；请切换其他工作区。`,
+        unsettledTasksLock: (count: number) =>
+          `该账号当前有 ${count} 个未结算视频任务：结算完成前不允许更换 Workspace ID 或切换为其他 Runway 账号（仍可同账号续期 Token）。`,
+        workspaceChangedWarning:
+          '注意：你修改了已有账号的 Workspace ID。若该账号存在未结算视频任务，保存将被拦截；确认无在途任务后再保存。',
         loginFailedFallback: 'Runway 登录失败，请检查账号密码或代理配置',
-        token: '已通过上方登录自动填充；也可手动粘贴 Runway 网站会话 Access Token。',
-        keepToken: '留空保留已保存的 Token；可通过上方重新登录或填写新值更新凭据。',
+        inspectFailedFallback: 'Runway 会话识别失败，请检查粘贴内容、Token 有效期或代理配置',
+        refreshFailedFallback: '刷新 Runway 工作区与积分失败，可能 Token 已过期或代理异常',
+        token: '已通过上方登录/SSO 自动填充；也可手动粘贴 Runway 网站会话 Access Token。',
+        keepToken: '留空保留已保存的 Token；可通过上方重新登录/SSO 导入或填写新值更新凭据。',
         models: '可用视频模型',
         selectAll: '全选',
         selectT2V: '仅文生视频',
@@ -465,9 +1226,13 @@ const text = computed(() =>
         noMatch: '未找到匹配的 Runway 模型'
       }
     : {
-        loginTitle: 'Sign in with Runway account (Recommended)',
-        loginHint:
-          'Enter your Runway email/username and password to fetch Access Token, Workspace ID and credits automatically. SSO-only accounts can still paste the token below.',
+        authCardTitle: 'Auto-fetch Runway Token & Workspaces (Recommended)',
+        authCardHint:
+          'Sign in with email/password or import a Google / Apple / SSO session to auto-fill Access Token, Workspace ID, workspaces, plan and credits.',
+        tabPassword: 'Email / Password',
+        tabSSO: 'Google / Apple / SSO',
+        proxyActivePrefix: 'Login / inspect proxy: ',
+        proxyDirectWarning: 'No proxy selected; requests will connect directly from the server (select a proxy below first if needed).',
         identifierLabel: 'Runway Email or Username',
         identifierPlaceholder: 'name@example.com',
         passwordLabel: 'Runway Password',
@@ -475,12 +1240,61 @@ const text = computed(() =>
         loginButton: 'Sign in & Fetch Token',
         loggingIn: 'Signing in to Runway...',
         passwordSecurityNote: 'Password is used once to authenticate and is never stored or logged.',
+        editReloginNotice: 'Leave untouched to keep existing token; signing in again issues a new token applied on Save.',
+        ssoStep1: 'Sign in with Google / Apple / SSO in your browser:',
+        openRunwayLogin: 'Open app.runwayml.com',
+        ssoStep2: 'Drag this button to your bookmarks bar once, then click it on Runway to copy your token:',
+        bookmarkletLabel: 'Copy Runway Token',
+        bookmarkletTitle: 'Drag to your bookmarks bar and click it while logged into app.runwayml.com',
+        bookmarkletDragTip: 'Drag "★ Copy Runway Token" onto your browser bookmarks bar, then click it on the logged-in Runway tab.',
+        showFallbackHelper: 'No bookmarks bar / need fallback?',
+        hideFallbackHelper: 'Hide fallback',
+        fallbackCurlHint:
+          'Fallback: on Runway press F12 → Network → right-click any api.runwayml.com request → Copy as cURL, then paste below.',
+        copyConsoleScript: 'Copy F12 Console Script',
+        copied: 'Copied',
+        copyFallbackTip: 'Clipboard unavailable; please use F12 Copy as cURL.',
+        consoleScriptHint: 'Paste & run in Runway DevTools Console to copy the token automatically',
+        ssoStep3Label: '3. Paste the copied Token, Authorization header, or F12 Copy as cURL:',
+        ssoInputPlaceholder: "Paste eyJ... JWT, Authorization: Bearer ..., or full curl 'https://api.runwayml.com/...' snippet",
+        ssoInspectButton: 'Detect & Auto-fill',
+        inspecting: 'Inspecting session...',
+        ssoSecurityNote: 'Backend extracts the JWT safely through your selected proxy without logging the raw payload.',
+        workspacePanelTitle: 'Workspace, Plan & Credits',
+        refreshStoredAccount: 'Refresh Live Workspaces & Credits',
+        refreshing: 'Refreshing...',
+        inspectCurrentToken: 'Inspect Current Token',
         loginSuccess: 'Signed in successfully. Workspace ID and Access Token have been filled.',
+        inspectSuccess: 'Session verified. Workspace ID, Access Token and workspace details have been filled.',
+        refreshSuccess: 'Refreshed live workspace, plan and credits.',
         expiresAtPrefix: 'Token expires',
-        selectWorkspace: 'Select Workspace',
+        tokenExpiredBadge: 'Token Expired',
+        summaryWorkspace: 'Selected Workspace',
+        summaryPlan: 'Plan',
+        summaryCredits: 'Remaining Credits',
+        planUnknown: 'Unknown plan',
+        planExpiresPrefix: 'Expires',
+        creditsUnknown: 'No credits snapshot yet',
+        emptyMetadataCreating:
+          'No workspace info loaded yet: sign in above, import via Google/Apple SSO, or paste a token below and click "Inspect Current Token".',
+        emptyMetadataEditing:
+          'No cached plan/credits snapshot yet. Click "Refresh Live Workspaces & Credits" above to fetch live data.',
+        availableWorkspaces: 'Available Workspaces',
+        multiWorkspaceHint: 'Auto-selected the best unbound workspace; click any card to switch',
+        selectedBadge: 'Selected',
+        boundBadge: (ws: RunwayWorkspaceInfo) =>
+          `Bound: ${ws.bound_account_name || '#' + ws.bound_account_id}`,
+        workspaceBoundConflict: (ws: RunwayWorkspaceInfo) =>
+          `Workspace ${ws.id} is already bound to account "${ws.bound_account_name || '#' + ws.bound_account_id}". Please select another workspace.`,
+        unsettledTasksLock: (count: number) =>
+          `${count} unsettled video task(s) exist on this account: changing Workspace ID or switching Runway user is blocked until settled (renewing the same account token is still allowed).`,
+        workspaceChangedWarning:
+          'Warning: Workspace ID changed. Saving will be blocked if unsettled tasks exist on this account.',
         loginFailedFallback: 'Runway login failed. Check credentials or proxy settings.',
-        token: 'Auto-filled after signing in above, or paste a Runway session Access Token manually.',
-        keepToken: 'Leave blank to keep the saved token, or sign in above / enter a replacement.',
+        inspectFailedFallback: 'Runway session inspection failed. Check pasted text, token expiry, or proxy.',
+        refreshFailedFallback: 'Failed to refresh Runway workspaces/credits. Token may be expired or proxy unreachable.',
+        token: 'Auto-filled after signing in or SSO import above, or paste a Runway session Access Token manually.',
+        keepToken: 'Leave blank to keep the saved token, or sign in / SSO import / enter a replacement.',
         models: 'Available video models',
         selectAll: 'Select all',
         selectT2V: 'T2V only',

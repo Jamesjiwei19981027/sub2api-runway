@@ -114,10 +114,46 @@ func ValidateRunwayAccount(platform, accountType string, credentials map[string]
 	if session.AccessToken == "" {
 		return infraerrors.BadRequest("RUNWAY_ACCESS_TOKEN", "Runway access_token is required")
 	}
+	if _, _, exp := ParseRunwayJWTClaims(session.AccessToken); exp != nil && *exp <= time.Now().Unix() {
+		return infraerrors.BadRequest("RUNWAY_TOKEN_EXPIRED", "Runway access_token has expired; please sign in again to obtain a fresh token")
+	}
 	if _, err := runwayWebTeamID(session); err != nil {
 		return infraerrors.BadRequest("RUNWAY_WORKSPACE", "Runway workspace/team ID is required")
 	}
 	return nil
+}
+
+// NormalizeRunwayCredentials keeps team_id/workspace_id consistent and auto-syncs
+// expires_at from a valid JWT access_token so manual/SSO token replacements never
+// leave stale expiration timestamps behind.
+func NormalizeRunwayCredentials(credentials map[string]any) {
+	if len(credentials) == 0 {
+		return
+	}
+	account := &Account{Credentials: credentials}
+	session := RunwaySessionFromAccount(account)
+	if teamID, err := runwayWebTeamID(session); err == nil {
+		credentials["team_id"] = teamID
+		credentials["workspace_id"] = teamID
+	}
+	if session.AccessToken != "" {
+		if _, _, exp := ParseRunwayJWTClaims(session.AccessToken); exp != nil && *exp > 0 {
+			credentials["expires_at"] = *exp
+		}
+	}
+}
+
+// RunwayWorkspaceIDFromCredentials extracts the normalized Runway workspace/team ID.
+func RunwayWorkspaceIDFromCredentials(credentials map[string]any) string {
+	if len(credentials) == 0 {
+		return ""
+	}
+	account := &Account{Credentials: credentials}
+	id, err := runwayWebTeamID(RunwaySessionFromAccount(account))
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 func runwayPrice(gateway *OpenAIGatewayService, ctx context.Context, key *APIKey, req RunwayCreateRequest) (RunwayPriceSnapshot, error) {
@@ -513,6 +549,27 @@ func (s *RunwayVideoService) Login(ctx context.Context, proxyURL, identifier, pa
 		upstream = s.gateway.httpUpstream
 	}
 	return LoginRunwayWeb(ctx, upstream, proxyURL, identifier, password)
+}
+
+func (s *RunwayVideoService) InspectToken(ctx context.Context, proxyURL, rawInput string) (*RunwayLoginResult, error) {
+	var upstream HTTPUpstream
+	if s != nil && s.gateway != nil {
+		upstream = s.gateway.httpUpstream
+	}
+	return InspectRunwayWebToken(ctx, upstream, proxyURL, rawInput)
+}
+
+// CountUnsettledTasks returns the number of unsettled video tasks for an account.
+// Used to prevent changing a Runway account's workspace or user while tasks are in-flight.
+func (s *RunwayVideoService) CountUnsettledTasks(ctx context.Context, accountID int64) (int, error) {
+	if s == nil || s.db == nil || accountID <= 0 {
+		return 0, nil
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM runway_video_tasks WHERE account_id=$1 AND settled=FALSE", accountID).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func (s *RunwayVideoService) ListAccount(ctx context.Context, accountID int64) ([]map[string]any, error) {
