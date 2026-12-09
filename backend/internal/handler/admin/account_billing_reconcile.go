@@ -288,7 +288,7 @@ func (h *DashboardHandler) RecalculateAccountCostWithDeps(adminService service.A
 				response.BadRequest(c, "Invalid end_date, expected YYYY-MM-DD")
 				return
 			}
-			endTime = parsed.Add(24 * time.Hour)
+			endTime = parsed.AddDate(0, 0, 1)
 		} else {
 			endTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
 		}
@@ -352,7 +352,7 @@ func (h *DashboardHandler) RecalculateAccountCostWithDeps(adminService service.A
 			return
 		}
 		res.StartDate = startTime.Format("2006-01-02")
-		res.EndDate = endTime.Add(-24 * time.Hour).Format("2006-01-02")
+		res.EndDate = endTime.AddDate(0, 0, -1).Format("2006-01-02")
 
 		response.Success(c, res)
 	}

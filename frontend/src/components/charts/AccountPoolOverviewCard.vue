@@ -124,10 +124,11 @@
         >
           <input
             v-model="enableOpenAILongContextOnSync"
+            data-testid="account-pool-enable-openai-long-context"
             type="checkbox"
             class="h-3.5 w-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
           />
-          <span>同时为 OpenAI 上游账号开启长上下文计费（对齐上游 &gt;272K 账单）</span>
+          <span>同时开启 OpenAI 长上下文计费（&gt;272K 请求的用户账单与上游成本均按官方 2x/1.5x 计费，按需勾选）</span>
         </label>
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -366,7 +367,7 @@
                   <span
                     v-if="item.platform === 'openai' && item.type === 'apikey' && item.openai_long_context_billing_enabled === false"
                     class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 text-[10px] text-gray-500 dark:bg-dark-700 dark:text-gray-400"
-                    title="该 OpenAI 上游账号未开启长上下文计费：上游对 >272K 请求收取 2x/1.5x 时，本机上游成本可能偏低"
+                    title="该 OpenAI 上游账号未开启长上下文计费：开启后 >272K 请求的用户账单与上游成本将同步按官方 2x/1.5x 阶梯价计费"
                   >
                     未开长上下文
                   </span>
@@ -528,7 +529,7 @@ let clockTimer: ReturnType<typeof setInterval> | null = null
 const probingIds = reactive<Record<number, boolean>>({})
 const batchProbing = ref(false)
 const syncingRates = ref(false)
-const enableOpenAILongContextOnSync = ref(true)
+const enableOpenAILongContextOnSync = ref(false)
 const showRecalcModal = ref(false)
 const recalcAccountIds = ref<number[]>([])
 

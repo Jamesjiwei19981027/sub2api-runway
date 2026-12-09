@@ -337,9 +337,20 @@ describe('AccountPoolOverviewCard', () => {
     expect(wrapper.find('[data-testid="account-pool-rate-mismatch-banner"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('未开长上下文')
 
+    // 默认保守不勾选 OpenAI 长上下文计费（避免意外改变 >272K 用户实付价格）
     await wrapper.get('[data-testid="account-pool-sync-mismatched-rates"]').trigger('click')
     await flushPromises()
     expect(mockSyncUpstreamRates).toHaveBeenCalledWith({
+      account_ids: [101],
+      enable_auto_sync: true,
+      enable_openai_long_context: false
+    })
+
+    // 手动勾选后再点击，应透传 enable_openai_long_context: true
+    await wrapper.get('[data-testid="account-pool-enable-openai-long-context"]').setValue(true)
+    await wrapper.get('[data-testid="account-pool-sync-mismatched-rates"]').trigger('click')
+    await flushPromises()
+    expect(mockSyncUpstreamRates).toHaveBeenLastCalledWith({
       account_ids: [101],
       enable_auto_sync: true,
       enable_openai_long_context: true

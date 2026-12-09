@@ -42,19 +42,19 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 			a.id,
 			a.name,
 			a.platform,
-			COALESCE(a.rate_multiplier, 1.0) AS current_rate_multiplier,
+			GREATEST(COALESCE(a.rate_multiplier, 1.0), 0) AS current_rate_multiplier,
 			COUNT(*)::bigint AS affected_rows,
 			COALESCE(SUM(ul.actual_cost), 0) AS total_actual_cost,
 			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1.0)), 0) AS before_account_cost,
-			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(a.rate_multiplier, 1.0)), 0) AS after_account_cost
+			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * GREATEST(COALESCE(a.rate_multiplier, 1.0), 0)), 0) AS after_account_cost
 		FROM usage_logs ul
 		INNER JOIN accounts a ON a.id = ul.account_id
 		WHERE a.platform <> 'runway'
 		  AND ul.created_at >= $1
 		  AND ul.created_at < $2
 		  AND ($3::bigint[] IS NULL OR ul.account_id = ANY($3))
-		  AND ABS(COALESCE(ul.account_rate_multiplier, 1.0) - COALESCE(a.rate_multiplier, 1.0)) > 0.000001
-		GROUP BY a.id, a.name, a.platform, COALESCE(a.rate_multiplier, 1.0)
+		  AND ABS(COALESCE(ul.account_rate_multiplier, 1.0) - GREATEST(COALESCE(a.rate_multiplier, 1.0), 0)) > 0.000001
+		GROUP BY a.id, a.name, a.platform, GREATEST(COALESCE(a.rate_multiplier, 1.0), 0)
 		ORDER BY a.id ASC
 	`
 
@@ -149,6 +149,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 				WHERE ul.account_id = $1
 				  AND ul.created_at >= $2
 				  AND ul.created_at < $3
+				  AND ul.output_tokens > 0
 				  AND (
 					ABS(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1.0) - ROUND((GREATEST(ul.output_tokens, 0) * $4::numeric), 8)) > 0.000001
 					OR ABS(COALESCE(ul.account_rate_multiplier, 1.0) - 1.0) > 0.000001
@@ -203,14 +204,14 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 
 	updateNonRunwaySQL := `
 		UPDATE usage_logs ul
-		SET account_rate_multiplier = COALESCE(a.rate_multiplier, 1.0)
+		SET account_rate_multiplier = GREATEST(COALESCE(a.rate_multiplier, 1.0), 0)
 		FROM accounts a
 		WHERE ul.account_id = a.id
 		  AND a.platform <> 'runway'
 		  AND ul.created_at >= $1
 		  AND ul.created_at < $2
 		  AND ($3::bigint[] IS NULL OR ul.account_id = ANY($3))
-		  AND ABS(COALESCE(ul.account_rate_multiplier, 1.0) - COALESCE(a.rate_multiplier, 1.0)) > 0.000001
+		  AND ABS(COALESCE(ul.account_rate_multiplier, 1.0) - GREATEST(COALESCE(a.rate_multiplier, 1.0), 0)) > 0.000001
 	`
 	if _, err := tx.ExecContext(ctx, updateNonRunwaySQL, opts.StartTime, opts.EndTime, accountIDsParam); err != nil {
 		return nil, fmt.Errorf("update non-runway account_rate_multiplier: %w", err)
@@ -223,6 +224,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 		WHERE ul.account_id = $1
 		  AND ul.created_at >= $2
 		  AND ul.created_at < $3
+		  AND ul.output_tokens > 0
 		  AND (
 			ABS(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1.0) - ROUND((GREATEST(ul.output_tokens, 0) * $4::numeric), 8)) > 0.000001
 			OR ABS(COALESCE(ul.account_rate_multiplier, 1.0) - 1.0) > 0.000001

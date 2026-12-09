@@ -140,8 +140,8 @@
    - 新增 `EffectiveAccountBillingRateMultiplier(account, pricingAt)`：当账号开启「上游倍率自动同步」且探测快照携带上游高峰时段配置时，记账瞬间自动按请求时刻叠加 `upstreamBillingPeakMultiplierAt`，使高峰时段上游成本与上游真实扣费分毫不差；关闭自动同步时完全尊重管理员手工倍率。
 2. **号池总览倍率偏差自动预警 + 一键同步上游倍率**（`account_pool_overview.go`、`account_billing_reconcile.go`、`AccountPoolOverviewCard.vue`）：
    - 号池接口自动比对本机 `rate_multiplier` 与上游探测基准倍率 `probe_resolved_rate`，输出 `rate_mismatch`、`rate_mismatch_accounts` 与 OpenAI API-Key 账号的 `openai_long_context_billing_enabled` 状态；
-   - 新增 `POST /api/v1/admin/accounts/sync-upstream-rates`（严格仅管理员），安全分两步将上游探测倍率写入账号并开启自动探测/自动同步（同时支持勾选为 OpenAI 上游账号一键开启长上下文上游计费，对齐 `>272K` 账单）；
+   - 新增 `POST /api/v1/admin/accounts/sync-upstream-rates`（严格仅管理员），安全分两步通过专用受控字段将上游探测倍率写入账号并开启自动探测/自动同步（同时提供默认不勾选的可选项，按需为 OpenAI 账号开启 `>272K` 长上下文 2×/1.5× 双边阶梯计费，避免在未确认前改变用户侧长上下文价格）；
    - 前端号池卡片对倍率偏差账号弹出醒目预警横幅与单行/批量「一键同步」按钮。
 3. **管理员「历史账单上游成本预览与一键重算」工具**（`usage_log_repo_recalc.go`、`RecalculateAccountCostModal.vue`）：
    - 新增 `POST /api/v1/admin/usage/recalculate-account-cost`（严格仅管理员，普通用户返回 `403`），支持 `dry_run: true` 先预览校准前后对比（受影响笔数、用户实付不变、原上游成本 → 新上游成本、原营收 → 新营收及按账号明细）；
-   - 确认执行后在单个事务内仅修正历史 `usage_logs` 的 `account_rate_multiplier`（以及可选按最新自有号单积分成本修正 Runway 历史视频的 `account_stats_cost`），**绝不触碰任何用户的 `actual_cost` 或钱包余额**，并立刻同步重算小时/天仪表盘聚合表与清理统计缓存，让控制台总览、图表与明细即刻恢复真实盈利数字。
+   - 确认执行后在单个事务内仅修正历史 `usage_logs` 的 `account_rate_multiplier`（对 Runway 仅重算 `output_tokens > 0` 的有效积分记录，绝不误清零早期无 credits 历史行），**绝不触碰任何用户的 `actual_cost` 或钱包余额**，并立刻同步重算小时/天仪表盘聚合表与清理统计缓存，让控制台总览、图表与明细即刻恢复真实盈利数字。

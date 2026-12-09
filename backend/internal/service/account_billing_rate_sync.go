@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"go.uber.org/zap"
 )
 
 // ResolveUpstreamProbeResolvedRate 从已持久化的上游倍率探测快照中提取合法的基准倍率（4 位小数）。
@@ -127,6 +130,12 @@ func (s *DashboardService) RecalculateAccountCost(ctx context.Context, opts Reca
 			defer cancel()
 			if err := s.aggRepo.RecomputeRange(recompCtx, opts.StartTime, opts.EndTime); err == nil {
 				res.Reaggregated = true
+			} else {
+				logger.L().Warn("recalculate_account_cost.recompute_range_failed",
+					zap.Time("start_time", opts.StartTime),
+					zap.Time("end_time", opts.EndTime),
+					zap.Error(err),
+				)
 			}
 		}
 		s.InvalidateStatsCache(ctx)
