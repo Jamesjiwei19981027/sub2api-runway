@@ -14,12 +14,69 @@
                 @change="onDateRangeChange"
               />
             </div>
+            <!-- Modality Split Quick Switcher (All / Text / Image / Video) -->
+            <div
+              class="inline-flex flex-wrap rounded-lg border border-gray-200 bg-gray-50 p-0.5 dark:border-dark-700 dark:bg-dark-800"
+              role="tablist"
+              data-testid="usage-billing-mode-tabs"
+            >
+              <button
+                v-for="tab in billingModeTabs"
+                :key="tab.value || 'all'"
+                type="button"
+                role="tab"
+                :aria-selected="(filters.billing_mode || '') === tab.value"
+                class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                :class="
+                  (filters.billing_mode || '') === tab.value
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                "
+                @click="setBillingModeTab(tab.value)"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+            <!-- Active single-account scope indicator so admins never miss a URL account_id lock -->
+            <div
+              v-if="filters.account_id"
+              data-testid="usage-active-account-badge"
+              class="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <span>{{ t('admin.dashboard.billingSplit.accountScopePrefix') }}: {{ activeAccountLabel || `#${filters.account_id}` }}</span>
+              <button
+                type="button"
+                class="rounded px-1 text-amber-700 hover:bg-amber-200/70 dark:text-amber-300 dark:hover:bg-amber-900/50"
+                @click="clearActiveAccountFilter"
+              >
+                ✕
+              </button>
+            </div>
             <div class="ml-auto flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
                 <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
               </div>
             </div>
+          </div>
+          <!-- Prominent callout when a single-account lock yields 0 rows in the active category -->
+          <div
+            v-if="showAccountScopeEmptyBanner"
+            data-testid="usage-account-empty-banner"
+            class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <div class="flex items-center gap-2">
+              <Icon name="exclamationTriangle" size="sm" class="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{{ t('admin.dashboard.billingSplit.accountScopeEmptyHint', { account: activeAccountLabel || `#${filters.account_id}` }) }}</span>
+            </div>
+            <button
+              type="button"
+              data-testid="usage-clear-account-banner-btn"
+              class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-amber-700"
+              @click="clearActiveAccountFilter"
+            >
+              {{ t('admin.dashboard.billingSplit.clearAccountScopeAction') }}
+            </button>
           </div>
         </div>
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -187,7 +244,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
@@ -213,6 +270,8 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 const route = useRoute()
+const router = useRouter()
+const activeAccountLabel = ref('')
 const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
 const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
@@ -248,8 +307,59 @@ const breakdownFilters = computed(() => {
   if (filters.value.request_type != null) f.request_type = filters.value.request_type
   if (filters.value.native_compaction_v2 != null) f.native_compaction_v2 = filters.value.native_compaction_v2
   if (filters.value.billing_type != null) f.billing_type = filters.value.billing_type
+  if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
   return f
 })
+
+const billingModeTabs = computed(() => [
+  { value: '' as const, label: t('admin.dashboard.billingSplit.tabAll') },
+  { value: 'token' as const, label: t('admin.dashboard.billingSplit.tabToken') },
+  { value: 'image' as const, label: t('admin.dashboard.billingSplit.tabImage') },
+  { value: 'video' as const, label: t('admin.dashboard.billingSplit.tabVideo') }
+])
+
+const syncDistributionMetricForBillingMode = (mode: string | undefined) => {
+  const preferredMetric: DistributionMetric =
+    mode === 'image' || mode === 'video' ? 'actual_cost' : 'tokens'
+  modelDistributionMetric.value = preferredMetric
+  groupDistributionMetric.value = preferredMetric
+  endpointDistributionMetric.value = preferredMetric
+}
+
+const setBillingModeTab = (mode: '' | 'token' | 'image' | 'video') => {
+  const next = mode || undefined
+  if (filters.value.billing_mode === next) return
+  filters.value = {
+    ...filters.value,
+    billing_mode: next
+  }
+  syncDistributionMetricForBillingMode(next)
+  const nextQuery = { ...route.query }
+  if (next) {
+    nextQuery.billing_mode = next
+  } else {
+    delete nextQuery.billing_mode
+  }
+  void router.replace({ query: nextQuery })
+  applyFilters()
+}
+
+const clearActiveAccountFilter = () => {
+  activeAccountLabel.value = ''
+  filters.value = {
+    ...filters.value,
+    account_id: undefined
+  }
+  usageFiltersRef.value?.setAccountKeyword?.('')
+  const nextQuery = { ...route.query }
+  delete nextQuery.account_id
+  void router.replace({ query: nextQuery })
+  applyFilters()
+}
+
+const showAccountScopeEmptyBanner = computed(
+  () => Boolean(filters.value.account_id) && !loading.value && !chartsLoading.value && usageStats.value != null && usageStats.value.total_requests === 0
+)
 
 const modelNameOptions = computed(() =>
   Array.from(new Set(requestedModelStats.value.map((m) => m.model).filter(Boolean))).sort()
@@ -321,6 +431,15 @@ const applyRouteQueryFilters = () => {
   const queryStartDate = getSingleQueryValue(route.query.start_date)
   const queryEndDate = getSingleQueryValue(route.query.end_date)
   const queryUserId = getNumericQueryValue(route.query.user_id)
+  const queryAccountId = getNumericQueryValue(route.query.account_id)
+  const queryBillingModeRaw = getSingleQueryValue(route.query.billing_mode)
+  const queryBillingMode =
+    queryBillingModeRaw === 'token' ||
+    queryBillingModeRaw === 'image' ||
+    queryBillingModeRaw === 'video' ||
+    queryBillingModeRaw === 'per_request'
+      ? queryBillingModeRaw
+      : undefined
 
   if (queryStartDate) {
     startDate.value = queryStartDate
@@ -332,9 +451,12 @@ const applyRouteQueryFilters = () => {
   filters.value = {
     ...filters.value,
     user_id: queryUserId,
+    account_id: queryAccountId,
+    billing_mode: queryBillingMode,
     start_date: startDate.value,
     end_date: endDate.value
   }
+  syncDistributionMetricForBillingMode(queryBillingMode)
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
 }
 
@@ -355,6 +477,26 @@ const loadRouteUserFilterLabel = async () => {
   } catch {
     if (!routeUserFilterIsCurrent()) return
     usageFiltersRef.value?.setUserKeyword?.(String(requestedUserId))
+  }
+}
+
+const loadRouteAccountFilterLabel = async () => {
+  const requestedAccountId = filters.value.account_id
+  if (!requestedAccountId) {
+    activeAccountLabel.value = ''
+    return
+  }
+  try {
+    const account = await adminAPI.accounts.getById(requestedAccountId)
+    if (filters.value.account_id !== requestedAccountId) return
+    const label = account.name || `#${requestedAccountId}`
+    activeAccountLabel.value = label
+    usageFiltersRef.value?.setAccountKeyword?.(label)
+  } catch {
+    if (filters.value.account_id !== requestedAccountId) return
+    const fallback = `#${requestedAccountId}`
+    activeAccountLabel.value = fallback
+    usageFiltersRef.value?.setAccountKeyword?.(fallback)
   }
 }
 
@@ -454,7 +596,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
     }
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
@@ -505,7 +648,8 @@ const loadChartData = async () => {
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      billing_mode: filters.value.billing_mode || undefined,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
       include_stats: false,
       include_trend: true,
       include_model_stats: false,
@@ -544,8 +688,12 @@ const resetFilters = () => {
   const range = getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
+  activeAccountLabel.value = ''
   filters.value = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
   granularity.value = getGranularityForRange(startDate.value, endDate.value)
+  if (Object.keys(route.query).length > 0) {
+    void router.replace({ query: {} })
+  }
   applyFilters()
 }
 const handlePageChange = (p: number) => { pagination.page = p; loadLogs() }
@@ -867,6 +1015,7 @@ const handleColumnClickOutside = (event: MouseEvent) => {
 onMounted(() => {
   applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
+  void loadRouteAccountFilterLabel()
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
@@ -882,6 +1031,89 @@ onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); do
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)
 })
+
+watch(
+  () => filters.value.account_id,
+  (accountId, prevAccountId) => {
+    if (accountId === prevAccountId) return
+    if (!accountId) {
+      activeAccountLabel.value = ''
+      if (route.query.account_id !== undefined) {
+        const nextQuery = { ...route.query }
+        delete nextQuery.account_id
+        void router.replace({ query: nextQuery })
+      }
+      return
+    }
+    void loadRouteAccountFilterLabel()
+  }
+)
+
+watch(
+  () => ({ ...route.query }),
+  (newQuery, oldQuery) => {
+    const newStartDate = getSingleQueryValue(newQuery.start_date)
+    const oldStartDate = getSingleQueryValue(oldQuery?.start_date)
+    const newEndDate = getSingleQueryValue(newQuery.end_date)
+    const oldEndDate = getSingleQueryValue(oldQuery?.end_date)
+    const newUserId = getNumericQueryValue(newQuery.user_id)
+    const oldUserId = getNumericQueryValue(oldQuery?.user_id)
+    const newAccountId = getNumericQueryValue(newQuery.account_id)
+    const oldAccountId = getNumericQueryValue(oldQuery?.account_id)
+    const parseBillingMode = (raw: string | undefined) =>
+      raw === 'token' || raw === 'image' || raw === 'video' || raw === 'per_request'
+        ? raw
+        : undefined
+    const newBillingMode = parseBillingMode(getSingleQueryValue(newQuery.billing_mode))
+    const oldBillingMode = parseBillingMode(getSingleQueryValue(oldQuery?.billing_mode))
+
+    let dirty = false
+    const nextFilters: AdminUsageQueryParams = { ...filters.value }
+
+    if (newUserId !== oldUserId && newUserId !== filters.value.user_id) {
+      nextFilters.user_id = newUserId
+      dirty = true
+      if (!newUserId) {
+        usageFiltersRef.value?.setUserKeyword?.('')
+      }
+    }
+    if (newAccountId !== oldAccountId && newAccountId !== filters.value.account_id) {
+      nextFilters.account_id = newAccountId
+      dirty = true
+      if (!newAccountId) {
+        activeAccountLabel.value = ''
+        usageFiltersRef.value?.setAccountKeyword?.('')
+      }
+    }
+    if (newBillingMode !== oldBillingMode && newBillingMode !== filters.value.billing_mode) {
+      nextFilters.billing_mode = newBillingMode
+      syncDistributionMetricForBillingMode(newBillingMode)
+      dirty = true
+    }
+    if (newStartDate !== oldStartDate && newStartDate && newStartDate !== startDate.value) {
+      startDate.value = newStartDate
+      nextFilters.start_date = newStartDate
+      dirty = true
+    }
+    if (newEndDate !== oldEndDate && newEndDate && newEndDate !== endDate.value) {
+      endDate.value = newEndDate
+      nextFilters.end_date = newEndDate
+      dirty = true
+    }
+
+    if (!dirty) return
+
+    filters.value = nextFilters
+    granularity.value = getGranularityForRange(startDate.value, endDate.value)
+    if (nextFilters.user_id && newUserId !== oldUserId) {
+      void loadRouteUserFilterLabel()
+    }
+    if (nextFilters.account_id && newAccountId !== oldAccountId) {
+      void loadRouteAccountFilterLabel()
+    }
+    applyFilters()
+  }
+)
 
 defineExpose({ requestedModelStats, refreshData })
 </script>

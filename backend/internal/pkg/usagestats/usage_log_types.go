@@ -135,6 +135,41 @@ type GroupStat struct {
 	AccountCost float64 `json:"account_cost"` // 账号成本
 }
 
+// AccountPoolStat represents usage statistics aggregated per upstream account
+type AccountPoolStat struct {
+	AccountID   int64   `json:"account_id"`
+	Requests    int64   `json:"requests"`
+	TotalTokens int64   `json:"total_tokens"`
+	Cost        float64 `json:"cost"`         // 标准计费
+	ActualCost  float64 `json:"actual_cost"`  // 实际扣除
+	AccountCost float64 `json:"account_cost"` // 账号成本
+}
+
+// BillingSplitCategoryStat aggregates usage and financials for one billing modality
+// ("token" for text/general models, "image" for image generation, "video" for video models).
+type BillingSplitCategoryStat struct {
+	Category             string  `json:"category"`
+	Requests             int64   `json:"requests"`
+	InputTokens          int64   `json:"input_tokens"`
+	OutputTokens         int64   `json:"output_tokens"`
+	CacheTokens          int64   `json:"cache_tokens"`
+	TotalTokens          int64   `json:"total_tokens"`
+	ImageCount           int64   `json:"image_count"`
+	VideoCount           int64   `json:"video_count"`
+	VideoDurationSeconds int64   `json:"video_duration_seconds"`
+	Cost                 float64 `json:"cost"`         // 基准原价
+	ActualCost           float64 `json:"actual_cost"`  // 用户实付
+	AccountCost          float64 `json:"account_cost"` // 上游/自有成本
+	NetRevenue           float64 `json:"net_revenue"`  // 实际营收 = actual_cost - account_cost
+}
+
+// BillingSplitSummary groups text, image, and video billing ledgers side by side.
+type BillingSplitSummary struct {
+	Token BillingSplitCategoryStat `json:"token"`
+	Image BillingSplitCategoryStat `json:"image"`
+	Video BillingSplitCategoryStat `json:"video"`
+}
+
 // UserUsageTrendPoint represents user usage trend data point
 type UserUsageTrendPoint struct {
 	Date       string  `json:"date"`
@@ -194,6 +229,7 @@ type UserBreakdownDimension struct {
 	Stream             *bool  // filter by stream flag (non-nil to enable)
 	NativeCompactionV2 *bool  // filter by native compaction v2 flag (non-nil to enable)
 	BillingType        *int8  // filter by billing_type (non-nil to enable)
+	BillingMode        string // filter by billing_mode ("token", "image", "video")
 	// SortBy 指定排序列(空 = 默认按 actual_cost)。合法值由 repo 层 allowlist 校验。
 	SortBy string
 }

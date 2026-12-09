@@ -528,12 +528,40 @@
             </div>
             <div class="flex items-center justify-between gap-6">
               <span class="text-gray-400">{{ t('usage.accountBilled') }}</span>
-              <span class="font-semibold text-green-400">
+              <span class="font-semibold text-orange-400">
                 ${{ accountBilled({
                   total_cost: tooltipData?.total_cost,
                   account_stats_cost: tooltipData?.account_stats_cost,
                   account_rate_multiplier: tooltipData?.account_rate_multiplier,
                 }).toFixed(8) }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between gap-6">
+              <span class="text-gray-400">{{ t('usage.netRevenue') }}</span>
+              <span
+                class="font-semibold"
+                :class="
+                  (tooltipData?.actual_cost ?? 0) -
+                    accountBilled({
+                      total_cost: tooltipData?.total_cost,
+                      account_stats_cost: tooltipData?.account_stats_cost,
+                      account_rate_multiplier: tooltipData?.account_rate_multiplier,
+                    }) < 0
+                    ? 'text-red-400'
+                    : 'text-emerald-400'
+                "
+              >
+                {{
+                  formatSignedNetRevenue(
+                    tooltipData?.actual_cost ?? 0,
+                    accountBilled({
+                      total_cost: tooltipData?.total_cost,
+                      account_stats_cost: tooltipData?.account_stats_cost,
+                      account_rate_multiplier: tooltipData?.account_rate_multiplier,
+                    }),
+                    6
+                  )
+                }}
               </span>
             </div>
           </template>
@@ -550,6 +578,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
+import { formatSignedNetRevenue } from '@/utils/revenueFormat'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
 import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'

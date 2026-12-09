@@ -32,6 +32,8 @@
         :proxy-name="selectedRunwayProxyName"
         :initial-metadata="runwayMetadata"
         :initial-expires-at="runwayInitialExpiresAt"
+        :cost-basis="runwayCostBasis"
+        @update:cost-basis="handleRunwayCostBasisChange"
         @login-success="handleRunwayLoginSuccess"
         @metadata-change="handleRunwayMetadataChange" />
 
@@ -3547,7 +3549,7 @@ const emit = defineEmits<{
   updated: [account: Account]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 const browserTimeZone = getBrowserTimeZone()
 
@@ -3694,7 +3696,13 @@ const runwayExpiresAt = ref<number | null>(null)
 const runwayInitialExpiresAt = ref<number | null>(null)
 const runwayMetadata = ref<RunwayMetadata | null>(null)
 const runwayMetadataTouched = ref(false)
+const runwayCostBasis = ref<{ account_cost_usd: number; total_credits: number; cost_per_credit_usd?: number } | null>(null)
+const runwayCostBasisTouched = ref(false)
 const runwayBoundConflict = ref(false)
+const handleRunwayCostBasisChange = (val: { account_cost_usd: number; total_credits: number; cost_per_credit_usd?: number } | null) => {
+  runwayCostBasis.value = val
+  runwayCostBasisTouched.value = true
+}
 const selectedRunwayProxyName = computed(() => {
   if (!form.proxy_id) return ''
   const matched = props.proxies.find((p) => p.id === form.proxy_id)
@@ -4699,6 +4707,12 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       ? { ...(savedRunwayMeta as RunwayMetadata) }
       : null
   runwayMetadataTouched.value = false
+  const savedRunwayCostBasis = newAccount.extra?.runway_cost_basis
+  runwayCostBasis.value =
+    savedRunwayCostBasis && typeof savedRunwayCostBasis === 'object'
+      ? { ...(savedRunwayCostBasis as { account_cost_usd: number; total_credits: number; cost_per_credit_usd?: number }) }
+      : null
+  runwayCostBasisTouched.value = false
   runwayBoundConflict.value = false
   const runwayMapping = newAccount.credentials?.model_mapping
   const configuredRunwayModels = runwayMapping && typeof runwayMapping === 'object' && newAccount.platform === 'runway'
@@ -6073,7 +6087,11 @@ const handleSubmit = async () => {
       if (props.account.platform === 'runway') {
         if (!runwayModels.value.length) return
         if (runwayBoundConflict.value) {
-          appStore.showError('该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再保存')
+          appStore.showError(
+            locale.value.startsWith('zh')
+              ? '该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再保存'
+              : 'This Runway Workspace ID is already bound to another account. Please choose an unbound workspace.'
+          )
           return
         }
         const teamID = runwayTeamID.value.trim()
@@ -6090,6 +6108,14 @@ const handleSubmit = async () => {
           updatePayload.extra = {
             ...currentExtra,
             runway_metadata: runwayMetadata.value
+          }
+        }
+        if (runwayCostBasisTouched.value) {
+          const currentExtra = (updatePayload.extra as Record<string, unknown>) ||
+            ((props.account.extra as Record<string, unknown>) || {})
+          updatePayload.extra = {
+            ...currentExtra,
+            runway_cost_basis: runwayCostBasis.value
           }
         }
       }

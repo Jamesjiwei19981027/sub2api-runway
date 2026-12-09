@@ -270,7 +270,8 @@
       </div>
 
       <RunwayAccountFields v-if="form.platform === 'runway'" v-model:token="runwayToken"
-        v-model:team-id="runwayTeamID" v-model:models="runwayModels" :proxy-id="form.proxy_id"
+        v-model:team-id="runwayTeamID" v-model:models="runwayModels" v-model:cost-basis="runwayCostBasis"
+        :proxy-id="form.proxy_id"
         :proxy-name="selectedRunwayProxyName"
         @login-success="handleRunwayLoginSuccess"
         @metadata-change="handleRunwayMetadataChange" />
@@ -4274,7 +4275,7 @@ interface OAuthFlowExposed {
   reset: () => void
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const browserTimeZone = getBrowserTimeZone()
 
 const oauthStepTitle = computed(() => {
@@ -4436,6 +4437,7 @@ const runwayTeamID = ref('')
 const runwayModels = ref<string[]>([...ALL_RUNWAY_MODEL_IDS])
 const runwayExpiresAt = ref<number | null>(null)
 const runwayMetadata = ref<RunwayMetadata | null>(null)
+const runwayCostBasis = ref<{ account_cost_usd: number; total_credits: number; cost_per_credit_usd?: number } | null>(null)
 const runwayBoundConflict = ref(false)
 const runwayAutoSuggestedName = ref('')
 const selectedRunwayProxyName = computed(() => {
@@ -6055,7 +6057,11 @@ const handleSubmit = async () => {
   if (form.platform === 'runway') {
     if (!runwayModels.value.length) return
     if (runwayBoundConflict.value) {
-      appStore.showError('该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再创建')
+      appStore.showError(
+        locale.value.startsWith('zh')
+          ? '该 Runway Workspace ID 已被其他账号绑定，请切换未绑定的工作区后再创建'
+          : 'This Runway Workspace ID is already bound to another account. Please choose an unbound workspace.'
+      )
       return
     }
     const runwayCredentials: Record<string, unknown> = {
@@ -6068,9 +6074,14 @@ const handleSubmit = async () => {
     if (runwayExpiresAt.value) {
       runwayCredentials.expires_at = runwayExpiresAt.value
     }
-    const runwayExtra = runwayMetadata.value
-      ? { runway_metadata: runwayMetadata.value }
-      : undefined
+    const runwayExtraMap: Record<string, unknown> = {}
+    if (runwayMetadata.value) {
+      runwayExtraMap.runway_metadata = runwayMetadata.value
+    }
+    if (runwayCostBasis.value) {
+      runwayExtraMap.runway_cost_basis = runwayCostBasis.value
+    }
+    const runwayExtra = Object.keys(runwayExtraMap).length > 0 ? runwayExtraMap : undefined
     await createAccountAndFinish('runway', 'session', runwayCredentials, runwayExtra)
     return
   }

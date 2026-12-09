@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -132,13 +133,16 @@ func buildRunwayMetadataMap(result *service.RunwayLoginResult, teamID string, up
 		meta["username"] = result.Username
 	}
 	var selected *service.RunwayWorkspaceInfo
+	trimmedTeamID := strings.TrimSpace(teamID)
 	for i := range result.Teams {
-		if result.Teams[i].ID == teamID {
+		if result.Teams[i].ID == trimmedTeamID {
 			selected = &result.Teams[i]
 			break
 		}
 	}
-	if selected == nil && len(result.Teams) > 0 {
+	// Only fall back to Teams[0] when no explicit teamID was requested; never overwrite
+	// a bound workspace's metadata with another workspace's plan/credits.
+	if selected == nil && trimmedTeamID == "" && len(result.Teams) > 0 {
 		selected = &result.Teams[0]
 	}
 	if selected != nil {
@@ -158,6 +162,8 @@ func buildRunwayMetadataMap(result *service.RunwayLoginResult, teamID string, up
 		if selected.CreditsPermitted != nil {
 			meta["credits_permitted"] = *selected.CreditsPermitted
 		}
+	} else if trimmedTeamID != "" {
+		meta["team_id"] = trimmedTeamID
 	}
 	return meta
 }
@@ -345,11 +351,12 @@ func (h *AccountHandler) InspectAccountRunway(c *gin.Context) {
 		return
 	}
 
+	currentTeamID := service.RunwayWorkspaceIDFromCredentials(account.Credentials)
 	var result *service.RunwayLoginResult
 	if h.RunwayVideos != nil {
-		result, err = h.RunwayVideos.InspectToken(c.Request.Context(), proxyURL, storedToken)
+		result, err = h.RunwayVideos.InspectTokenForWorkspace(c.Request.Context(), proxyURL, storedToken, currentTeamID)
 	} else {
-		result, err = service.InspectRunwayWebToken(c.Request.Context(), nil, proxyURL, storedToken)
+		result, err = service.InspectRunwayWebTokenForWorkspace(c.Request.Context(), nil, proxyURL, storedToken, currentTeamID)
 	}
 	if err != nil {
 		writeRunwayAuthError(c, err, "Failed to refresh Runway workspace and credits")
@@ -357,7 +364,6 @@ func (h *AccountHandler) InspectAccountRunway(c *gin.Context) {
 	}
 
 	h.annotateBoundRunwayWorkspaces(c.Request.Context(), result, accountID)
-	currentTeamID := service.RunwayWorkspaceIDFromCredentials(account.Credentials)
 	updatedAt := time.Now().Unix()
 	meta := buildRunwayMetadataMap(result, currentTeamID, updatedAt)
 
@@ -384,7 +390,10 @@ func (h *AccountHandler) InspectAccountRunway(c *gin.Context) {
 		nextCreds["expires_at"] = *result.ExpiresAt
 		updateInput.Credentials = nextCreds
 	}
-	_, _ = h.adminService.UpdateAccount(c.Request.Context(), accountID, updateInput)
+	if _, saveErr := h.adminService.UpdateAccount(c.Request.Context(), accountID, updateInput); saveErr != nil {
+		slog.Warn("runway_account_inspect_persist_failed", "account_id", accountID, "error", saveErr)
+		result.Warnings = append(result.Warnings, "Live Runway credits were fetched, but saving the snapshot to the database failed")
+	}
 
 	response.Success(c, &runwayAccountInspectResponse{
 		ExpiresAt:          result.ExpiresAt,

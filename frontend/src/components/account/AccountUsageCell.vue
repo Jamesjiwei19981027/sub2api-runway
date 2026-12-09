@@ -546,7 +546,7 @@
 
     <!-- Runway platform: show persisted plan, credits balance and live refresh button -->
     <template v-else-if="account.platform === 'runway'">
-      <RunwayQuotaCell :account="account" />
+      <RunwayQuotaCell :account="account" @account-updated="handleQuotaResetAccountUpdated" />
     </template>
 
     <!-- Gemini platform: show quota + local usage window -->

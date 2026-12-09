@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/gin-gonic/gin"
 )
 
@@ -12,6 +13,9 @@ func RegisterCommonRoutes(r *gin.Engine) {
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+
+	// Runway 官方页登录自动同步油猴脚本（.user.js 公开托管，免鉴权以便 Tampermonkey/Violentmonkey 一键拦截安装）
+	r.GET("/api/v1/runway/helper.user.js", handler.ServeRunwayHelperUserScript)
 
 	// Claude Code 遥测日志（忽略，直接返回200）
 	r.POST("/api/event_logging/batch", func(c *gin.Context) {

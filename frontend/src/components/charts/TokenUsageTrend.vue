@@ -68,8 +68,49 @@ const chartColors = computed(() => ({
   cacheHitRate: '#8b5cf6'
 }))
 
+const useCostRequestMode = computed(() => {
+  const items = props.trendData || []
+  const hasTokens = items.some(
+    (d) =>
+      (d.input_tokens || 0) +
+        (d.output_tokens || 0) +
+        (d.cache_creation_tokens || 0) +
+        (d.cache_read_tokens || 0) >
+      0
+  )
+  if (hasTokens) return false
+  return items.some((d) => Number(d.actual_cost || 0) > 0 || Number(d.requests || 0) > 0)
+})
+
 const chartData = computed(() => {
   if (!props.trendData?.length) return null
+
+  if (useCostRequestMode.value) {
+    return {
+      labels: props.trendData.map((d) => d.date),
+      datasets: [
+        {
+          label: t('admin.dashboard.actual'),
+          data: props.trendData.map((d) => Number(d.actual_cost || 0)),
+          borderColor: chartColors.value.output,
+          backgroundColor: `${chartColors.value.output}20`,
+          fill: true,
+          tension: 0.3,
+          yAxisID: 'yCost'
+        },
+        {
+          label: t('admin.dashboard.requests'),
+          data: props.trendData.map((d) => Number(d.requests || 0)),
+          borderColor: chartColors.value.input,
+          backgroundColor: `${chartColors.value.input}20`,
+          borderDash: [5, 5],
+          fill: false,
+          tension: 0.3,
+          yAxisID: 'yRequests'
+        }
+      ]
+    }
+  }
 
   return {
     labels: props.trendData.map((d) => d.date),
@@ -149,6 +190,12 @@ const lineOptions = computed(() => ({
           if (context.dataset.yAxisID === 'yPercent') {
             return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
           }
+          if (context.dataset.yAxisID === 'yCost') {
+            return `${context.dataset.label}: $${formatCost(context.raw)}`
+          }
+          if (context.dataset.yAxisID === 'yRequests') {
+            return `${context.dataset.label}: ${Number(context.raw || 0).toLocaleString()}`
+          }
           return `${context.dataset.label}: ${formatTokens(context.raw)}`
         },
         footer: (tooltipItems: any) => {
@@ -162,46 +209,89 @@ const lineOptions = computed(() => ({
       }
     }
   },
-  scales: {
-    x: {
-      grid: {
-        color: chartColors.value.grid
-      },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: 10
+  scales: !useCostRequestMode.value
+    ? {
+        x: {
+          grid: {
+            color: chartColors.value.grid
+          },
+          ticks: {
+            color: chartColors.value.text,
+            font: {
+              size: 10
+            }
+          }
+        },
+        y: {
+          grid: {
+            color: chartColors.value.grid
+          },
+          ticks: {
+            color: chartColors.value.text,
+            font: {
+              size: 10
+            },
+            callback: (value: string | number) => formatTokens(Number(value))
+          }
+        },
+        yPercent: {
+          position: 'right' as const,
+          min: 0,
+          max: 100,
+          grid: {
+            drawOnChartArea: false
+          },
+          ticks: {
+            color: chartColors.value.cacheHitRate,
+            font: {
+              size: 10
+            },
+            callback: (value: string | number) => `${value}%`
+          }
         }
       }
-    },
-    y: {
-      grid: {
-        color: chartColors.value.grid
-      },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: 10
+    : {
+        x: {
+          grid: {
+            color: chartColors.value.grid
+          },
+          ticks: {
+            color: chartColors.value.text,
+            font: {
+              size: 10
+            }
+          }
         },
-        callback: (value: string | number) => formatTokens(Number(value))
-      }
-    },
-    yPercent: {
-      position: 'right' as const,
-      min: 0,
-      max: 100,
-      grid: {
-        drawOnChartArea: false
-      },
-      ticks: {
-        color: chartColors.value.cacheHitRate,
-        font: {
-          size: 10
+        yCost: {
+          position: 'left' as const,
+          beginAtZero: true,
+          grid: {
+            color: chartColors.value.grid
+          },
+          ticks: {
+            color: chartColors.value.output,
+            font: {
+              size: 10
+            },
+            callback: (value: string | number) => `$${formatCost(Number(value))}`
+          }
         },
-        callback: (value: string | number) => `${value}%`
+        yRequests: {
+          position: 'right' as const,
+          beginAtZero: true,
+          grid: {
+            drawOnChartArea: false
+          },
+          ticks: {
+            color: chartColors.value.input,
+            font: {
+              size: 10
+            },
+            precision: 0,
+            callback: (value: string | number) => Number(value).toLocaleString()
+          }
+        }
       }
-    }
-  }
 }))
 
 const formatTokens = (value: number): string => {

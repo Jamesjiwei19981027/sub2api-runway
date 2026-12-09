@@ -519,7 +519,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
-	if apiKey.GroupID != nil {
+	// Runway 自有号作为一手上游，单独按「本次消耗积分 × 账号自有单积分成本（或全局默认单积分成本）」核算成本，
+	// 避免把面向用户的卖价误记为上游成本。
+	if input.RunwaySettlement != nil {
+		globalCostCfg := s.settingService.GetRunwayGlobalCostConfig(ctx)
+		costPerCredit, _ := ResolveRunwayCostPerCredit(account, globalCostCfg)
+		ownCost := CalculateRunwayOwnCost(result.Usage.OutputTokens, costPerCredit)
+		usageLog.AccountStatsCost = &ownCost
+		ownMultiplier := 1.0
+		usageLog.AccountRateMultiplier = &ownMultiplier
+	} else if apiKey.GroupID != nil {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, cost.TotalCost, pricingAt,

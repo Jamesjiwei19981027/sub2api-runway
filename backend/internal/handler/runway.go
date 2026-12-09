@@ -3,9 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -117,7 +120,177 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, job.Public())
+	c.JSON(http.StatusOK, decorateRunwayPublicPayload(c, h.runwayVideo, job))
+}
+
+func buildRunwayExternalBaseURL(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	proto := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Proto"), ",")[0])
+	if proto == "" {
+		if c.Request.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	host := strings.TrimSpace(strings.Split(c.GetHeader("X-Forwarded-Host"), ",")[0])
+	if host == "" {
+		host = strings.TrimSpace(c.Request.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	return proto + "://" + host
+}
+
+func decorateRunwayPublicPayload(c *gin.Context, svc *service.RunwayVideoService, job *service.RunwayVideoJob) map[string]any {
+	out := job.Public()
+	if svc == nil || job == nil || !job.Settled || job.Status != "succeeded" || strings.TrimSpace(job.Task.VideoURL) == "" {
+		return out
+	}
+	out["upstream_video_url"] = job.Task.VideoURL
+	out["content_url"] = "/v1/videos/" + url.PathEscape(job.ID) + "/content"
+	if signedURL := svc.SignMediaURL(job.ID, buildRunwayExternalBaseURL(c), service.RunwayMediaDefaultSignTTL); signedURL != "" {
+		out["video_url"] = signedURL
+		out["output"] = []string{signedURL}
+		out["download_url"] = signedURL + "&download=1"
+	}
+	return out
+}
+
+// RunwayTaskContent streams or downloads a completed Runway video with API-key
+// owner isolation via OpenAI-compatible /v1/videos/:request_id/content and
+// /v1/tasks/:task_id/content routes.
+func (h *OpenAIGatewayHandler) RunwayTaskContent(c *gin.Context) {
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || key == nil || key.Group == nil || (key.Group.Platform != service.PlatformRunway && key.Group.Platform != service.PlatformComposite) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Runway requires a Runway or composite group")
+		return
+	}
+	if h.runwayVideo == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "runway_unavailable", "Runway task service is unavailable")
+		return
+	}
+	taskID := firstNonEmptyString(
+		strings.TrimSpace(c.Param("task_id")),
+		strings.TrimSpace(c.Param("request_id")),
+		strings.TrimSpace(c.Param("id")),
+	)
+	if taskID == "" {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Task ID is required")
+		return
+	}
+	job, err := h.runwayVideo.Find(c.Request.Context(), key, taskID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !job.Settled || job.Status != "succeeded" || strings.TrimSpace(job.Task.VideoURL) == "" {
+		h.errorResponse(c, http.StatusConflict, "runway_video_not_ready", "Runway video is not ready yet")
+		return
+	}
+	h.serveRunwayCachedVideo(c, job)
+}
+
+// RunwaySignedMedia serves a cached Runway MP4 via a time-limited HMAC-signed URL
+// so browser previews, desktop Agents, and curl downloads work without extra headers
+// and support full HTTP Range seeking.
+func (h *OpenAIGatewayHandler) RunwaySignedMedia(c *gin.Context) {
+	if h.runwayVideo == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "runway_unavailable", "Runway task service is unavailable")
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("task_id"))
+	exp := strings.TrimSpace(c.Query("exp"))
+	sig := strings.TrimSpace(c.Query("sig"))
+	if !h.runwayVideo.VerifyMediaSignature(taskID, exp, sig) {
+		h.errorResponse(c, http.StatusForbidden, "invalid_signature", "Media link is invalid or has expired")
+		return
+	}
+	job, err := h.runwayVideo.FindByIDUnscoped(c.Request.Context(), taskID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !job.Settled || job.Status != "succeeded" || strings.TrimSpace(job.Task.VideoURL) == "" {
+		h.errorResponse(c, http.StatusConflict, "runway_video_not_ready", "Runway video is not ready yet")
+		return
+	}
+	h.serveRunwayCachedVideo(c, job)
+}
+
+func runwayMediaFilename(taskID string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(taskID), "runway:")
+	var b strings.Builder
+	for _, r := range clean {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return "runway-video.mp4"
+	}
+	return "runway-" + b.String() + ".mp4"
+}
+
+func (h *OpenAIGatewayHandler) serveRunwayCachedVideo(c *gin.Context, job *service.RunwayVideoJob) {
+	filename := runwayMediaFilename(job.ID)
+	disposition := "inline"
+	if dl := strings.TrimSpace(c.Query("download")); dl == "1" || strings.EqualFold(dl, "true") {
+		disposition = "attachment"
+	}
+
+	filePath, contentType, err := h.runwayVideo.EnsureCachedMedia(c.Request.Context(), job)
+	if err == nil && filePath != "" {
+		f, openErr := os.Open(filePath)
+		if openErr == nil {
+			defer f.Close()
+			if info, statErr := f.Stat(); statErr == nil && info.Size() > 0 {
+				if contentType == "" {
+					contentType = "video/mp4"
+				}
+				c.Header("Content-Type", contentType)
+				c.Header("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filename))
+				c.Header("Cache-Control", "private, max-age=3600")
+				c.Header("X-Content-Type-Options", "nosniff")
+				c.Header("X-Runway-Media-Cache", "HIT")
+				http.ServeContent(c.Writer, c.Request, filename, info.ModTime(), f)
+				return
+			}
+		}
+	}
+
+	// Fallback: stream directly from upstream if local cache could not be populated.
+	resp, streamErr := h.runwayVideo.StreamUpstreamMedia(c.Request.Context(), job, c.GetHeader("Range"))
+	if streamErr != nil {
+		h.errorResponse(c, http.StatusBadGateway, "runway_media_fetch_failed", "Failed to fetch Runway video from upstream")
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = "video/mp4"
+	}
+	c.Header("Content-Type", ct)
+	c.Header("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filename))
+	c.Header("Cache-Control", "private, max-age=300")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Runway-Media-Cache", "STREAM")
+	for _, hdr := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			c.Header(hdr, v)
+		}
+	}
+	c.Status(resp.StatusCode)
+	if c.Request.Method != http.MethodHead {
+		_, _ = io.Copy(c.Writer, resp.Body)
+	}
 }
 
 // Runway 视频按网站 credits/秒计费（Seedance 2.5 720p 实测 30/s、1080p UI

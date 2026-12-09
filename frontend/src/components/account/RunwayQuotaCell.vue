@@ -105,6 +105,10 @@ const props = defineProps<{
   account: Account
 }>()
 
+const emit = defineEmits<{
+  'account-updated': [account: Account]
+}>()
+
 const { locale } = useI18n()
 const loading = ref(false)
 const error = ref('')
@@ -114,19 +118,33 @@ const liveExpiresAt = ref<number | null>(null)
 watch(
   () => props.account.id,
   () => {
+    loading.value = false
     liveMeta.value = null
     liveExpiresAt.value = null
     error.value = ''
   }
 )
 
+const boundTeamId = computed(() =>
+  String(props.account.credentials?.team_id || props.account.credentials?.workspace_id || '').trim()
+)
+
 const metadata = computed<RunwayMetadata | null>(() => {
-  if (liveMeta.value) return liveMeta.value
   const raw = props.account.extra?.runway_metadata
-  if (raw && typeof raw === 'object') {
-    return raw as RunwayMetadata
+  const propMeta = raw && typeof raw === 'object' ? (raw as RunwayMetadata) : null
+  let chosen: RunwayMetadata | null = null
+  if (liveMeta.value && propMeta) {
+    const liveTs = typeof liveMeta.value.updated_at === 'number' ? liveMeta.value.updated_at : 0
+    const propTs = typeof propMeta.updated_at === 'number' ? propMeta.updated_at : 0
+    chosen = propTs > liveTs ? propMeta : liveMeta.value
+  } else {
+    chosen = liveMeta.value || propMeta
   }
-  return null
+  // Never display cached plan/credits belonging to a different workspace after team_id changes.
+  if (chosen && boundTeamId.value && chosen.team_id && chosen.team_id.trim() !== boundTeamId.value) {
+    return null
+  }
+  return chosen
 })
 
 const effectiveExpiresAt = computed<number | null>(() => {
@@ -223,15 +241,18 @@ const tokenExpiryTooltip = computed(() => {
 
 async function handleRefresh() {
   if (loading.value) return
+  const targetAccountId = props.account.id
   loading.value = true
   error.value = ''
   try {
-    const res = await inspectRunwayAccount(props.account.id)
+    const res = await inspectRunwayAccount(targetAccountId)
+    if (props.account.id !== targetAccountId) return
+    let nextMeta: RunwayMetadata | null = null
     if (res.metadata) {
-      liveMeta.value = res.metadata
+      nextMeta = res.metadata
     } else if (res.teams?.length) {
       const current = res.teams.find((t) => t.id === res.current_team_id) || res.teams[0]
-      liveMeta.value = {
+      nextMeta = {
         team_id: current.id,
         team_name: current.team_name,
         current_plan: current.current_plan,
@@ -241,14 +262,35 @@ async function handleRefresh() {
         updated_at: res.updated_at
       }
     }
+    if (nextMeta) {
+      liveMeta.value = nextMeta
+    }
     if (res.expires_at) {
       liveExpiresAt.value = res.expires_at
     }
+    if (nextMeta || res.expires_at) {
+      const nextExtra = {
+        ...(props.account.extra || {}),
+        ...(nextMeta ? { runway_metadata: nextMeta } : {})
+      }
+      const nextCredentials = {
+        ...(props.account.credentials || {}),
+        ...(res.expires_at ? { expires_at: res.expires_at } : {})
+      }
+      emit('account-updated', {
+        ...props.account,
+        extra: nextExtra,
+        credentials: nextCredentials
+      })
+    }
   } catch (err: unknown) {
+    if (props.account.id !== targetAccountId) return
     const e = err as { message?: string; response?: { data?: { message?: string } } }
     error.value = e?.response?.data?.message || e?.message || text.value.refreshFailed
   } finally {
-    loading.value = false
+    if (props.account.id === targetAccountId) {
+      loading.value = false
+    }
   }
 }
 

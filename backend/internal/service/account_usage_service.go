@@ -85,6 +85,35 @@ type accountWindowStatsBatchReader interface {
 	GetAccountWindowStatsBatch(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error)
 }
 
+type accountPoolStatsReader interface {
+	GetAccountStatsWithFilters(ctx context.Context, startTime, endTime time.Time) ([]usagestats.AccountPoolStat, error)
+}
+
+type accountPoolStatsByBillingModeReader interface {
+	GetAccountStatsWithBillingMode(ctx context.Context, startTime, endTime time.Time, billingMode string) ([]usagestats.AccountPoolStat, error)
+}
+
+// GetAccountPoolStats returns per-account usage aggregates within [startTime, endTime).
+func (s *AccountUsageService) GetAccountPoolStats(ctx context.Context, startTime, endTime time.Time) ([]usagestats.AccountPoolStat, error) {
+	return s.GetAccountPoolStatsWithBillingMode(ctx, startTime, endTime, "")
+}
+
+// GetAccountPoolStatsWithBillingMode returns per-account usage aggregates optionally scoped to a billing_mode.
+func (s *AccountUsageService) GetAccountPoolStatsWithBillingMode(ctx context.Context, startTime, endTime time.Time, billingMode string) ([]usagestats.AccountPoolStat, error) {
+	if s == nil || s.usageLogRepo == nil {
+		return []usagestats.AccountPoolStat{}, nil
+	}
+	if billingMode != "" {
+		if reader, ok := s.usageLogRepo.(accountPoolStatsByBillingModeReader); ok {
+			return reader.GetAccountStatsWithBillingMode(ctx, startTime, endTime, billingMode)
+		}
+	}
+	if reader, ok := s.usageLogRepo.(accountPoolStatsReader); ok {
+		return reader.GetAccountStatsWithFilters(ctx, startTime, endTime)
+	}
+	return []usagestats.AccountPoolStat{}, nil
+}
+
 // apiUsageCache 缓存从 Anthropic API 获取的使用率数据（utilization, resets_at）
 // 同时支持缓存错误响应（负缓存），防止 429 等错误导致的重试风暴
 type apiUsageCache struct {

@@ -4,7 +4,8 @@ import { defineComponent, ref } from 'vue'
 
 import UsageView from '../UsageView.vue'
 
-const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listErrorLogs, routeQuery, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = vi.hoisted(() => {
+const { list, exportList, getStats, getSnapshotV2, getById, getAccountById, getModelStats, listErrorLogs, routeQuery, routerReplace, aoaToSheet, sheetAddAoa, saveAs, xlsxWrite } = await vi.hoisted(async () => {
+  const { reactive } = await import('vue')
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -17,9 +18,11 @@ const { list, exportList, getStats, getSnapshotV2, getById, getModelStats, listE
     getStats: vi.fn(),
     getSnapshotV2: vi.fn(),
     getById: vi.fn(),
+    getAccountById: vi.fn(),
     getModelStats: vi.fn(),
     listErrorLogs: vi.fn(),
-    routeQuery: {} as Record<string, string>,
+    routeQuery: reactive<Record<string, string>>({}),
+    routerReplace: vi.fn(),
 		aoaToSheet: vi.fn(() => ({})),
 		sheetAddAoa: vi.fn(),
 		saveAs: vi.fn(),
@@ -61,6 +64,9 @@ vi.mock('@/api/admin', () => ({
     },
     users: {
       getById,
+    },
+    accounts: {
+      getById: getAccountById,
     },
   },
 }))
@@ -113,6 +119,10 @@ vi.mock('vue-i18n', async () => {
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: routeQuery
+  }),
+  useRouter: () => ({
+    replace: routerReplace,
+    push: vi.fn()
   })
 }))
 
@@ -798,5 +808,68 @@ describe('admin UsageView model audit export', () => {
 		const row = sheetAddAoa.mock.calls[0][1][0]
 		expect(row.slice(4, 8)).toEqual(['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
 		expect(saveAs).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('admin UsageView single-account scope UX & route query sync', () => {
+	beforeEach(() => {
+		vi.useFakeTimers()
+		Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
+		routerReplace.mockReset()
+		list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
+		getStats.mockReset().mockResolvedValue({
+			total_requests: 0, total_input_tokens: 0, total_output_tokens: 0,
+			total_cache_tokens: 0, total_tokens: 0, total_cost: 0, total_actual_cost: 0, average_duration_ms: 0,
+		})
+		getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
+		getModelStats.mockReset().mockResolvedValue({ models: [] })
+		getAccountById.mockReset().mockResolvedValue({ id: 1, name: 'Runway - 创作工作室主号' })
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
+		Object.keys(routeQuery).forEach((key) => delete routeQuery[key])
+	})
+
+	it('shows an empty-scope banner when locked to a single account with 0 requests and clears it on click', async () => {
+		routeQuery.account_id = '1'
+		const wrapper = mountRouteFilteredUsageView()
+		vi.advanceTimersByTime(120)
+		await flushPromises()
+
+		expect(wrapper.find('[data-testid="usage-active-account-badge"]').exists()).toBe(true)
+		expect(wrapper.find('[data-testid="usage-account-empty-banner"]').exists()).toBe(true)
+
+		list.mockClear()
+		await wrapper.find('[data-testid="usage-clear-account-banner-btn"]').trigger('click')
+		await flushPromises()
+
+		expect((wrapper.vm as any).filters.account_id).toBeUndefined()
+		expect(wrapper.find('[data-testid="usage-account-empty-banner"]').exists()).toBe(false)
+		expect(routerReplace).toHaveBeenCalledWith({ query: {} })
+		expect(list).toHaveBeenCalledWith(
+			expect.objectContaining({ account_id: undefined }),
+			expect.anything()
+		)
+	})
+
+	it('clears account_id lock automatically when same-route navigation removes account_id from route query', async () => {
+		routeQuery.account_id = '1'
+		const wrapper = mountRouteFilteredUsageView()
+		vi.advanceTimersByTime(120)
+		await flushPromises()
+
+		expect((wrapper.vm as any).filters.account_id).toBe(1)
+
+		list.mockClear()
+		delete routeQuery.account_id
+		await flushPromises()
+
+		expect((wrapper.vm as any).filters.account_id).toBeUndefined()
+		expect(wrapper.find('[data-testid="usage-active-account-badge"]').exists()).toBe(false)
+		expect(list).toHaveBeenCalledWith(
+			expect.objectContaining({ account_id: undefined }),
+			expect.anything()
+		)
 	})
 })

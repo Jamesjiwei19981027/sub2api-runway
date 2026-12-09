@@ -28,6 +28,14 @@
           <td v-if="showAccountCost" class="py-1 text-right text-orange-500 dark:text-orange-400">
             ${{ formatCost(user.account_cost) }}
           </td>
+          <td
+            v-if="showAccountCost"
+            class="py-1 text-right"
+            :class="netRevenueTextClass(user.actual_cost, user.account_cost)"
+            :title="t('admin.dashboard.netRevenueMargin', { amount: formatSignedNetRevenue(user.actual_cost, user.account_cost), margin: formatProfitMargin(user.actual_cost, user.account_cost) })"
+          >
+            {{ formatSignedNetRevenue(user.actual_cost, user.account_cost) }}
+          </td>
           <td class="py-1 pr-1 text-right text-gray-400 dark:text-gray-500">
             ${{ formatCost(user.cost) }}
           </td>
@@ -42,6 +50,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import type { UserBreakdownItem } from '@/types'
+import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 const { t } = useI18n()
 

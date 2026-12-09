@@ -44,9 +44,10 @@
               <th class="pb-2 text-left">{{ t('admin.dashboard.group') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th class="pb-2 text-right" :title="t('admin.dashboard.actualTooltip')">{{ t('admin.dashboard.actual') }}</th>
+              <th v-if="showAccountCost" class="pb-2 text-right" :title="t('admin.dashboard.accountCostTooltip')">{{ t('admin.dashboard.accountCost') }}</th>
+              <th v-if="showAccountCost" class="pb-2 text-right" :title="t('admin.dashboard.netRevenueTooltip')">{{ t('admin.dashboard.netRevenue') }}</th>
+              <th class="pb-2 text-right" :title="t('admin.dashboard.standardTooltip')">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -78,6 +79,14 @@
                 </td>
                 <td v-if="showAccountCost" class="py-1.5 text-right text-orange-500 dark:text-orange-400">
                   ${{ formatCost(group.account_cost) }}
+                </td>
+                <td
+                  v-if="showAccountCost"
+                  class="py-1.5 text-right"
+                  :class="netRevenueTextClass(group.actual_cost, group.account_cost)"
+                  :title="t('admin.dashboard.netRevenueMargin', { amount: formatSignedNetRevenue(group.actual_cost, group.account_cost), margin: formatProfitMargin(group.actual_cost, group.account_cost) })"
+                >
+                  {{ formatSignedNetRevenue(group.actual_cost, group.account_cost) }}
                 </td>
                 <td class="py-1.5 text-right text-gray-400 dark:text-gray-500">
                   ${{ formatCost(group.cost) }}
@@ -116,6 +125,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { GroupStat, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
+import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -149,7 +159,7 @@ const expandedKey = ref<string | null>(null)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 const showAccountCost = computed(() => props.showAccountCost)
-const distributionColspan = computed(() => showAccountCost.value ? 6 : 5)
+const distributionColspan = computed(() => showAccountCost.value ? 7 : 5)
 
 const toggleBreakdown = async (type: string, id: number | string) => {
   const key = `${type}-${id}`
@@ -188,21 +198,42 @@ const chartColors = [
   '#84cc16'
 ]
 
+type EffectiveMetric = 'tokens' | 'actual_cost' | 'requests'
+
+const effectiveMetric = computed<EffectiveMetric>(() => {
+  const items = props.groupStats || []
+  const hasTokens = items.some((g) => toFiniteNumber(g.total_tokens) > 0)
+  const hasActualCost = items.some((g) => toFiniteNumber(g.actual_cost) > 0)
+  if (props.metric === 'actual_cost') {
+    return hasActualCost ? 'actual_cost' : 'requests'
+  }
+  if (hasTokens) return 'tokens'
+  if (hasActualCost) return 'actual_cost'
+  return 'requests'
+})
+
+const getGroupMetricValue = (g: GroupStat, metric: EffectiveMetric): number => {
+  if (metric === 'actual_cost') return toFiniteNumber(g.actual_cost)
+  if (metric === 'requests') return toFiniteNumber(g.requests)
+  return toFiniteNumber(g.total_tokens)
+}
+
 const displayGroupStats = computed(() => {
   if (!props.groupStats?.length) return []
 
-  const metricKey = props.metric === 'actual_cost' ? 'actual_cost' : 'total_tokens'
-  return [...props.groupStats].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
+  const metric = effectiveMetric.value
+  return [...props.groupStats].sort((a, b) => getGroupMetricValue(b, metric) - getGroupMetricValue(a, metric))
 })
 
 const chartData = computed(() => {
   if (!props.groupStats?.length) return null
 
+  const metric = effectiveMetric.value
   return {
     labels: displayGroupStats.value.map((g) => g.group_name || String(g.group_id)),
     datasets: [
       {
-        data: displayGroupStats.value.map((g) => toFiniteNumber(props.metric === 'actual_cost' ? g.actual_cost : g.total_tokens)),
+        data: displayGroupStats.value.map((g) => getGroupMetricValue(g, metric)),
         backgroundColor: chartColors.slice(0, displayGroupStats.value.length),
         borderWidth: 0
       }
@@ -223,9 +254,11 @@ const doughnutOptions = computed(() => ({
           const value = context.raw as number
           const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0)
           const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : '0.0'
-          const formattedValue = props.metric === 'actual_cost'
+          const formattedValue = effectiveMetric.value === 'actual_cost'
             ? `$${formatCost(value)}`
-            : formatTokens(value)
+            : effectiveMetric.value === 'requests'
+              ? formatNumber(value)
+              : formatTokens(value)
           return `${context.label}: ${formattedValue} (${percentage}%)`
         }
       }

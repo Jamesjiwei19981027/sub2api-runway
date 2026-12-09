@@ -13,7 +13,8 @@ import type {
   UserUsageTrendPoint,
   UserSpendingRankingResponse,
   UserBreakdownItem,
-  UsageRequestType
+  UsageRequestType,
+  UpstreamBillingProbeSnapshot
 } from '@/types'
 
 /**
@@ -57,7 +58,8 @@ export interface TrendParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
 export interface TrendResponse {
@@ -90,7 +92,8 @@ export interface ModelStatsParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
 export interface ModelStatsResponse {
@@ -120,7 +123,8 @@ export interface GroupStatsParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
-	upstream_model_mismatch?: boolean
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
 }
 
 export interface GroupStatsResponse {
@@ -183,6 +187,7 @@ export interface UserBreakdownParams {
   stream?: boolean
   native_compaction_v2?: boolean | null
   billing_type?: number | null
+  billing_mode?: string
 }
 
 export interface UserBreakdownResponse {
@@ -246,7 +251,7 @@ export interface UserTrendResponse {
 }
 
 export interface UserSpendingRankingParams
-  extends Pick<TrendParams, 'start_date' | 'end_date'> {
+  extends Pick<TrendParams, 'start_date' | 'end_date' | 'billing_mode'> {
   limit?: number
 }
 
@@ -332,12 +337,155 @@ export async function getBatchApiKeysUsage(
   return data
 }
 
+export interface AccountPoolGroupRef {
+  id: number
+  name: string
+  platform: string
+  rate_multiplier: number
+}
+
+export interface AccountPoolOverviewItem {
+  account_id: number
+  name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  priority: number
+  rate_multiplier: number
+  error_message?: string
+  groups: AccountPoolGroupRef[]
+  requests: number
+  total_tokens: number
+  cost: number
+  actual_cost: number
+  account_cost: number
+  upstream_billing_probe_enabled: boolean
+  upstream_billing_rate_sync_enabled: boolean
+  upstream_billing_probe?: UpstreamBillingProbeSnapshot | null
+  runway_metadata?: Record<string, any> | null
+  runway_cost_basis?: RunwayCostBasis | null
+}
+
+export interface RunwayCostBasis {
+  account_cost_usd: number
+  total_credits: number
+  cost_per_credit_usd: number
+}
+
+export interface RunwayGlobalCostConfig {
+  default_account_cost_usd: number
+  default_total_credits: number
+  default_cost_per_credit_usd: number
+}
+
+export interface BillingSplitCategoryStat {
+  category: 'token' | 'image' | 'video'
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  image_count: number
+  video_count: number
+  video_duration_seconds: number
+  cost: number
+  actual_cost: number
+  account_cost: number
+  net_revenue: number
+}
+
+export interface BillingSplitResponse {
+  token: BillingSplitCategoryStat
+  image: BillingSplitCategoryStat
+  video: BillingSplitCategoryStat
+  start_date: string
+  end_date: string
+}
+
+export interface AccountPoolOverviewSummary {
+  total_accounts: number
+  active_accounts: number
+  api_key_accounts: number
+  probed_api_key_accounts: number
+  total_requests: number
+  total_tokens: number
+  total_actual_cost: number
+  total_account_cost: number
+  global_upstream_billing_probe_enabled: boolean
+}
+
+export interface AccountPoolOverviewResponse {
+  items: AccountPoolOverviewItem[]
+  summary: AccountPoolOverviewSummary
+  start_date: string
+  end_date: string
+}
+
+export interface AccountPoolOverviewParams {
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  platform?: string
+  status?: string
+  billing_mode?: string
+}
+
+/**
+ * Get per-account pool routing stats combined with upstream billing rate snapshots
+ */
+export async function getAccountPoolOverview(
+  params?: AccountPoolOverviewParams
+): Promise<AccountPoolOverviewResponse> {
+  const { data } = await apiClient.get<AccountPoolOverviewResponse>('/admin/dashboard/account-pool', {
+    params
+  })
+  return data
+}
+
+/**
+ * Get independent text/image/video billing ledgers for the admin dashboard
+ */
+export async function getBillingSplit(params?: {
+  start_date?: string
+  end_date?: string
+  timezone?: string
+}): Promise<BillingSplitResponse> {
+  const { data } = await apiClient.get<BillingSplitResponse>('/admin/dashboard/billing-split', {
+    params
+  })
+  return data
+}
+
+/**
+ * Get system-wide default Runway own-account acquisition cost configuration
+ */
+export async function getRunwayCostConfig(): Promise<RunwayGlobalCostConfig> {
+  const { data } = await apiClient.get<RunwayGlobalCostConfig>('/admin/runway/cost-config')
+  return data
+}
+
+/**
+ * Update system-wide default Runway own-account acquisition cost configuration
+ */
+export async function updateRunwayCostConfig(payload: {
+  default_account_cost_usd: number
+  default_total_credits: number
+}): Promise<RunwayGlobalCostConfig> {
+  const { data } = await apiClient.put<RunwayGlobalCostConfig>('/admin/runway/cost-config', payload)
+  return data
+}
+
 export const dashboardAPI = {
   getStats,
   getRealtimeMetrics,
   getUsageTrend,
   getModelStats,
   getGroupStats,
+  getAccountPoolOverview,
+  getBillingSplit,
+  getRunwayCostConfig,
+  updateRunwayCostConfig,
   getSnapshotV2,
   getApiKeyUsageTrend,
   getUserUsageTrend,

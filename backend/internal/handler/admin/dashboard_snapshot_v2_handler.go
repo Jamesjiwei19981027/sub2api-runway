@@ -46,6 +46,7 @@ type dashboardSnapshotV2Filters struct {
 	Stream                *bool
 	NativeCompactionV2    *bool
 	BillingType           *int8
+	BillingMode           string
 	UpstreamModelMismatch *bool
 }
 
@@ -62,6 +63,7 @@ type dashboardSnapshotV2CacheKey struct {
 	Stream                *bool  `json:"stream"`
 	NativeCompactionV2    *bool  `json:"native_compaction_v2"`
 	BillingType           *int8  `json:"billing_type"`
+	BillingMode           string `json:"billing_mode,omitempty"`
 	UpstreamModelMismatch *bool  `json:"upstream_model_mismatch"`
 	IncludeStats          bool   `json:"include_stats"`
 	IncludeTrend          bool   `json:"include_trend"`
@@ -109,6 +111,7 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		Stream:                filters.Stream,
 		NativeCompactionV2:    filters.NativeCompactionV2,
 		BillingType:           filters.BillingType,
+		BillingMode:           filters.BillingMode,
 		UpstreamModelMismatch: filters.UpstreamModelMismatch,
 		IncludeStats:          includeStats,
 		IncludeTrend:          includeTrend,
@@ -191,6 +194,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -213,6 +217,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -234,6 +239,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 			filters.Stream,
 			filters.NativeCompactionV2,
 			filters.BillingType,
+			filters.BillingMode,
 			filters.UpstreamModelMismatch,
 		)
 		if err != nil {
@@ -243,7 +249,7 @@ func (h *DashboardHandler) buildSnapshotV2Response(
 	}
 
 	if includeUsersTrend {
-		usersTrend, _, err := h.getUserUsageTrendCached(ctx, startTime, endTime, granularity, usersTrendLimit, "tokens")
+		usersTrend, _, err := h.getUserUsageTrendCached(ctx, startTime, endTime, granularity, usersTrendLimit, "tokens", filters.BillingMode)
 		if err != nil {
 			return nil, errors.New("failed to get user usage trend")
 		}
@@ -317,6 +323,12 @@ func parseDashboardSnapshotV2Filters(c *gin.Context) (*dashboardSnapshotV2Filter
 		}
 		bt := int8(v)
 		filters.BillingType = &bt
+	}
+
+	if billingMode, err := parseOptionalBillingModeFilter(c); err != nil {
+		return nil, err
+	} else {
+		filters.BillingMode = billingMode
 	}
 
 	if mismatchStr := strings.TrimSpace(c.Query("upstream_model_mismatch")); mismatchStr != "" {

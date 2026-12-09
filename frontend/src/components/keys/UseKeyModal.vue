@@ -892,14 +892,23 @@ function generateRunwayAgentFiles(apiBase: string, apiKey: string): FileConfig[]
    }
    （图生视频时增加 "image_url": "https://..." 或 base64 data URL）
 
-3. 查询任务状态与下载链接（每 5~10 秒轮询一次，直到 status == "succeeded"）：
-   GET ${apiBase}/tasks/{id}
+3. 查询任务状态与本站高速代理链接（每 5~10 秒轮询一次，直到 status == "succeeded"）：
+   GET ${apiBase}/tasks/{id}   （也兼容 GET ${apiBase}/videos/{id}）
    Header: Authorization: Bearer ${apiKey}
-   成功后从响应中的 video_url 字段获取成片 MP4 地址。
+   成功后响应包含：
+   - video_url：本站服务端预缓存的高速签名直链（支持浏览器秒开预览与断点续传，不走缓慢的海外直链）
+   - download_url：强制附件下载链接
+   - content_url：OpenAI 标准流下载路径（GET ${apiBase}/videos/{id}/content）
 
-4. 同步一站式调用（也兼容 OpenAI Chat Completions / Responses / Anthropic Messages）：
+4. 成片自动保存到用户本地目录（强烈建议执行，让用户像使用官方 Key 一样直接拿到本地 MP4 文件）：
+   任务成功后，请立即通过终端把视频下载到用户当前工作目录，并把本地文件路径与在线链接一起告知用户：
+   - macOS / Linux：curl -fSL -o ./runway_video.mp4 "<响应中的 video_url>"
+   - Windows PowerShell：Invoke-WebRequest -Uri "<响应中的 video_url>" -OutFile ".\\runway_video.mp4"
+   - 或走 OpenAI 标准流端点：curl -fSL -H "Authorization: Bearer ${apiKey}" -o ./runway_video.mp4 "${apiBase}/videos/{id}/content"
+
+5. 同步一站式调用（也兼容 OpenAI Chat Completions / Responses / Anthropic Messages）：
    POST ${apiBase}/chat/completions 或 ${apiBase}/responses 或 ${apiBase}/messages
-   直接传入 model（如 seedance-2-5 / gen4.5 / kling_4 / veo3_1 / xai_video_generation_1_5_lite）与用户提示词，网关会自动轮询并返回成品视频链接。
+   直接传入 model（如 seedance-2-5 / gen4.5 / kling_4 / veo3_1 / xai_video_generation_1_5_lite）与用户提示词，网关会自动轮询并返回本站高速 video_url，拿到后同样立即下载保存到用户本地目录。
 
 注意事项：
 - 请先调 GET ${apiBase}/models 查看当前可用模型与各自支持的 duration/resolution/modes；
@@ -946,7 +955,11 @@ ${createPayload}
 $task = Invoke-RestMethod -Method Post -Uri "${apiBase}/videos" -Headers $headers -ContentType "application/json" -Body $body
 $task
 # Poll until status == "succeeded"
-Invoke-RestMethod -Uri "${apiBase}/tasks/$($task.id)" -Headers $headers`
+$res = Invoke-RestMethod -Uri "${apiBase}/tasks/$($task.id)" -Headers $headers
+# Download cached MP4 directly from this Sub2API server to local disk
+if ($res.status -eq "succeeded" -and $res.video_url) {
+  Invoke-WebRequest -Uri $res.video_url -OutFile ".\\runway_video.mp4"
+}`
     }
   } else if (activeTab.value === 'cmd') {
     createBlock = {
@@ -965,7 +978,10 @@ Invoke-RestMethod -Uri "${apiBase}/tasks/$($task.id)" -Headers $headers`
   -d '${createPayload}'
 
 # Poll status (replace TASK_ID with the returned id)
-curl "${apiBase}/tasks/TASK_ID" -H "Authorization: Bearer ${apiKey}"`
+curl "${apiBase}/tasks/TASK_ID" -H "Authorization: Bearer ${apiKey}"
+
+# Download cached MP4 directly to local disk via OpenAI-compatible /content endpoint
+curl -fSL -H "Authorization: Bearer ${apiKey}" -o ./runway_video.mp4 "${apiBase}/videos/TASK_ID/content"`
     }
   }
 

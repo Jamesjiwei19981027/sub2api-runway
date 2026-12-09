@@ -117,4 +117,35 @@ describe('TokenUsageTrend', () => {
     // Hit rate = 500 / (200 + 500 + 300) * 100 = 50%
     expect(hitRateDataset.data[0]).toBe(50)
   })
+
+  it('switches to actual_cost and requests trend when token metrics are all zero but requests exist', () => {
+    const wrapper = mount(TokenUsageTrend, {
+      props: {
+        trendData: [
+          {
+            date: '2026-12-09 12:00',
+            requests: 8,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+            cost: 1.1,
+            actual_cost: 1.45,
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          LoadingSpinner: true,
+        },
+      },
+    })
+
+    const chartData = JSON.parse(wrapper.find('.chart-data').text())
+    expect(chartData.datasets).toHaveLength(2)
+    expect(chartData.datasets[0].yAxisID).toBe('yCost')
+    expect(chartData.datasets[0].data).toEqual([1.45])
+    expect(chartData.datasets[1].yAxisID).toBe('yRequests')
+    expect(chartData.datasets[1].data).toEqual([8])
+  })
 })

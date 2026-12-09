@@ -116,102 +116,221 @@
         </div>
       </div>
 
-      <!-- Tab 2: Google / Apple / SSO Session Import -->
+      <!-- Tab 2: Google / Apple / SSO Auto-Sync via Userscript (no manual copy/paste) -->
       <div v-show="authTab === 'sso'" class="mt-3 space-y-3" data-testid="runway-sso-panel">
-        <div class="space-y-2 rounded-lg border border-gray-200/80 bg-white/75 p-3 text-xs dark:border-dark-600 dark:bg-dark-900/50">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-100 text-[11px] font-semibold text-primary-700 dark:bg-primary-900/50 dark:text-primary-300">
-              1
-            </span>
-            <span class="text-gray-700 dark:text-gray-200">{{ text.ssoStep1 }}</span>
+        <!-- Userscript Helper Status Card -->
+        <div
+          data-testid="runway-helper-status-card"
+          class="rounded-lg border p-3 text-xs"
+          :class="
+            helperDetected
+              ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+              : 'border-primary-200/80 bg-white/85 text-gray-700 dark:border-dark-600 dark:bg-dark-900/60 dark:text-gray-200'
+          "
+        >
+          <div v-if="helperDetected" class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 font-medium">
+              <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-600 text-[10px] text-white">
+                ✓
+              </span>
+              <span>{{ text.helperReadyTitle(helperVersion) }}</span>
+            </div>
             <a
-              href="https://app.runwayml.com/login"
+              :href="userscriptInstallUrl"
               target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-1 rounded-md border border-primary-300 bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-100 dark:border-primary-700 dark:bg-primary-950/60 dark:text-primary-300 dark:hover:bg-primary-900/60"
+              rel="noopener"
+              data-testid="runway-install-userscript"
+              class="text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-300"
             >
-              {{ text.openRunwayLogin }} ↗
+              {{ text.reinstallUserscript }}
             </a>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary-100 text-[11px] font-semibold text-primary-700 dark:bg-primary-900/50 dark:text-primary-300">
-              2
-            </span>
-            <span class="text-gray-700 dark:text-gray-200">{{ text.ssoStep2 }}</span>
-            <a
-              :href="bookmarkletHref"
-              draggable="true"
-              data-testid="runway-sso-bookmarklet"
-              class="inline-flex cursor-grab items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 shadow-sm hover:bg-emerald-100 active:cursor-grabbing dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200"
-              :title="text.bookmarkletTitle"
-              @click.prevent="handleBookmarkletClick"
-            >
-              ★ {{ text.bookmarkletLabel }}
-            </a>
-            <button
-              type="button"
-              class="text-[11px] text-primary-600 hover:underline dark:text-primary-400"
-              data-testid="runway-sso-fallback-toggle"
-              @click="showConsoleHelper = !showConsoleHelper"
-            >
-              {{ showConsoleHelper ? text.hideFallbackHelper : text.showFallbackHelper }}
-            </button>
-          </div>
-
-          <div
-            v-if="showConsoleHelper"
-            class="mt-1 space-y-1.5 rounded-md border border-gray-200 bg-gray-50 p-2.5 text-[11px] text-gray-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300"
-          >
-            <p>{{ text.fallbackCurlHint }}</p>
-            <div class="flex flex-wrap items-center gap-2">
+          <div v-else class="space-y-2">
+            <div class="font-medium text-gray-900 dark:text-white">
+              {{ text.helperInstallTitle }}
+            </div>
+            <p class="text-[11px] text-gray-600 dark:text-gray-400">
+              {{ text.helperInstallHint }}
+            </p>
+            <div class="flex flex-wrap items-center gap-2 pt-0.5">
+              <a
+                :href="userscriptInstallUrl"
+                target="_blank"
+                rel="noopener"
+                data-testid="runway-install-userscript"
+                class="inline-flex items-center gap-1 rounded-md border border-emerald-500 bg-emerald-600 px-3 py-1 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700"
+              >
+                {{ text.installUserscriptButton }} ↗
+              </a>
               <button
                 type="button"
-                data-testid="runway-copy-console-script"
-                class="rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
-                @click="copyConsoleSnippet"
+                data-testid="runway-copy-userscript"
+                class="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/50"
+                @click="copyUserscriptSource"
               >
-                {{ copiedScript ? text.copied : text.copyConsoleScript }}
+                {{ copiedUserscript ? text.copiedUserscript : text.copyUserscriptButton }}
               </button>
-              <span class="text-gray-500 dark:text-gray-400">{{ text.consoleScriptHint }}</span>
+              <button
+                type="button"
+                data-testid="runway-helper-recheck"
+                class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-50 dark:border-dark-500 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
+                @click="recheckUserscriptHelper"
+              >
+                {{ text.recheckHelperButton }}
+              </button>
+              <a
+                href="https://www.tampermonkey.net/"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-[11px] text-primary-600 hover:underline dark:text-primary-400"
+              >
+                {{ text.getTampermonkeyLink }} ↗
+              </a>
             </div>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400">
+              {{ text.edgeMv3Tip }}
+            </p>
+            <p v-if="helperRecheckNotice" class="text-[11px] text-amber-700 dark:text-amber-300">
+              {{ helperRecheckNotice }}
+            </p>
           </div>
-
-          <p v-if="bookmarkletNotice" class="text-[11px] text-amber-700 dark:text-amber-300">
-            {{ bookmarkletNotice }}
-          </p>
         </div>
 
-        <div>
-          <label class="input-label text-xs" for="runway-sso-input">
-            {{ text.ssoStep3Label }}
-          </label>
-          <textarea
-            id="runway-sso-input"
-            v-model="ssoRawInput"
-            data-testid="runway-sso-input"
-            rows="3"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="text.ssoInputPlaceholder"
-            class="input font-mono text-xs"
-            :disabled="inspecting || loggingIn"
-          ></textarea>
-        </div>
-
+        <!-- Primary One-Click Official Login Action -->
         <div class="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            data-testid="runway-open-official-login"
             class="btn btn-primary btn-sm"
-            data-testid="runway-sso-inspect"
-            :disabled="inspecting || loggingIn || !ssoRawInput.trim()"
-            @click="handleInspectRawInput(ssoRawInput)"
+            :disabled="inspecting || loggingIn"
+            @click="openOfficialRunwayLogin"
           >
-            {{ inspecting ? text.inspecting : text.ssoInspectButton }}
+            {{ inspecting ? text.inspecting : text.openRunwayLoginAuto }} ↗
           </button>
           <span class="text-xs text-gray-500 dark:text-gray-400">
-            {{ text.ssoSecurityNote }}
+            {{ text.ssoAutoFlowHint }}
           </span>
+        </div>
+
+        <!-- Live Waiting Indicator while user signs in on Runway official page -->
+        <div
+          v-if="awaitingOfficialLogin && !inspecting"
+          data-testid="runway-awaiting-sync-banner"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/80 px-3 py-2 text-xs text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200"
+        >
+          <div class="flex items-center gap-2">
+            <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-blue-500"></span>
+            <span>{{ helperDetected ? text.awaitingAutoSyncWithHelper : text.awaitingAutoSyncNoHelper }}</span>
+          </div>
+          <button
+            type="button"
+            class="text-[11px] font-medium text-blue-700 hover:underline dark:text-blue-300"
+            @click="cancelOfficialRunwayLogin"
+          >
+            {{ text.cancelWaiting }}
+          </button>
+        </div>
+
+        <!-- Collapsed Manual / Bookmarklet Fallback (hidden by default so UI stays clean) -->
+        <div class="border-t border-gray-200/70 pt-2 dark:border-dark-700/70">
+          <button
+            type="button"
+            data-testid="runway-sso-manual-toggle"
+            class="inline-flex items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+            @click="showManualFallback = !showManualFallback"
+          >
+            <span>{{ showManualFallback ? text.hideManualFallback : text.showManualFallback }}</span>
+            <span>{{ showManualFallback ? '▴' : '▾' }}</span>
+          </button>
+
+          <div
+            v-if="showManualFallback"
+            data-testid="runway-sso-manual-panel"
+            class="mt-2.5 space-y-2.5 rounded-lg border border-gray-200/80 bg-white/75 p-3 text-xs dark:border-dark-600 dark:bg-dark-900/50"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-gray-700 dark:text-gray-200">{{ text.ssoStep2 }}</span>
+              <a
+                :href="bookmarkletHref"
+                draggable="true"
+                data-testid="runway-sso-bookmarklet"
+                class="inline-flex cursor-grab items-center gap-1 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 shadow-sm hover:bg-emerald-100 active:cursor-grabbing dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200"
+                :title="text.bookmarkletTitle"
+                @click.prevent="handleBookmarkletClick"
+              >
+                ★ {{ text.bookmarkletLabel }}
+              </a>
+              <button
+                type="button"
+                class="text-[11px] text-primary-600 hover:underline dark:text-primary-400"
+                data-testid="runway-sso-fallback-toggle"
+                @click="showConsoleHelper = !showConsoleHelper"
+              >
+                {{ showConsoleHelper ? text.hideFallbackHelper : text.showFallbackHelper }}
+              </button>
+            </div>
+
+            <div
+              v-if="showConsoleHelper"
+              class="space-y-1.5 rounded-md border border-gray-200 bg-gray-50 p-2.5 text-[11px] text-gray-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300"
+            >
+              <p>{{ text.fallbackCurlHint }}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="runway-copy-console-script"
+                  class="rounded border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-100 dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200 dark:hover:bg-dark-600"
+                  @click="copyConsoleSnippet"
+                >
+                  {{ copiedScript ? text.copied : text.copyConsoleScript }}
+                </button>
+                <span class="text-gray-500 dark:text-gray-400">{{ text.consoleScriptHint }}</span>
+              </div>
+            </div>
+
+            <p v-if="bookmarkletNotice" class="text-[11px] text-amber-700 dark:text-amber-300">
+              {{ bookmarkletNotice }}
+            </p>
+
+            <div>
+              <label class="input-label text-xs" for="runway-sso-input">
+                {{ text.ssoStep3Label }}
+              </label>
+              <textarea
+                id="runway-sso-input"
+                v-model="ssoRawInput"
+                data-testid="runway-sso-input"
+                rows="3"
+                autocomplete="off"
+                spellcheck="false"
+                :placeholder="text.ssoInputPlaceholder"
+                class="input font-mono text-xs"
+                :disabled="inspecting || loggingIn"
+              ></textarea>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                data-testid="runway-sso-inspect"
+                :disabled="inspecting || loggingIn || !ssoRawInput.trim()"
+                @click="handleInspectRawInput(ssoRawInput)"
+              >
+                {{ inspecting ? text.inspecting : text.ssoInspectButton }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-testid="runway-sso-paste-inspect"
+                :disabled="inspecting || loggingIn"
+                @click="handlePasteAndInspect"
+              >
+                {{ text.pasteAndInspectButton }}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -470,6 +589,90 @@
       </div>
     </div>
 
+    <!-- Own-Account Acquisition Cost Basis (Optional) -->
+    <div
+      class="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/15"
+      data-testid="runway-cost-basis-section"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-xs font-semibold text-gray-900 dark:text-white">
+            {{ isZh ? '自有号进货成本核算（可选）' : 'Own-Account Acquisition Cost (Optional)' }}
+          </h4>
+          <p class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+            {{
+              isZh
+                ? '作为视频模型一手上游，可为本账号单独设置买号成本与总积分；留空则按全局默认单积分成本计算视频自有成本与实际营收。'
+                : 'Set per-account purchase cost and total credits for accurate video net revenue; leave blank to use the global default.'
+            }}
+          </p>
+        </div>
+        <button
+          v-if="costAccountUsdInput !== '' || costTotalCreditsInput !== ''"
+          type="button"
+          class="text-[11px] font-medium text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+          data-testid="runway-cost-basis-clear"
+          @click="clearCostBasis"
+        >
+          {{ isZh ? '清空（用全局默认）' : 'Use global default' }}
+        </button>
+      </div>
+
+      <div class="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label class="input-label text-xs" for="runway-cost-account-usd">
+            {{ isZh ? '买号成本 ($)' : 'Account Cost ($)' }}
+          </label>
+          <input
+            id="runway-cost-account-usd"
+            v-model="costAccountUsdInput"
+            type="number"
+            min="0"
+            step="0.01"
+            placeholder="100"
+            class="input font-mono text-sm"
+            data-testid="runway-cost-account-usd"
+            @input="emitCostBasisFromInputs"
+          />
+        </div>
+        <div>
+          <label class="input-label text-xs" for="runway-cost-total-credits">
+            {{ isZh ? '账号总积分' : 'Total Account Credits' }}
+          </label>
+          <input
+            id="runway-cost-total-credits"
+            v-model="costTotalCreditsInput"
+            type="number"
+            min="1"
+            step="100"
+            placeholder="10000"
+            class="input font-mono text-sm"
+            data-testid="runway-cost-total-credits"
+            @input="emitCostBasisFromInputs"
+          />
+        </div>
+      </div>
+
+      <p
+        v-if="computedCostPerCredit != null"
+        class="mt-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+        data-testid="runway-cost-basis-preview"
+      >
+        {{
+          isZh
+            ? `折合单积分自有成本：$${computedCostPerCredit.toFixed(4)} / 积分（Seedance 2.5 720p 自有成本 ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s，1080p ≈ $${(computedCostPerCredit * 68).toFixed(3)}/s）`
+            : `Effective cost: $${computedCostPerCredit.toFixed(4)} / credit (Seedance 2.5 720p ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s, 1080p ≈ $${(computedCostPerCredit * 68).toFixed(3)}/s)`
+        }}
+      </p>
+      <p v-else class="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
+        {{
+          isZh
+            ? '当前未填写单账号成本，视频结算时自动使用管理控制台设置的全局默认单积分成本。'
+            : 'No per-account cost set; video settlements will automatically use the global default per-credit cost.'
+        }}
+      </p>
+    </div>
+
     <fieldset class="rounded-lg border border-gray-200 p-3 dark:border-dark-700">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <legend class="input-label mb-0">
@@ -569,7 +772,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   inspectRunwayAccount,
@@ -598,6 +801,12 @@ export interface RunwayLoginSuccessPayload {
   hasBoundConflict?: boolean
 }
 
+export interface RunwayCostBasisInput {
+  account_cost_usd: number
+  total_credits: number
+  cost_per_credit_usd?: number
+}
+
 const props = withDefaults(
   defineProps<{
     token: string
@@ -609,6 +818,7 @@ const props = withDefaults(
     accountId?: number | null
     initialMetadata?: RunwayMetadata | null
     initialExpiresAt?: number | null
+    costBasis?: RunwayCostBasisInput | null
   }>(),
   {
     models: () => [...ALL_RUNWAY_MODEL_IDS],
@@ -616,13 +826,15 @@ const props = withDefaults(
     proxyName: '',
     accountId: null,
     initialMetadata: null,
-    initialExpiresAt: null
+    initialExpiresAt: null,
+    costBasis: null
   }
 )
 const emit = defineEmits<{
   'update:token': [value: string]
   'update:teamId': [value: string]
   'update:models': [value: string[]]
+  'update:costBasis': [value: RunwayCostBasisInput | null]
   'login-success': [payload: RunwayLoginSuccessPayload]
   'metadata-change': [payload: { metadata: RunwayMetadata | null; expiresAt?: number | null; hasBoundConflict?: boolean }]
 }>()
@@ -638,15 +850,254 @@ const loginError = ref('')
 const loginResult = ref<RunwayLoginResponse | null>(null)
 const lastSuccessSource = ref<'login' | 'inspect' | 'refresh'>('login')
 const unsettledTaskCount = ref(0)
+const showManualFallback = ref(false)
 const showConsoleHelper = ref(false)
 const copiedScript = ref(false)
+const copiedUserscript = ref(false)
 const bookmarkletNotice = ref('')
+const awaitingOfficialLogin = ref(false)
+const loginSessionNonce = ref('')
+const helperVersion = ref('')
+const helperRecheckNotice = ref('')
+const lastHandledCaptureId = ref('')
 const originalTeamId = ref(props.teamId)
 const localSelectedTeamId = ref(props.teamId)
 
-// Browser snippet that scans localStorage & sessionStorage for a valid Runway JWT and copies it.
-const EXTRACT_RUNWAY_TOKEN_SNIPPET = `(function(){var r=/eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/g,best='',bs=-1;function scan(s){if(!s||typeof s!=='string')return;var m=s.match(r);if(!m)return;m.forEach(function(t){try{var p=JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));var sc=1+(p.id?4:0)+(p.exp?2:0)+(p.email?2:0);if(p.exp&&p.exp*1000<Date.now())sc-=10;if(sc>bs){bs=sc;best=t;}}catch(e){}});}function walk(st){try{for(var i=0;i<st.length;i++){var k=st.key(i);scan(st.getItem(k));}}catch(e){}}walk(localStorage);walk(sessionStorage);if(!best){alert('未在当前页面存储中找到有效的 Runway 登录 Token。请确认已在 app.runwayml.com 登录，或按 F12 -> Network 复制任意 api.runwayml.com 请求的 Copy as cURL 粘贴回后台。');return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(best).then(function(){alert('已复制 Runway Token，请切回后台粘贴识别！');},function(){prompt('请按 Ctrl+C 复制 Runway Token：',best);});}else{prompt('请按 Ctrl+C 复制 Runway Token：',best);}})();`
-const bookmarkletHref = `javascript:${encodeURIComponent(EXTRACT_RUNWAY_TOKEN_SNIPPET)}`
+const helperDetected = computed(() => Boolean(helperVersion.value))
+const userscriptInstallUrl = '/api/v1/runway/helper.user.js'
+
+// Browser snippet that scans localStorage & sessionStorage for a valid Runway JWT.
+// If opened from Sub2API via the official login button, it posts the token straight back
+// to window.opener (zero copy/paste); otherwise it copies to clipboard cleanly.
+const { locale } = useI18n()
+const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+
+const costAccountUsdInput = ref<string>(
+  props.costBasis ? String(props.costBasis.account_cost_usd) : ''
+)
+const costTotalCreditsInput = ref<string>(
+  props.costBasis ? String(props.costBasis.total_credits) : ''
+)
+
+watch(
+  () => props.costBasis,
+  (next) => {
+    if (!next) {
+      costAccountUsdInput.value = ''
+      costTotalCreditsInput.value = ''
+      return
+    }
+    costAccountUsdInput.value = String(next.account_cost_usd)
+    costTotalCreditsInput.value = String(next.total_credits)
+  }
+)
+
+const computedCostPerCredit = computed<number | null>(() => {
+  if (costAccountUsdInput.value === '' || costTotalCreditsInput.value === '') return null
+  const cost = Number(costAccountUsdInput.value)
+  const credits = Number(costTotalCreditsInput.value)
+  if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(credits) || credits <= 0) return null
+  return cost / credits
+})
+
+const emitCostBasisFromInputs = () => {
+  if (costAccountUsdInput.value === '' && costTotalCreditsInput.value === '') {
+    emit('update:costBasis', null)
+    return
+  }
+  const cost = Number(costAccountUsdInput.value)
+  const credits = Number(costTotalCreditsInput.value)
+  if (
+    costAccountUsdInput.value !== '' &&
+    costTotalCreditsInput.value !== '' &&
+    Number.isFinite(cost) &&
+    cost >= 0 &&
+    Number.isFinite(credits) &&
+    credits > 0
+  ) {
+    emit('update:costBasis', {
+      account_cost_usd: cost,
+      total_credits: Math.round(credits),
+      cost_per_credit_usd: Number((cost / Math.round(credits)).toFixed(6))
+    })
+  }
+}
+
+const clearCostBasis = () => {
+  costAccountUsdInput.value = ''
+  costTotalCreditsInput.value = ''
+  emit('update:costBasis', null)
+}
+const extractRunwayTokenSnippet = computed(() => {
+  const isZh = locale.value.startsWith('zh')
+  const targetOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '*'
+  const msgNotFound = isZh
+    ? '未在当前页面存储中找到有效的 Runway 登录 Token。请确认已在 app.runwayml.com 登录，或按 F12 -> Network 复制任意 api.runwayml.com 请求的 Copy as cURL 粘贴回后台。'
+    : 'No valid Runway session token found on this page. Ensure you are signed in on app.runwayml.com, or copy any api.runwayml.com request as cURL from DevTools Network.'
+  const msgSentBack = isZh
+    ? '已将 Runway Token 自动回传至 Sub2API 后台，请切回后台确认保存！'
+    : 'Runway token sent back to Sub2API! Switch back to finish saving.'
+  const msgCopied = isZh
+    ? '已复制 Runway Token，请切回后台点击「一键粘贴并识别」！'
+    : 'Runway token copied! Switch back to Sub2API and click Paste & Detect.'
+  const msgPrompt = isZh ? '请按 Ctrl+C 复制 Runway Token：' : 'Press Ctrl+C to copy Runway Token:'
+  return `(function(){var r=/eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/g,best='',bs=-99;function scan(s){if(!s||typeof s!=='string')return;var m=s.match(r);if(!m)return;m.forEach(function(t){try{var p=JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));var sc=1+(p.id?4:0)+(p.exp?2:0)+(p.email?2:0);if(p.exp&&p.exp*1000<Date.now())sc-=12;if(sc>bs){bs=sc;best=t;}}catch(e){}});}function walk(st){try{for(var i=0;i<st.length;i++){var k=st.key(i);scan(st.getItem(k));}}catch(e){}}walk(localStorage);walk(sessionStorage);if(!best){alert(${JSON.stringify(msgNotFound)});return;}try{if(window.opener&&!window.opener.closed){window.opener.postMessage({type:'sub2api_runway_token',token:best},${JSON.stringify(targetOrigin)});alert(${JSON.stringify(msgSentBack)});return;}}catch(e){}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(best).then(function(){alert(${JSON.stringify(msgCopied)});},function(){prompt(${JSON.stringify(msgPrompt)},best);});}else{prompt(${JSON.stringify(msgPrompt)},best);}})();`
+})
+const bookmarkletHref = computed(() => `javascript:${encodeURIComponent(extractRunwayTokenSnippet.value)}`)
+
+function pingUserscriptHelper() {
+  if (typeof window === 'undefined') return
+  const injected = (window as unknown as { __SUB2API_RUNWAY_HELPER__?: { version?: string } })
+    .__SUB2API_RUNWAY_HELPER__
+  if (injected?.version) {
+    helperVersion.value = String(injected.version)
+    helperRecheckNotice.value = ''
+  }
+  try {
+    window.postMessage({ type: 'sub2api_runway_helper_ping' }, window.location.origin)
+  } catch {
+    // ignore postMessage errors in restricted test contexts
+  }
+}
+
+function recheckUserscriptHelper() {
+  helperRecheckNotice.value = ''
+  pingUserscriptHelper()
+  setTimeout(() => {
+    if (!helperVersion.value) {
+      helperRecheckNotice.value = text.value.helperNotDetectedRefreshTip
+    }
+  }, 250)
+}
+
+async function copyUserscriptSource() {
+  helperRecheckNotice.value = ''
+  try {
+    const resp = await fetch(userscriptInstallUrl, { cache: 'no-store' })
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`)
+    }
+    const source = await resp.text()
+    await navigator.clipboard.writeText(source)
+    copiedUserscript.value = true
+    helperRecheckNotice.value = text.value.copiedUserscriptNextStep
+    setTimeout(() => {
+      copiedUserscript.value = false
+    }, 3000)
+  } catch {
+    helperRecheckNotice.value = text.value.copyUserscriptFailed
+  }
+}
+
+function openOfficialRunwayLogin() {
+  const nonce = `rwy_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  loginSessionNonce.value = nonce
+  lastHandledCaptureId.value = ''
+  awaitingOfficialLogin.value = true
+  loginError.value = ''
+  if (typeof window !== 'undefined') {
+    const origin = window.location?.origin || ''
+    try {
+      window.postMessage(
+        { type: 'sub2api_runway_helper_start', nonce },
+        origin || '*'
+      )
+    } catch {
+      // ignore
+    }
+    const loginUrl = origin
+      ? `https://app.runwayml.com/login#sub2api_nonce=${encodeURIComponent(nonce)}&sub2api_origin=${encodeURIComponent(origin)}`
+      : 'https://app.runwayml.com/login'
+    window.open(loginUrl, 'sub2api_runway_official_login')
+  }
+}
+
+function cancelOfficialRunwayLogin() {
+  awaitingOfficialLogin.value = false
+  loginSessionNonce.value = ''
+  if (typeof window !== 'undefined') {
+    try {
+      window.postMessage({ type: 'sub2api_runway_helper_cancel' }, window.location.origin)
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function handleWindowMessage(event: MessageEvent) {
+  const payload = event.data as {
+    type?: unknown
+    token?: unknown
+    version?: unknown
+    nonce?: unknown
+    source?: unknown
+    captureId?: unknown
+  } | null
+  if (!payload || typeof payload !== 'object') return
+
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+  const isSameWindow =
+    typeof window !== 'undefined' &&
+    event.origin === currentOrigin &&
+    (event.source === window || event.source === null)
+
+  if (
+    isSameWindow &&
+    (payload.type === 'sub2api_runway_helper_ready' ||
+      payload.type === 'sub2api_runway_helper_armed')
+  ) {
+    helperVersion.value = typeof payload.version === 'string' && payload.version ? payload.version : '1.0.0'
+    helperRecheckNotice.value = ''
+    return
+  }
+
+  if (!awaitingOfficialLogin.value) return
+  if (payload.type !== 'sub2api_runway_token') return
+
+  const fromRunwayOfficial = event.origin === 'https://app.runwayml.com'
+  const fromLocalUserscript = isSameWindow && payload.source === 'userscript'
+  if (!fromRunwayOfficial && !fromLocalUserscript) return
+
+  if (typeof payload.token !== 'string' || !payload.token.trim()) return
+
+  const incomingNonce = typeof payload.nonce === 'string' ? payload.nonce : ''
+  if (fromLocalUserscript && loginSessionNonce.value && incomingNonce && incomingNonce !== loginSessionNonce.value) {
+    return
+  }
+
+  const captureId = typeof payload.captureId === 'string' ? payload.captureId : ''
+  if (captureId && captureId === lastHandledCaptureId.value) return
+  if (captureId) {
+    lastHandledCaptureId.value = captureId
+  }
+
+  awaitingOfficialLogin.value = false
+  authTab.value = 'sso'
+  ssoRawInput.value = payload.token.trim()
+  void handleInspectRawInput(payload.token.trim())
+}
+
+function handleWindowFocus() {
+  if (!helperVersion.value) {
+    pingUserscriptHelper()
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('message', handleWindowMessage)
+    window.addEventListener('focus', handleWindowFocus)
+    pingUserscriptHelper()
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('message', handleWindowMessage)
+    window.removeEventListener('focus', handleWindowFocus)
+  }
+})
 
 function resetTransientState() {
   loginIdentifier.value = ''
@@ -656,6 +1107,10 @@ function resetTransientState() {
   loginResult.value = null
   unsettledTaskCount.value = 0
   bookmarkletNotice.value = ''
+  helperRecheckNotice.value = ''
+  awaitingOfficialLogin.value = false
+  loginSessionNonce.value = ''
+  lastHandledCaptureId.value = ''
   originalTeamId.value = props.teamId
   localSelectedTeamId.value = props.teamId
 }
@@ -685,9 +1140,10 @@ const inspectWarnings = computed<string[]>(() => loginResult.value?.warnings || 
 
 const selectedWorkspace = computed<RunwayWorkspaceInfo | null>(() => {
   if (!discoveredTeams.value.length) return null
-  return (
-    discoveredTeams.value.find((t) => t.id === activeTeamId.value) || discoveredTeams.value[0]
-  )
+  if (activeTeamId.value) {
+    return discoveredTeams.value.find((t) => t.id === activeTeamId.value) || null
+  }
+  return discoveredTeams.value[0]
 })
 
 function isWorkspaceBoundByOther(ws: RunwayWorkspaceInfo): boolean {
@@ -702,6 +1158,19 @@ const selectedWorkspaceConflict = computed<RunwayWorkspaceInfo | null>(() => {
   const ws = selectedWorkspace.value
   if (!ws) return null
   return isWorkspaceBoundByOther(ws) ? ws : null
+})
+
+// Keep parent modal's bound-conflict flag in sync even when Workspace ID is edited manually.
+watch(selectedWorkspaceConflict, (conflict) => {
+  if (!loginResult.value) return
+  const metadata = selectedWorkspace.value
+    ? buildMetadataForWorkspace(selectedWorkspace.value, loginResult.value)
+    : null
+  emit('metadata-change', {
+    metadata,
+    expiresAt: loginResult.value.expires_at ?? props.initialExpiresAt ?? null,
+    hasBoundConflict: Boolean(conflict)
+  })
 })
 
 const isWorkspaceChangedFromOriginal = computed(() => {
@@ -1061,13 +1530,33 @@ function handleBookmarkletClick() {
 
 async function copyConsoleSnippet() {
   try {
-    await navigator.clipboard.writeText(EXTRACT_RUNWAY_TOKEN_SNIPPET)
+    await navigator.clipboard.writeText(extractRunwayTokenSnippet.value)
     copiedScript.value = true
     setTimeout(() => {
       copiedScript.value = false
     }, 2000)
   } catch {
     bookmarkletNotice.value = text.value.copyFallbackTip
+  }
+}
+
+async function handlePasteAndInspect() {
+  if (inspecting.value || loggingIn.value) return
+  loginError.value = ''
+  try {
+    if (!navigator.clipboard?.readText) {
+      loginError.value = text.value.clipboardReadDenied
+      return
+    }
+    const clip = (await navigator.clipboard.readText()).trim()
+    if (!clip) {
+      loginError.value = text.value.clipboardEmpty
+      return
+    }
+    ssoRawInput.value = clip
+    await handleInspectRawInput(clip)
+  } catch {
+    loginError.value = text.value.clipboardReadDenied
   }
 }
 
@@ -1143,15 +1632,14 @@ function toggleProvider(models: readonly RunwayModelOption[]) {
   emitNormalized(next)
 }
 
-const { locale } = useI18n()
 const text = computed(() =>
   locale.value.startsWith('zh')
     ? {
         authCardTitle: '自动获取 Runway Token 与工作区信息（推荐）',
         authCardHint:
-          '支持邮箱密码登录，或 Google / Apple / SSO 登录导入；自动填充 Access Token、Workspace ID、可用工作区、套餐及 Credits。',
+          '支持邮箱密码登录，或跳转 Runway 官方页（Google / Apple / 邮箱）登录并同步长效会话 Access Token（AT）与工作区/套餐/Credits。',
         tabPassword: '邮箱 / 密码登录',
-        tabSSO: 'Google / Apple / SSO',
+        tabSSO: '官方页登录（Google / Apple / 邮箱）',
         proxyActivePrefix: '当前登录/探测代理：',
         proxyDirectWarning: '当前未选择代理，登录/探测将通过服务器直连 Runway（如需走代理，请先在下方选择代理）',
         identifierLabel: 'Runway 邮箱或用户名',
@@ -1162,12 +1650,33 @@ const text = computed(() =>
         loggingIn: '正在登录 Runway...',
         passwordSecurityNote: '密码仅用于本次向 Runway 鉴权，绝不落盘或记录日志',
         editReloginNotice: '不操作则保留原 Token；重新登录会签发新 Token，需点击保存后生效',
-        ssoStep1: '在浏览器完成 Google / Apple / SSO 登录：',
-        openRunwayLogin: '打开 app.runwayml.com',
-        ssoStep2: '将右侧按钮拖到书签栏（仅需一次），登录 Runway 后点书签自动复制 Token：',
-        bookmarkletLabel: '提取 Runway Token',
-        bookmarkletTitle: '请按住并拖动到浏览器书签栏，在已登录的 app.runwayml.com 页面点击即可复制 Token',
-        bookmarkletDragTip: '提示：请将「★ 提取 Runway Token」直接拖动到浏览器书签栏后再去 Runway 页面点击（不要在此处点击）。',
+        ssoStep1: '点击跳转 Runway 官方登录页（支持 Google / Apple / 邮箱）：',
+        openRunwayLogin: '去 Runway 官方页登录',
+        openRunwayLoginAuto: '去 Runway 官方页登录并自动导入',
+        helperReadyTitle: (ver: string) => `已检测到自动同步油猴脚本 (v${ver}) — 登录后自动回传，无需复制粘贴`,
+        reinstallUserscript: '更新 / 重装脚本',
+        helperInstallTitle: '首次使用：一键安装自动同步脚本（油猴 / 篡改猴，装一次终身免粘贴）',
+        helperInstallHint:
+          '安装后，只要在 Runway 官方页完成 Google / Apple / 邮箱登录，脚本会自动抓取最新会话 Token 并无感回填到这里，并自动拉取工作区和积分。',
+        installUserscriptButton: '一键安装自动同步脚本 (.user.js)',
+        copyUserscriptButton: '复制脚本（暴力猴 + 粘贴安装）',
+        copiedUserscript: '已复制脚本源码',
+        copiedUserscriptNextStep: '已复制脚本源码！点浏览器右上角暴力猴/油猴图标的「+」新建脚本 → 全选粘贴 → Ctrl+S 保存，然后刷新本页即可生效。',
+        copyUserscriptFailed: '复制失败，请点击左侧“一键安装”链接打开脚本页面后全选复制。',
+        edgeMv3Tip: 'Edge / Chrome 暴力猴 MV3 提示：若点击左键直接显示代码未弹窗，可点「复制脚本」→ 暴力猴点「+」粘贴保存；并确保在 edge://extensions 暴力猴详情中已开启「允许用户脚本」或「开发人员模式」。',
+        recheckHelperButton: '我已安装，重新检测',
+        getTampermonkeyLink: '还没装篡改猴插件？去安装',
+        helperNotDetectedRefreshTip: '暂未检测到脚本：若刚完成安装，请按 F5 刷新本页面即可生效（或直接点下方去官方页登录，新开页面会立即生效）。',
+        ssoAutoFlowHint: '支持 Google / Apple / 邮箱任意方式；登录进工作台后 1~2 秒自动同步回来',
+        awaitingAutoSyncWithHelper: '正在等待你在 Runway 官方页完成登录，登录成功后会自动回填 Token、工作区与积分…',
+        awaitingAutoSyncNoHelper: '已打开 Runway 登录页；若已安装同步脚本将自动回传，也可展开下方备用方式。',
+        cancelWaiting: '取消等待',
+        showManualFallback: '无法安装油猴脚本？展开备用方式（书签同步 / 手动粘贴）',
+        hideManualFallback: '收起备用方式',
+        ssoStep2: '备用书签（拖到书签栏，在 Runway 已登录页点击即可回传）：',
+        bookmarkletLabel: '同步 Runway Token',
+        bookmarkletTitle: '请按住并拖动到浏览器书签栏；在已登录的 app.runwayml.com 页面点击即可自动回传或复制 Token',
+        bookmarkletDragTip: '提示：请将「★ 同步 Runway Token」直接拖动到浏览器书签栏，在已登录的 Runway 页面点击即可自动回传（不要在此处点击）。',
         showFallbackHelper: '没有书签栏 / 未提取到？',
         hideFallbackHelper: '收起备用方式',
         fallbackCurlHint:
@@ -1175,12 +1684,15 @@ const text = computed(() =>
         copyConsoleScript: '一键复制 F12 控制台脚本',
         copied: '已复制脚本',
         copyFallbackTip: '剪贴板写入失败，请直接使用 F12 Copy as cURL 粘贴。',
-        consoleScriptHint: '在 Runway 页面按 F12 切到 Console 粘贴运行即可自动复制 Token',
-        ssoStep3Label: '3. 粘贴书签复制的 Token、Bearer 请求头或 F12 Copy as cURL：',
+        consoleScriptHint: '在 Runway 页面按 F12 切到 Console 粘贴运行即可自动回传/复制 Token',
+        ssoStep3Label: '3. 若未自动回传，粘贴复制的 Token、Bearer 头或 F12 Copy as cURL：',
         ssoInputPlaceholder: "支持直接粘贴 eyJ... JWT、Authorization: Bearer ... 或整段 curl 'https://api.runwayml.com/...' 命令",
         ssoInspectButton: '识别并获取工作区与积分',
+        pasteAndInspectButton: '一键粘贴并识别',
+        clipboardEmpty: '剪贴板为空，请先在 Runway 页面点击书签或复制 Token / cURL',
+        clipboardReadDenied: '浏览器未授予读取剪贴板权限，请在上方输入框按 Ctrl+V 手动粘贴',
         inspecting: '正在识别并拉取信息...',
-        ssoSecurityNote: '后端自动提取 JWT 并通过所选代理拉取工作区、套餐与积分，不记录请求原文',
+        ssoSecurityNote: 'Runway 网页端仅签发长效 AT（约 30 天，无独立 RT）；后端通过所选代理自动拉取工作区与积分，不记录原文',
         workspacePanelTitle: '工作区、账号套餐与 Credits',
         refreshStoredAccount: '刷新实时工作区与积分',
         refreshing: '正在刷新...',
@@ -1241,12 +1753,33 @@ const text = computed(() =>
         loggingIn: 'Signing in to Runway...',
         passwordSecurityNote: 'Password is used once to authenticate and is never stored or logged.',
         editReloginNotice: 'Leave untouched to keep existing token; signing in again issues a new token applied on Save.',
-        ssoStep1: 'Sign in with Google / Apple / SSO in your browser:',
-        openRunwayLogin: 'Open app.runwayml.com',
-        ssoStep2: 'Drag this button to your bookmarks bar once, then click it on Runway to copy your token:',
-        bookmarkletLabel: 'Copy Runway Token',
-        bookmarkletTitle: 'Drag to your bookmarks bar and click it while logged into app.runwayml.com',
-        bookmarkletDragTip: 'Drag "★ Copy Runway Token" onto your browser bookmarks bar, then click it on the logged-in Runway tab.',
+        ssoStep1: 'Open Runway official login (Google / Apple / Email):',
+        openRunwayLogin: 'Open Runway Login',
+        openRunwayLoginAuto: 'Sign in on Runway & Auto-Sync',
+        helperReadyTitle: (ver: string) => `Auto-sync userscript active (v${ver}) — token syncs automatically after login`,
+        reinstallUserscript: 'Reinstall script',
+        helperInstallTitle: 'First time: install the auto-sync userscript once (Tampermonkey / Violentmonkey)',
+        helperInstallHint:
+          'After installing once, sign in on Runway via Google / Apple / Email and the script automatically captures your session token and fills workspaces & credits here with zero copy/paste.',
+        installUserscriptButton: 'Install Auto-Sync Script (.user.js)',
+        copyUserscriptButton: 'Copy Script (Paste in Violentmonkey +)',
+        copiedUserscript: 'Script Copied',
+        copiedUserscriptNextStep: 'Script copied! Click "+" in Violentmonkey/Tampermonkey → Select All & Paste → Ctrl+S to save, then refresh this page.',
+        copyUserscriptFailed: 'Copy failed. Open the install link on the left and copy the script text manually.',
+        edgeMv3Tip: 'Edge / Chrome Violentmonkey MV3 tip: if the link opens as text, click "Copy Script" → Violentmonkey "+" → Paste & Save, and enable "Allow user scripts" (or Developer Mode) in edge://extensions.',
+        recheckHelperButton: 'Recheck',
+        getTampermonkeyLink: 'Install Tampermonkey',
+        helperNotDetectedRefreshTip: 'Not detected yet: if you just installed it, refresh this page (or click Sign in on Runway directly so the script runs in the new tab).',
+        ssoAutoFlowHint: 'Works with Google, Apple, or Email login; syncs back automatically within seconds.',
+        awaitingAutoSyncWithHelper: 'Waiting for Runway login to finish — Token, Workspace and Credits will auto-fill once signed in...',
+        awaitingAutoSyncNoHelper: 'Runway login tab opened. If the userscript is installed it will sync automatically, or expand fallback options below.',
+        cancelWaiting: 'Cancel',
+        showManualFallback: 'Cannot install userscript? Expand fallback (bookmarklet / manual paste)',
+        hideManualFallback: 'Hide fallback options',
+        ssoStep2: 'Bookmarklet fallback (drag to bookmarks bar and click on signed-in Runway tab):',
+        bookmarkletLabel: 'Sync Runway Token',
+        bookmarkletTitle: 'Drag to your bookmarks bar and click it while signed into app.runwayml.com',
+        bookmarkletDragTip: 'Drag "★ Sync Runway Token" onto your bookmarks bar, then click it on the signed-in Runway tab.',
         showFallbackHelper: 'No bookmarks bar / need fallback?',
         hideFallbackHelper: 'Hide fallback',
         fallbackCurlHint:
@@ -1254,12 +1787,15 @@ const text = computed(() =>
         copyConsoleScript: 'Copy F12 Console Script',
         copied: 'Copied',
         copyFallbackTip: 'Clipboard unavailable; please use F12 Copy as cURL.',
-        consoleScriptHint: 'Paste & run in Runway DevTools Console to copy the token automatically',
-        ssoStep3Label: '3. Paste the copied Token, Authorization header, or F12 Copy as cURL:',
+        consoleScriptHint: 'Paste & run in Runway DevTools Console to send/copy the token automatically',
+        ssoStep3Label: '3. If not auto-received, paste the Token, Authorization header, or F12 Copy as cURL:',
         ssoInputPlaceholder: "Paste eyJ... JWT, Authorization: Bearer ..., or full curl 'https://api.runwayml.com/...' snippet",
         ssoInspectButton: 'Detect & Auto-fill',
+        pasteAndInspectButton: 'Paste & Detect',
+        clipboardEmpty: 'Clipboard is empty; copy the Runway token or cURL first.',
+        clipboardReadDenied: 'Clipboard read blocked by browser; paste manually into the box above.',
         inspecting: 'Inspecting session...',
-        ssoSecurityNote: 'Backend extracts the JWT safely through your selected proxy without logging the raw payload.',
+        ssoSecurityNote: 'Runway web issues a long-lived Access Token (AT, ~30d; no separate RT); backend inspects safely via selected proxy.',
         workspacePanelTitle: 'Workspace, Plan & Credits',
         refreshStoredAccount: 'Refresh Live Workspaces & Credits',
         refreshing: 'Refreshing...',

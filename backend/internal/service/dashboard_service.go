@@ -393,6 +393,22 @@ func (s *DashboardService) GetAPIKeyUsageTrend(ctx context.Context, startTime, e
 }
 
 func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) ([]usagestats.UserUsageTrendPoint, error) {
+	return s.GetUserUsageTrendWithBillingMode(ctx, startTime, endTime, granularity, limit, metric, "")
+}
+
+func (s *DashboardService) GetUserUsageTrendWithBillingMode(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, billingMode string) ([]usagestats.UserUsageTrendPoint, error) {
+	type userUsageTrendByBillingModeRepo interface {
+		GetUserUsageTrendWithBillingMode(context.Context, time.Time, time.Time, string, int, string, string) ([]usagestats.UserUsageTrendPoint, error)
+	}
+	if billingMode != "" {
+		if repo, ok := s.usageRepo.(userUsageTrendByBillingModeRepo); ok {
+			trend, err := repo.GetUserUsageTrendWithBillingMode(ctx, startTime, endTime, granularity, limit, metric, billingMode)
+			if err != nil {
+				return nil, fmt.Errorf("get user usage trend by billing mode: %w", err)
+			}
+			return trend, nil
+		}
+	}
 	trend, err := s.usageRepo.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit, metric)
 	if err != nil {
 		return nil, fmt.Errorf("get user usage trend: %w", err)
@@ -401,11 +417,46 @@ func (s *DashboardService) GetUserUsageTrend(ctx context.Context, startTime, end
 }
 
 func (s *DashboardService) GetUserSpendingRanking(ctx context.Context, startTime, endTime time.Time, limit int) (*usagestats.UserSpendingRankingResponse, error) {
+	return s.GetUserSpendingRankingWithBillingMode(ctx, startTime, endTime, limit, "")
+}
+
+func (s *DashboardService) GetUserSpendingRankingWithBillingMode(ctx context.Context, startTime, endTime time.Time, limit int, billingMode string) (*usagestats.UserSpendingRankingResponse, error) {
+	type userSpendingRankingByBillingModeRepo interface {
+		GetUserSpendingRankingWithBillingMode(context.Context, time.Time, time.Time, int, string) (*usagestats.UserSpendingRankingResponse, error)
+	}
+	if billingMode != "" {
+		if repo, ok := s.usageRepo.(userSpendingRankingByBillingModeRepo); ok {
+			ranking, err := repo.GetUserSpendingRankingWithBillingMode(ctx, startTime, endTime, limit, billingMode)
+			if err != nil {
+				return nil, fmt.Errorf("get user spending ranking by billing mode: %w", err)
+			}
+			return ranking, nil
+		}
+	}
 	ranking, err := s.usageRepo.GetUserSpendingRanking(ctx, startTime, endTime, limit)
 	if err != nil {
 		return nil, fmt.Errorf("get user spending ranking: %w", err)
 	}
 	return ranking, nil
+}
+
+// GetBillingSplitStats returns side-by-side text/image/video usage & revenue totals.
+func (s *DashboardService) GetBillingSplitStats(ctx context.Context, startTime, endTime time.Time) (*usagestats.BillingSplitSummary, error) {
+	type billingSplitStatsRepo interface {
+		GetBillingSplitStats(context.Context, time.Time, time.Time) (*usagestats.BillingSplitSummary, error)
+	}
+	if repo, ok := s.usageRepo.(billingSplitStatsRepo); ok {
+		summary, err := repo.GetBillingSplitStats(ctx, startTime, endTime)
+		if err != nil {
+			return nil, fmt.Errorf("get billing split stats: %w", err)
+		}
+		return summary, nil
+	}
+	return &usagestats.BillingSplitSummary{
+		Token: usagestats.BillingSplitCategoryStat{Category: "token"},
+		Image: usagestats.BillingSplitCategoryStat{Category: "image"},
+		Video: usagestats.BillingSplitCategoryStat{Category: "video"},
+	}, nil
 }
 
 func (s *DashboardService) GetUserBreakdownStats(ctx context.Context, startTime, endTime time.Time, dim usagestats.UserBreakdownDimension, limit int) ([]usagestats.UserBreakdownItem, error) {

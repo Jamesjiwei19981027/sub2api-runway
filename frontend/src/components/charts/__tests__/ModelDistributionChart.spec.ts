@@ -17,8 +17,14 @@ const messages: Record<string, string> = {
   'admin.dashboard.requests': 'Requests',
   'admin.dashboard.tokens': 'Tokens',
   'admin.dashboard.actual': 'Actual',
+  'admin.dashboard.actualTooltip': 'Actual tooltip',
   'admin.dashboard.accountCost': 'Account Cost',
+  'admin.dashboard.accountCostTooltip': 'Account cost tooltip',
+  'admin.dashboard.netRevenue': 'Net Revenue',
+  'admin.dashboard.netRevenueTooltip': 'Net revenue tooltip',
+  'admin.dashboard.netRevenueMargin': 'Net revenue {amount} ({margin})',
   'admin.dashboard.standard': 'Standard',
+  'admin.dashboard.standardTooltip': 'Standard tooltip',
   'admin.dashboard.metricTokens': 'By Tokens',
   'admin.dashboard.metricActualCost': 'By Actual Cost',
   'admin.dashboard.noDataAvailable': 'No data available',
@@ -146,6 +152,7 @@ describe('ModelDistributionChart', () => {
     })
 
     expect(wrapper.text()).not.toContain('Account Cost')
+    expect(wrapper.text()).not.toContain('Net Revenue')
     expect(wrapper.findAll('thead th')).toHaveLength(5)
     expect(wrapper.findAll('tbody tr')[0].findAll('td')).toHaveLength(5)
   })
@@ -197,5 +204,44 @@ describe('ModelDistributionChart', () => {
     expect(rows[3].text()).toContain('4')
     expect(rows[3].text()).toContain('400')
     expect(rows[3].text()).toContain('$10.00')
+  })
+
+  it('falls back to actual_cost slices when token totals are all zero (e.g. per-image billing)', () => {
+    const wrapper = mount(ModelDistributionChart, {
+      props: {
+        metric: 'tokens',
+        modelStats: [
+          {
+            model: 'gpt-image-1',
+            requests: 10,
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost: 1.5,
+            actual_cost: 2.0,
+            account_cost: 1.2,
+          },
+          {
+            model: 'imagen-3',
+            requests: 6,
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 0,
+            cost: 0.8,
+            actual_cost: 1.1,
+            account_cost: 0.7,
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          LoadingSpinner: true,
+        },
+      },
+    })
+
+    const chartData = JSON.parse(wrapper.find('.chart-data').text())
+    expect(chartData.labels).toEqual(['gpt-image-1', 'imagen-3'])
+    expect(chartData.datasets[0].data).toEqual([2, 1.1])
   })
 })

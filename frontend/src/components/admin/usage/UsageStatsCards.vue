@@ -63,16 +63,32 @@
         <Icon name="dollar" size="md" />
       </div>
       <div class="min-w-0 flex-1">
-        <p class="text-xs font-medium text-gray-500">{{ t('usage.totalCost') }}</p>
+        <p class="text-xs font-medium text-gray-500">
+          {{ showAccountCost ? t('admin.dashboard.actual') : t('usage.totalCost') }}
+        </p>
         <p class="text-xl font-bold text-green-600">
           ${{ (stats?.total_actual_cost || 0).toFixed(4) }}
         </p>
-        <p class="text-xs text-gray-400">
+        <p class="flex flex-wrap items-center gap-x-1 text-xs text-gray-400">
           <template v-if="showAccountCost && totalAccountCost != null">
-            <span class="text-orange-500">{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span>
-            <span> · </span>
+            <span class="text-orange-500" :title="t('admin.dashboard.accountCostTooltip')"
+              >{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span
+            >
+            <span>·</span>
+            <span
+              :class="netRevenueTextClass(stats?.total_actual_cost || 0, totalAccountCost)"
+              :title="
+                t('admin.dashboard.netRevenueMargin', {
+                  amount: formatSignedNetRevenue(stats?.total_actual_cost || 0, totalAccountCost, 4),
+                  margin: formatProfitMargin(stats?.total_actual_cost || 0, totalAccountCost)
+                })
+              "
+            >
+              {{ t('usage.netRevenue') }} {{ formatSignedNetRevenue(stats?.total_actual_cost || 0, totalAccountCost, 4) }}
+            </span>
+            <span>·</span>
           </template>
-          <span>
+          <span :title="t('admin.dashboard.standardTooltip')">
             {{ t('usage.standardCost') }}
             <span :class="{ 'line-through': strikeStandardCost }">${{ (stats?.total_cost || 0).toFixed(4) }}</span>
           </span>
@@ -94,6 +110,7 @@ import { useI18n } from 'vue-i18n'
 import type { AdminUsageStatsResponse } from '@/api/admin/usage'
 import type { UsageStatsResponse } from '@/types'
 import Icon from '@/components/icons/Icon.vue'
+import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 const props = withDefaults(defineProps<{
   stats: (AdminUsageStatsResponse | UsageStatsResponse) | null

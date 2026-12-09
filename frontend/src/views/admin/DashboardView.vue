@@ -110,23 +110,28 @@
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ formatTokens(stats.today_tokens) }}
                 </p>
-                <p class="text-xs">
+                <p class="flex flex-wrap items-center gap-x-1 text-xs">
                   <span
                     class="text-green-600 dark:text-green-400"
-                    :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.today_actual_cost) }}</span
+                    :title="t('admin.dashboard.actualTooltip')"
+                    >{{ t('admin.dashboard.actual') }} ${{ formatCost(stats.today_actual_cost) }}</span
                   >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
+                  <span class="text-gray-400 dark:text-gray-500">/</span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
-                    :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.today_account_cost) }}</span
+                    :title="t('admin.dashboard.accountCostTooltip')"
+                    >{{ t('admin.dashboard.accountCost') }} ${{ formatCost(stats.today_account_cost) }}</span
                   >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
+                  <span class="text-gray-400 dark:text-gray-500">/</span>
                   <span
-                    class="text-gray-400 dark:text-gray-500"
-                    :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.today_cost) }}</span
+                    :class="netRevenueTextClass(stats.today_actual_cost, stats.today_account_cost)"
+                    :title="
+                      t('admin.dashboard.netRevenueMargin', {
+                        amount: formatSignedNetRevenue(stats.today_actual_cost, stats.today_account_cost),
+                        margin: formatProfitMargin(stats.today_actual_cost, stats.today_account_cost)
+                      })
+                    "
+                    >{{ t('admin.dashboard.netRevenue') }} {{ formatSignedNetRevenue(stats.today_actual_cost, stats.today_account_cost) }}</span
                   >
                 </p>
               </div>
@@ -146,23 +151,28 @@
                 <p class="text-xl font-bold text-gray-900 dark:text-white">
                   {{ formatTokens(stats.total_tokens) }}
                 </p>
-                <p class="text-xs">
+                <p class="flex flex-wrap items-center gap-x-1 text-xs">
                   <span
                     class="text-green-600 dark:text-green-400"
-                    :title="t('admin.dashboard.actual')"
-                    >${{ formatCost(stats.total_actual_cost) }}</span
+                    :title="t('admin.dashboard.actualTooltip')"
+                    >{{ t('admin.dashboard.actual') }} ${{ formatCost(stats.total_actual_cost) }}</span
                   >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
+                  <span class="text-gray-400 dark:text-gray-500">/</span>
                   <span
                     class="text-orange-500 dark:text-orange-400"
-                    :title="t('admin.dashboard.accountCost')"
-                    >${{ formatCost(stats.total_account_cost) }}</span
+                    :title="t('admin.dashboard.accountCostTooltip')"
+                    >{{ t('admin.dashboard.accountCost') }} ${{ formatCost(stats.total_account_cost) }}</span
                   >
-                  <span class="text-gray-400 dark:text-gray-500"> / </span>
+                  <span class="text-gray-400 dark:text-gray-500">/</span>
                   <span
-                    class="text-gray-400 dark:text-gray-500"
-                    :title="t('admin.dashboard.standard')"
-                    >${{ formatCost(stats.total_cost) }}</span
+                    :class="netRevenueTextClass(stats.total_actual_cost, stats.total_account_cost)"
+                    :title="
+                      t('admin.dashboard.netRevenueMargin', {
+                        amount: formatSignedNetRevenue(stats.total_actual_cost, stats.total_account_cost),
+                        margin: formatProfitMargin(stats.total_actual_cost, stats.total_account_cost)
+                      })
+                    "
+                    >{{ t('admin.dashboard.netRevenue') }} {{ formatSignedNetRevenue(stats.total_actual_cost, stats.total_account_cost) }}</span
                   >
                 </p>
               </div>
@@ -297,6 +307,17 @@
             </div>
           </div>
 
+          <!-- Modality Split Dedicated Dashboards (Text / Image / Video) -->
+          <BillingSplitOverviewCard
+            v-model="activeBillingMode"
+            :split="billingSplit"
+            :runway-cost-config="runwayCostConfig"
+            :loading="billingSplitLoading"
+            @update:model-value="onBillingModeChange"
+            @view-usage="goToUsageByBillingMode"
+            @cost-config-updated="runwayCostConfig = $event"
+          />
+
           <!-- Charts Grid -->
           <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <ModelDistributionChart
@@ -311,10 +332,37 @@
               :ranking-error="rankingError"
               :start-date="startDate"
               :end-date="endDate"
+              :filters="billingModeFilter"
               @ranking-click="goToUserUsage"
             />
             <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
           </div>
+
+          <!-- Group Distribution (Pool Routing) -->
+          <GroupDistributionChart
+            :group-stats="groupStats"
+            :loading="chartsLoading"
+            :metric="groupMetric"
+            :show-metric-toggle="true"
+            :enable-breakdown="true"
+            :start-date="startDate"
+            :end-date="endDate"
+            :filters="billingModeFilter"
+            @update:metric="groupMetric = $event"
+          />
+
+          <!-- Account Pool Routing & Upstream Billing Rates Overview -->
+          <AccountPoolOverviewCard
+            :items="accountPoolItems"
+            :summary="accountPoolSummary"
+            :loading="accountPoolLoading"
+            :start-date="startDate"
+            :end-date="endDate"
+            :billing-mode="activeBillingMode"
+            @refresh="loadAccountPoolOverview"
+            @view-usage="goToAccountUsage"
+            @snapshot-updated="onAccountPoolSnapshotUpdated"
+          />
 
           <!-- User Usage Trend (Full Width) -->
           <div class="card p-4">
@@ -356,20 +404,34 @@ import { useAppStore } from '@/stores/app'
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
 import type {
+  AccountPoolOverviewItem,
+  AccountPoolOverviewSummary,
+  BillingSplitResponse,
+  RunwayGlobalCostConfig
+} from '@/api/admin/dashboard'
+import type {
   DashboardStats,
   TrendDataPoint,
   ModelStat,
+  GroupStat,
   UserUsageTrendPoint,
-  UserSpendingRankingItem
+  UserSpendingRankingItem,
+  UpstreamBillingProbeSnapshot
 } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Select from '@/components/common/Select.vue'
+import BillingSplitOverviewCard, {
+  type DashboardBillingMode
+} from '@/components/charts/BillingSplitOverviewCard.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
+import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
+import AccountPoolOverviewCard from '@/components/charts/AccountPoolOverviewCard.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
+import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 import {
   Chart as ChartJS,
@@ -405,8 +467,20 @@ const rankingLoading = ref(false)
 const rankingError = ref(false)
 
 // Chart data
+const activeBillingMode = ref<DashboardBillingMode>('')
+const billingSplit = ref<BillingSplitResponse | null>(null)
+const billingSplitLoading = ref(false)
+const runwayCostConfig = ref<RunwayGlobalCostConfig | null>(null)
+const billingModeFilter = computed(() =>
+  activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {}
+)
 const trendData = ref<TrendDataPoint[]>([])
 const modelStats = ref<ModelStat[]>([])
+const groupStats = ref<GroupStat[]>([])
+const groupMetric = ref<'tokens' | 'actual_cost'>('actual_cost')
+const accountPoolItems = ref<AccountPoolOverviewItem[]>([])
+const accountPoolSummary = ref<AccountPoolOverviewSummary | null>(null)
+const accountPoolLoading = ref(false)
 const userTrend = ref<UserUsageTrendPoint[]>([])
 const userTrendMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const rankingItems = ref<UserSpendingRankingItem[]>([])
@@ -416,6 +490,8 @@ const rankingTotalTokens = ref(0)
 let chartLoadSeq = 0
 let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
+let accountPoolLoadSeq = 0
+let billingSplitLoadSeq = 0
 const rankingLimit = 12
 
 // Helper function to format date in local timezone
@@ -633,6 +709,49 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
   })
 }
 
+const goToAccountUsage = (item: AccountPoolOverviewItem) => {
+  void router.push({
+    path: '/admin/usage',
+    query: {
+      account_id: String(item.account_id),
+      start_date: startDate.value,
+      end_date: endDate.value,
+      ...(activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {})
+    }
+  })
+}
+
+const goToUsageByBillingMode = (mode: 'token' | 'image' | 'video') => {
+  void router.push({
+    path: '/admin/usage',
+    query: {
+      billing_mode: mode,
+      start_date: startDate.value,
+      end_date: endDate.value
+    }
+  })
+}
+
+const onBillingModeChange = () => {
+  const preferredMetric =
+    activeBillingMode.value === 'image' || activeBillingMode.value === 'video'
+      ? 'actual_cost'
+      : 'tokens'
+  groupMetric.value = preferredMetric
+  userTrendMetric.value = preferredMetric
+  void loadChartDataForActiveMode()
+}
+
+const onAccountPoolSnapshotUpdated = (payload: {
+  accountId: number
+  snapshot: UpstreamBillingProbeSnapshot | null
+}) => {
+  const target = accountPoolItems.value.find((item) => item.account_id === payload.accountId)
+  if (target) {
+    target.upstream_billing_probe = payload.snapshot
+  }
+}
+
 // Date range change handler
 const onDateRangeChange = (range: {
   startDate: string
@@ -666,10 +785,11 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
       start_date: startDate.value,
       end_date: endDate.value,
       granularity: granularity.value,
+      ...(activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {}),
       include_stats: includeStats,
       include_trend: true,
       include_model_stats: true,
-      include_group_stats: false,
+      include_group_stats: true,
       include_users_trend: false
     })
     if (currentSeq !== chartLoadSeq) return
@@ -678,6 +798,7 @@ const loadDashboardSnapshot = async (includeStats: boolean) => {
     }
     trendData.value = response.trend || []
     modelStats.value = response.models || []
+    groupStats.value = response.groups || []
   } catch (error) {
     if (currentSeq !== chartLoadSeq) return
     appStore.showError(t('admin.dashboard.failedToLoad'))
@@ -706,7 +827,8 @@ const loadUsersTrend = async () => {
       end_date: endDate.value,
       granularity: granularity.value,
       limit: 12,
-      metric: userTrendMetric.value
+      metric: userTrendMetric.value,
+      ...(activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {})
     })
     if (currentSeq !== usersTrendLoadSeq) return
     userTrend.value = response.trend || []
@@ -729,7 +851,8 @@ const loadUserSpendingRanking = async () => {
     const response = await adminAPI.dashboard.getUserSpendingRanking({
       start_date: startDate.value,
       end_date: endDate.value,
-      limit: rankingLimit
+      limit: rankingLimit,
+      ...(activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {})
     })
     if (currentSeq !== rankingLoadSeq) return
     rankingItems.value = response.ranking || []
@@ -751,19 +874,86 @@ const loadUserSpendingRanking = async () => {
   }
 }
 
+const loadBillingSplit = async () => {
+  const currentSeq = ++billingSplitLoadSeq
+  billingSplitLoading.value = true
+  try {
+    const response = await adminAPI.dashboard.getBillingSplit({
+      start_date: startDate.value,
+      end_date: endDate.value
+    })
+    if (currentSeq !== billingSplitLoadSeq) return
+    billingSplit.value = response
+  } catch (error) {
+    if (currentSeq !== billingSplitLoadSeq) return
+    console.error('Error loading billing split stats:', error)
+    billingSplit.value = null
+  } finally {
+    if (currentSeq === billingSplitLoadSeq) {
+      billingSplitLoading.value = false
+    }
+  }
+}
+
+const loadRunwayCostConfig = async () => {
+  try {
+    runwayCostConfig.value = await adminAPI.dashboard.getRunwayCostConfig()
+  } catch (error) {
+    console.error('Error loading Runway default cost config:', error)
+  }
+}
+
+const loadAccountPoolOverview = async () => {
+  const currentSeq = ++accountPoolLoadSeq
+  accountPoolLoading.value = true
+  try {
+    const response = await adminAPI.dashboard.getAccountPoolOverview({
+      start_date: startDate.value,
+      end_date: endDate.value,
+      ...(activeBillingMode.value ? { billing_mode: activeBillingMode.value } : {})
+    })
+    if (currentSeq !== accountPoolLoadSeq) return
+    accountPoolItems.value = response.items || []
+    accountPoolSummary.value = response.summary || null
+  } catch (error) {
+    if (currentSeq !== accountPoolLoadSeq) return
+    console.error('Error loading account pool overview:', error)
+    accountPoolItems.value = []
+    accountPoolSummary.value = null
+  } finally {
+    if (currentSeq === accountPoolLoadSeq) {
+      accountPoolLoading.value = false
+    }
+  }
+}
+
+const loadChartDataForActiveMode = async () => {
+  await Promise.all([
+    loadDashboardSnapshot(false),
+    loadUsersTrend(),
+    loadUserSpendingRanking(),
+    loadAccountPoolOverview()
+  ])
+}
+
 const loadDashboardStats = async () => {
   await Promise.all([
     loadDashboardSnapshot(true),
+    loadBillingSplit(),
+    loadRunwayCostConfig(),
     loadUsersTrend(),
-    loadUserSpendingRanking()
+    loadUserSpendingRanking(),
+    loadAccountPoolOverview()
   ])
 }
 
 const loadChartData = async () => {
   await Promise.all([
     loadDashboardSnapshot(false),
+    loadBillingSplit(),
     loadUsersTrend(),
-    loadUserSpendingRanking()
+    loadUserSpendingRanking(),
+    loadAccountPoolOverview()
   ])
 }
 

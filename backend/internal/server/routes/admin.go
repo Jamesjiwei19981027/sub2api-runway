@@ -292,6 +292,8 @@ func registerDashboardRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		dashboard.GET("/trend", h.Admin.Dashboard.GetUsageTrend)
 		dashboard.GET("/models", h.Admin.Dashboard.GetModelStats)
 		dashboard.GET("/groups", h.Admin.Dashboard.GetGroupStats)
+		dashboard.GET("/account-pool", h.Admin.Account.GetPoolOverview)
+		dashboard.GET("/billing-split", h.Admin.Dashboard.GetBillingSplit)
 		dashboard.GET("/api-keys-trend", h.Admin.Dashboard.GetAPIKeyUsageTrend)
 		dashboard.GET("/users-trend", h.Admin.Dashboard.GetUserUsageTrend)
 		dashboard.GET("/users-ranking", h.Admin.Dashboard.GetUserSpendingRanking)
@@ -520,6 +522,8 @@ func registerRunwayRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		runway.POST("/login", h.Admin.Account.RunwayLogin)
 		runway.POST("/inspect", h.Admin.Account.RunwayInspect)
+		runway.GET("/cost-config", h.Admin.Setting.GetRunwayCostConfig)
+		runway.PUT("/cost-config", h.Admin.Setting.UpdateRunwayCostConfig)
 	}
 }
 

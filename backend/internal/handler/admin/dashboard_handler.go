@@ -76,6 +76,19 @@ func parseOptionalBoolDashboardFilter(c *gin.Context, name string) (*bool, error
 	return &value, nil
 }
 
+func parseOptionalBillingModeFilter(c *gin.Context) (string, error) {
+	raw := strings.TrimSpace(c.Query("billing_mode"))
+	if raw == "" {
+		return "", nil
+	}
+	switch service.BillingMode(raw) {
+	case service.BillingModeToken, service.BillingModeImage, service.BillingModeVideo, service.BillingModePerRequest:
+		return raw, nil
+	default:
+		return "", errors.New("invalid billing_mode, use token/image/video/per_request")
+	}
+}
+
 // GetStats handles getting dashboard statistics
 // GET /api/v1/admin/dashboard/stats
 func (h *DashboardHandler) GetStats(c *gin.Context) {
@@ -272,8 +285,13 @@ func (h *DashboardHandler) GetUsageTrend(c *gin.Context) {
 		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
 		return
 	}
+	billingMode, err := parseOptionalBillingModeFilter(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
-	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	trend, hit, err := h.getUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, nativeCompactionV2, billingType, billingMode, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get usage trend")
 		return
@@ -364,8 +382,13 @@ func (h *DashboardHandler) GetModelStats(c *gin.Context) {
 		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
 		return
 	}
+	billingMode, err := parseOptionalBillingModeFilter(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
-	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, modelSource, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getModelStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, modelSource, requestType, stream, nativeCompactionV2, billingType, billingMode, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get model statistics")
 		return
@@ -446,8 +469,13 @@ func (h *DashboardHandler) GetGroupStats(c *gin.Context) {
 		response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
 		return
 	}
+	billingMode, err := parseOptionalBillingModeFilter(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
-	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, nativeCompactionV2, billingType, upstreamModelMismatch)
+	stats, hit, err := h.getGroupStatsCached(c.Request.Context(), startTime, endTime, userID, apiKeyID, accountID, groupID, requestType, stream, nativeCompactionV2, billingType, billingMode, upstreamModelMismatch)
 	if err != nil {
 		response.Error(c, 500, "Failed to get group statistics")
 		return
@@ -504,7 +532,12 @@ func (h *DashboardHandler) GetUserUsageTrend(c *gin.Context) {
 	if metric != "tokens" && metric != "actual_cost" {
 		metric = "tokens"
 	}
-	trend, hit, err := h.getUserUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit, metric)
+	billingMode, err := parseOptionalBillingModeFilter(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	trend, hit, err := h.getUserUsageTrendCached(c.Request.Context(), startTime, endTime, granularity, limit, metric, billingMode)
 	if err != nil {
 		response.Error(c, 500, "Failed to get user usage trend")
 		return
@@ -544,15 +577,22 @@ func parseRankingLimit(raw string) int {
 func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 	startTime, endTime := parseTimeRange(c)
 	limit := parseRankingLimit(c.DefaultQuery("limit", "12"))
+	billingMode, err := parseOptionalBillingModeFilter(c)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 
 	keyRaw, _ := json.Marshal(struct {
-		Start string `json:"start"`
-		End   string `json:"end"`
-		Limit int    `json:"limit"`
+		Start       string `json:"start"`
+		End         string `json:"end"`
+		Limit       int    `json:"limit"`
+		BillingMode string `json:"billing_mode,omitempty"`
 	}{
-		Start: startTime.UTC().Format(time.RFC3339),
-		End:   endTime.UTC().Format(time.RFC3339),
-		Limit: limit,
+		Start:       startTime.UTC().Format(time.RFC3339),
+		End:         endTime.UTC().Format(time.RFC3339),
+		Limit:       limit,
+		BillingMode: billingMode,
 	})
 	cacheKey := string(keyRaw)
 	if cached, ok := dashboardUsersRankingCache.Get(cacheKey); ok {
@@ -561,7 +601,7 @@ func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 		return
 	}
 
-	ranking, err := h.dashboardService.GetUserSpendingRanking(c.Request.Context(), startTime, endTime, limit)
+	ranking, err := h.dashboardService.GetUserSpendingRankingWithBillingMode(c.Request.Context(), startTime, endTime, limit, billingMode)
 	if err != nil {
 		response.Error(c, 500, "Failed to get user spending ranking")
 		return
@@ -734,6 +774,12 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 			dim.BillingType = &btVal
 		}
 	}
+	if billingMode, err := parseOptionalBillingModeFilter(c); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	} else {
+		dim.BillingMode = billingMode
+	}
 
 	// sort_by 由 repo 层 allowlist 校验;非法值静默回退默认排序(actual_cost)。
 	dim.SortBy = strings.TrimSpace(c.Query("sort_by"))
@@ -755,6 +801,24 @@ func (h *DashboardHandler) GetUserBreakdown(c *gin.Context) {
 
 	response.Success(c, gin.H{
 		"users":      stats,
+		"start_date": startTime.Format("2006-01-02"),
+		"end_date":   endTime.Add(-24 * time.Hour).Format("2006-01-02"),
+	})
+}
+
+// GetBillingSplit returns independent text/image/video usage & revenue totals for the selected time range.
+// GET /api/v1/admin/dashboard/billing-split
+func (h *DashboardHandler) GetBillingSplit(c *gin.Context) {
+	startTime, endTime := parseTimeRange(c)
+	summary, err := h.dashboardService.GetBillingSplitStats(c.Request.Context(), startTime, endTime)
+	if err != nil {
+		response.Error(c, 500, "Failed to get billing split statistics")
+		return
+	}
+	response.Success(c, gin.H{
+		"token":      summary.Token,
+		"image":      summary.Image,
+		"video":      summary.Video,
 		"start_date": startTime.Format("2006-01-02"),
 		"end_date":   endTime.Add(-24 * time.Hour).Format("2006-01-02"),
 	})

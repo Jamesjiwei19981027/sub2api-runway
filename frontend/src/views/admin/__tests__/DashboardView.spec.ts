@@ -5,10 +5,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { DashboardStats } from '@/types'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, getAccountPoolOverview, getBillingSplit, getRunwayCostConfig } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
-  getUserSpendingRanking: vi.fn()
+  getUserSpendingRanking: vi.fn(),
+  getAccountPoolOverview: vi.fn(),
+  getBillingSplit: vi.fn(),
+  getRunwayCostConfig: vi.fn()
 }))
 
 vi.mock('vue-chartjs', () => ({
@@ -20,7 +23,10 @@ vi.mock('@/api/admin', () => ({
     dashboard: {
       getSnapshotV2,
       getUserUsageTrend,
-      getUserSpendingRanking
+      getUserSpendingRanking,
+      getAccountPoolOverview,
+      getBillingSplit,
+      getRunwayCostConfig
     }
   }
 }))
@@ -97,6 +103,28 @@ describe('admin DashboardView', () => {
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
+    getAccountPoolOverview.mockReset()
+    getBillingSplit.mockReset()
+    getRunwayCostConfig.mockReset()
+
+    getAccountPoolOverview.mockResolvedValue({
+      items: [],
+      summary: null,
+      start_date: '',
+      end_date: ''
+    })
+    getBillingSplit.mockResolvedValue({
+      token: { category: 'token', requests: 0, input_tokens: 0, output_tokens: 0, cache_tokens: 0, total_tokens: 0, image_count: 0, video_count: 0, video_duration_seconds: 0, cost: 0, actual_cost: 0, account_cost: 0, net_revenue: 0 },
+      image: { category: 'image', requests: 0, input_tokens: 0, output_tokens: 0, cache_tokens: 0, total_tokens: 0, image_count: 0, video_count: 0, video_duration_seconds: 0, cost: 0, actual_cost: 0, account_cost: 0, net_revenue: 0 },
+      video: { category: 'video', requests: 0, input_tokens: 0, output_tokens: 0, cache_tokens: 0, total_tokens: 0, image_count: 0, video_count: 0, video_duration_seconds: 0, cost: 0, actual_cost: 0, account_cost: 0, net_revenue: 0 },
+      start_date: '',
+      end_date: ''
+    })
+    getRunwayCostConfig.mockResolvedValue({
+      default_account_cost_usd: 100,
+      default_total_credits: 10000,
+      default_cost_per_credit_usd: 0.01
+    })
 
     getSnapshotV2.mockResolvedValue({
       stats: createDashboardStats(),
@@ -126,8 +154,8 @@ describe('admin DashboardView', () => {
     const wrapper = mount(DashboardView, {
       global: { stubs: {
         AppLayout: { template: '<div><slot /></div>' }, LoadingSpinner: true,
-        Icon: true, DateRangePicker: true, Select: true, ModelDistributionChart: true,
-        TokenUsageTrend: true
+        Icon: true, DateRangePicker: true, Select: true, BillingSplitOverviewCard: true, ModelDistributionChart: true,
+        GroupDistributionChart: true, AccountPoolOverviewCard: true, TokenUsageTrend: true
       } }
     })
     await flushPromises()
@@ -152,7 +180,10 @@ describe('admin DashboardView', () => {
           Icon: true,
           DateRangePicker: true,
           Select: true,
+          BillingSplitOverviewCard: true,
           ModelDistributionChart: true,
+          GroupDistributionChart: true,
+          AccountPoolOverviewCard: true,
           TokenUsageTrend: true,
           Line: true
         }

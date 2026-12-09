@@ -724,4 +724,29 @@ func TestWebRunwayAdapter_InspectToken_MultiWorkspaceAndValidation(t *testing.T)
 	NormalizeRunwayCredentials(creds)
 	require.Equal(t, "88005566", creds["workspace_id"])
 	require.Equal(t, int64(1900000000), creds["expires_at"])
+
+	// 4. ValidateRunwayAccountForUpdate allows non-token edits (status/proxy/notes) on expired accounts,
+	// while still rejecting an expired JWT when a new access_token is submitted.
+	err = ValidateRunwayAccountForUpdate(PlatformRunway, AccountTypeSession, map[string]any{
+		"access_token": expiredJWT,
+		"team_id":      "99001122",
+	}, false)
+	require.NoError(t, err)
+	err = ValidateRunwayAccountForUpdate(PlatformRunway, AccountTypeSession, map[string]any{
+		"access_token": expiredJWT,
+		"team_id":      "99001122",
+	}, true)
+	require.Error(t, err)
+
+	// 5. ExtractRunwayToken prefers valid Authorization: Bearer JWT over earlier expired/cookie JWTs.
+	mixedCurl := `curl 'https://api.runwayml.com/v1/teams' -H 'cookie: old=` + expiredJWT + `' -H 'authorization: Bearer ` + validJWT + `'`
+	extracted, err := ExtractRunwayToken(mixedCurl)
+	require.NoError(t, err)
+	require.Equal(t, validJWT, extracted)
+
+	// 6. InspectTokenForWorkspace probes a bound workspace explicitly even if /v1/teams omits it.
+	resMissing, err := adapter.InspectTokenForWorkspace(context.Background(), nil, "", validJWT, "77777777")
+	require.NoError(t, err)
+	require.Equal(t, "77777777", resMissing.Teams[0].ID)
+	require.NotEmpty(t, resMissing.Warnings)
 }

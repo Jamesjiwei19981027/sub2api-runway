@@ -1145,30 +1145,104 @@
             </p>
             <div
               v-if="createForm.platform === 'runway' || createForm.platform === 'composite'"
-              class="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
+              class="mt-3 space-y-2.5 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
             >
-              <input
-                v-model="createVideoPriceSearch"
-                type="search"
-                :placeholder="runwayPricingUiText.searchPlaceholder"
-                class="input min-w-[12rem] flex-1 text-xs"
-              />
-              <div class="flex items-center gap-1.5">
-                <input
-                  v-model.number="createRunwayUsdPer100Credits"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  :placeholder="runwayPricingUiText.usdPer100Placeholder"
-                  class="input w-36 text-xs"
-                />
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
-                  @click="fillCreateRunwayPrices"
+              <!-- 按账号总价一键推算 -->
+              <div
+                class="rounded-md border border-primary-200/70 bg-white/80 p-2.5 dark:border-primary-800/50 dark:bg-dark-900/50"
+                data-testid="create-runway-budget-calculator"
+              >
+                <div class="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+                  <span class="font-medium text-gray-800 dark:text-gray-200">
+                    {{ runwayPricingUiText.budgetCalcTitle }}
+                  </span>
+                  <span class="text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ runwayPricingUiText.effectiveMultiplierLabel }}: {{ createRunwayBudgetSummary.effectiveMultiplier }}x
+                  </span>
+                </div>
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.accountCreditsLabel }}
+                    </span>
+                    <input
+                      v-model.number="createRunwayAccountCredits"
+                      type="number"
+                      step="100"
+                      min="1"
+                      data-testid="create-runway-account-credits"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.targetTotalUsdLabel }}
+                    </span>
+                    <input
+                      v-model.number="createRunwayTargetTotalUsd"
+                      type="number"
+                      step="1"
+                      min="0"
+                      data-testid="create-runway-target-total"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.opsCostPerSecLabel }}
+                    </span>
+                    <input
+                      v-model.number="createRunwayOpsPerSec"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      data-testid="create-runway-ops-per-sec"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="create-runway-apply-budget"
+                    class="btn btn-primary btn-sm whitespace-nowrap text-xs"
+                    :disabled="!createRunwayBudgetSummary.valid"
+                    @click="fillCreateRunwayPricesByBudget"
+                  >
+                    {{ runwayPricingUiText.applyBudgetPricing }}
+                  </button>
+                </div>
+                <p
+                  v-if="createRunwayBudgetSummary.valid"
+                  class="mt-1.5 text-[11px] text-gray-600 dark:text-gray-400"
                 >
-                  {{ runwayPricingUiText.applyCreditsPricing }}
-                </button>
+                  {{ runwayPricingUiText.budgetPreview(createRunwayBudgetSummary, createRunwayAccountCredits || 0) }}
+                </p>
+              </div>
+
+              <!-- 筛选 + 按每 100 积分单价微调 -->
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  v-model="createVideoPriceSearch"
+                  type="search"
+                  :placeholder="runwayPricingUiText.searchPlaceholder"
+                  class="input min-w-[12rem] flex-1 text-xs"
+                />
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model.number="createRunwayUsdPer100Credits"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    :placeholder="runwayPricingUiText.usdPer100Placeholder"
+                    class="input w-36 text-xs"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
+                    @click="fillCreateRunwayPrices"
+                  >
+                    {{ runwayPricingUiText.applyCreditsPricing }}
+                  </button>
+                </div>
               </div>
             </div>
             <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
@@ -2848,30 +2922,104 @@
             </p>
             <div
               v-if="editForm.platform === 'runway' || editForm.platform === 'composite'"
-              class="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
+              class="mt-3 space-y-2.5 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
             >
-              <input
-                v-model="editVideoPriceSearch"
-                type="search"
-                :placeholder="runwayPricingUiText.searchPlaceholder"
-                class="input min-w-[12rem] flex-1 text-xs"
-              />
-              <div class="flex items-center gap-1.5">
-                <input
-                  v-model.number="editRunwayUsdPer100Credits"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  :placeholder="runwayPricingUiText.usdPer100Placeholder"
-                  class="input w-36 text-xs"
-                />
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
-                  @click="fillEditRunwayPrices"
+              <!-- 按账号总价一键推算 -->
+              <div
+                class="rounded-md border border-primary-200/70 bg-white/80 p-2.5 dark:border-primary-800/50 dark:bg-dark-900/50"
+                data-testid="edit-runway-budget-calculator"
+              >
+                <div class="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+                  <span class="font-medium text-gray-800 dark:text-gray-200">
+                    {{ runwayPricingUiText.budgetCalcTitle }}
+                  </span>
+                  <span class="text-[11px] text-gray-500 dark:text-gray-400">
+                    {{ runwayPricingUiText.effectiveMultiplierLabel }}: {{ editRunwayBudgetSummary.effectiveMultiplier }}x
+                  </span>
+                </div>
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.accountCreditsLabel }}
+                    </span>
+                    <input
+                      v-model.number="editRunwayAccountCredits"
+                      type="number"
+                      step="100"
+                      min="1"
+                      data-testid="edit-runway-account-credits"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.targetTotalUsdLabel }}
+                    </span>
+                    <input
+                      v-model.number="editRunwayTargetTotalUsd"
+                      type="number"
+                      step="1"
+                      min="0"
+                      data-testid="edit-runway-target-total"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <label class="block">
+                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
+                      {{ runwayPricingUiText.opsCostPerSecLabel }}
+                    </span>
+                    <input
+                      v-model.number="editRunwayOpsPerSec"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      data-testid="edit-runway-ops-per-sec"
+                      class="input text-xs"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="edit-runway-apply-budget"
+                    class="btn btn-primary btn-sm whitespace-nowrap text-xs"
+                    :disabled="!editRunwayBudgetSummary.valid"
+                    @click="fillEditRunwayPricesByBudget"
+                  >
+                    {{ runwayPricingUiText.applyBudgetPricing }}
+                  </button>
+                </div>
+                <p
+                  v-if="editRunwayBudgetSummary.valid"
+                  class="mt-1.5 text-[11px] text-gray-600 dark:text-gray-400"
                 >
-                  {{ runwayPricingUiText.applyCreditsPricing }}
-                </button>
+                  {{ runwayPricingUiText.budgetPreview(editRunwayBudgetSummary, editRunwayAccountCredits || 0) }}
+                </p>
+              </div>
+
+              <!-- 筛选 + 按每 100 积分单价微调 -->
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  v-model="editVideoPriceSearch"
+                  type="search"
+                  :placeholder="runwayPricingUiText.searchPlaceholder"
+                  class="input min-w-[12rem] flex-1 text-xs"
+                />
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model.number="editRunwayUsdPer100Credits"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    :placeholder="runwayPricingUiText.usdPer100Placeholder"
+                    class="input w-36 text-xs"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
+                    @click="fillEditRunwayPrices"
+                  >
+                    {{ runwayPricingUiText.applyCreditsPricing }}
+                  </button>
+                </div>
               </div>
             </div>
             <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
@@ -4501,12 +4649,15 @@ import {
   videoPricingI18nKey,
 } from "./groupsImagePricing";
 import {
+  applyRunwayAccountBudgetPricing,
   applyRunwayCreditsPricing,
+  calculateRunwayAccountBudget,
   createVideoModelPricesForm,
   serializeVideoModelPrices,
   videoModelPriceFamilyRows,
   videoModelPriceGridClass,
   videoModelPriceResolutions,
+  type RunwayAccountBudgetSummary,
 } from "./groupsVideoModelPricing";
 
 const supportsLivePlatform = (platform: string): boolean =>
@@ -4587,16 +4738,68 @@ const { t, locale } = useI18n();
 
 const createVideoPriceSearch = ref("");
 const editVideoPriceSearch = ref("");
-const createRunwayUsdPer100Credits = ref<number | null>(1);
-const editRunwayUsdPer100Credits = ref<number | null>(1);
+const createRunwayUsdPer100Credits = ref<number | null>(3.8);
+const editRunwayUsdPer100Credits = ref<number | null>(3.8);
+const createRunwayAccountCredits = ref<number | null>(10000);
+const createRunwayTargetTotalUsd = ref<number | null>(380);
+const createRunwayOpsPerSec = ref<number | null>(0);
+const editRunwayAccountCredits = ref<number | null>(10000);
+const editRunwayTargetTotalUsd = ref<number | null>(380);
+const editRunwayOpsPerSec = ref<number | null>(0);
+
+const resolveRunwayEffectiveVideoMultiplier = (form: {
+  rate_multiplier?: number | string | null;
+  video_rate_independent?: boolean;
+  video_rate_multiplier?: number | string | null;
+}): number => {
+  const raw = form.video_rate_independent
+    ? form.video_rate_multiplier
+    : form.rate_multiplier;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : 1;
+};
+
+const createRunwayBudgetSummary = computed(() =>
+  calculateRunwayAccountBudget({
+    accountCredits: createRunwayAccountCredits.value ?? 0,
+    targetAccountTotalUsd: createRunwayTargetTotalUsd.value ?? 0,
+    opsCostPerSecond: createRunwayOpsPerSec.value ?? 0,
+    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(createForm),
+  }),
+);
+const editRunwayBudgetSummary = computed(() =>
+  calculateRunwayAccountBudget({
+    accountCredits: editRunwayAccountCredits.value ?? 0,
+    targetAccountTotalUsd: editRunwayTargetTotalUsd.value ?? 0,
+    opsCostPerSecond: editRunwayOpsPerSec.value ?? 0,
+    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(editForm),
+  }),
+);
+
 const runwayPricingUiText = computed(() =>
   locale.value.startsWith("zh")
     ? {
+        budgetCalcTitle: "按账号总价一键推算 41 个模型单价（自动折算当前倍率）",
+        effectiveMultiplierLabel: "当前生效视频倍率",
+        accountCreditsLabel: "单账号总积分",
+        targetTotalUsdLabel: "账号目标总价（平台 $）",
+        opsCostPerSecLabel: "每秒附加运维费 ($/s，选填)",
+        applyBudgetPricing: "按账号总价一键推算",
+        budgetPreview: (s: RunwayAccountBudgetSummary, credits: number) =>
+          `推算：每 100 积分实收 $${s.finalUsdPer100Credits}（表内基准 $${s.baseUsdPer100Credits}）· Seedance 2.5 720p 实收 $${s.seedance720FinalPerSecond}/s、1080p $${s.seedance1080FinalPerSecond}/s（跑满 ${credits.toLocaleString()} 积分总实收 ≈ $${s.seedance720TotalRevenue}）`,
         searchPlaceholder: "筛选模型（如 seedance / kling / veo / gen4 / wan）...",
         usdPer100Placeholder: "USD / 100 积分",
         applyCreditsPricing: "按积分单价一键填充",
       }
     : {
+        budgetCalcTitle: "Auto-calculate all 41 models from account total target price",
+        effectiveMultiplierLabel: "Effective video multiplier",
+        accountCreditsLabel: "Account total credits",
+        targetTotalUsdLabel: "Target account total ($)",
+        opsCostPerSecLabel: "Extra ops fee ($/s, optional)",
+        applyBudgetPricing: "Fill by account total",
+        budgetPreview: (s: RunwayAccountBudgetSummary, credits: number) =>
+          `Rate: $${s.finalUsdPer100Credits}/100 credits (table base $${s.baseUsdPer100Credits}) · Seedance 2.5 720p $${s.seedance720FinalPerSecond}/s, 1080p $${s.seedance1080FinalPerSecond}/s (${credits.toLocaleString()} credits ≈ $${s.seedance720TotalRevenue})`,
         searchPlaceholder: "Filter models (e.g. seedance / kling / veo / gen4)...",
         usdPer100Placeholder: "USD / 100 credits",
         applyCreditsPricing: "Fill by credits rate",
@@ -4609,6 +4812,28 @@ const fillCreateRunwayPrices = () => {
 const fillEditRunwayPrices = () => {
   if (editRunwayUsdPer100Credits.value === null) return;
   applyRunwayCreditsPricing(editForm.video_model_prices, editRunwayUsdPer100Credits.value);
+};
+const fillCreateRunwayPricesByBudget = () => {
+  const { summary } = applyRunwayAccountBudgetPricing(createForm.video_model_prices, {
+    accountCredits: createRunwayAccountCredits.value ?? 0,
+    targetAccountTotalUsd: createRunwayTargetTotalUsd.value ?? 0,
+    opsCostPerSecond: createRunwayOpsPerSec.value ?? 0,
+    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(createForm),
+  });
+  if (summary.valid) {
+    createRunwayUsdPer100Credits.value = summary.baseUsdPer100Credits;
+  }
+};
+const fillEditRunwayPricesByBudget = () => {
+  const { summary } = applyRunwayAccountBudgetPricing(editForm.video_model_prices, {
+    accountCredits: editRunwayAccountCredits.value ?? 0,
+    targetAccountTotalUsd: editRunwayTargetTotalUsd.value ?? 0,
+    opsCostPerSecond: editRunwayOpsPerSec.value ?? 0,
+    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(editForm),
+  });
+  if (summary.valid) {
+    editRunwayUsdPer100Credits.value = summary.baseUsdPer100Credits;
+  }
 };
 const appStore = useAppStore();
 const authStore = useAuthStore();

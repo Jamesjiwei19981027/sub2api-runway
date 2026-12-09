@@ -10,8 +10,14 @@ const messages: Record<string, string> = {
   'admin.dashboard.requests': 'Requests',
   'admin.dashboard.tokens': 'Tokens',
   'admin.dashboard.actual': 'Actual',
+  'admin.dashboard.actualTooltip': 'Actual tooltip',
   'admin.dashboard.accountCost': 'Account Cost',
+  'admin.dashboard.accountCostTooltip': 'Account cost tooltip',
+  'admin.dashboard.netRevenue': 'Net Revenue',
+  'admin.dashboard.netRevenueTooltip': 'Net revenue tooltip',
+  'admin.dashboard.netRevenueMargin': 'Net revenue {amount} ({margin})',
   'admin.dashboard.standard': 'Standard',
+  'admin.dashboard.standardTooltip': 'Standard tooltip',
   'admin.dashboard.metricTokens': 'By Tokens',
   'admin.dashboard.metricActualCost': 'By Actual Cost',
   'admin.dashboard.noDataAvailable': 'No data available',
@@ -127,6 +133,7 @@ describe('GroupDistributionChart', () => {
     })
 
     expect(wrapper.text()).not.toContain('Account Cost')
+    expect(wrapper.text()).not.toContain('Net Revenue')
     expect(wrapper.findAll('thead th')).toHaveLength(5)
     expect(wrapper.findAll('tbody tr')[0].findAll('td')).toHaveLength(5)
   })

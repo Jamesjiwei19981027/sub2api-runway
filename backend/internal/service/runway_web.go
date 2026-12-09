@@ -613,7 +613,10 @@ func (a *WebRunwayAdapter) workspace(session RunwaySession) *WebRunwayAdapter {
 // metadata inside Account.Extra so account lists and edit modals can display them.
 const RunwayMetadataExtraKey = "runway_metadata"
 
-var runwayJWTCandidatePattern = regexp.MustCompile(`[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+var (
+	runwayJWTCandidatePattern   = regexp.MustCompile(`[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	runwayBearerHeaderJWTPattern = regexp.MustCompile(`(?i)authorization["'\s:=]+bearer\s+([A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})`)
+)
 
 // RunwayWorkspaceInfo describes one Runway workspace/team returned after login or token inspection.
 type RunwayWorkspaceInfo struct {
@@ -680,6 +683,15 @@ func InspectRunwayWebToken(ctx context.Context, upstream HTTPUpstream, proxyURL,
 	return NewWebRunwayAdapter().InspectToken(ctx, upstream, proxyURL, rawInput)
 }
 
+// InspectRunwayWebTokenForWorkspace validates a pasted or stored Runway JWT and ensures
+// preferredTeamID (when specified) is also probed for credits if absent from /v1/teams.
+func InspectRunwayWebTokenForWorkspace(ctx context.Context, upstream HTTPUpstream, proxyURL, rawInput, preferredTeamID string) (*RunwayLoginResult, error) {
+	if adapter, ok := RunwayAdapter().(*WebRunwayAdapter); ok && adapter != nil {
+		return adapter.InspectTokenForWorkspace(ctx, upstream, proxyURL, rawInput, preferredTeamID)
+	}
+	return NewWebRunwayAdapter().InspectTokenForWorkspace(ctx, upstream, proxyURL, rawInput, preferredTeamID)
+}
+
 // ExtractRunwayToken extracts a valid JWT from plain JWT text, Authorization headers,
 // Copy-as-cURL snippets, or JSON payloads. Returned errors never echo the input.
 func ExtractRunwayToken(raw string) (string, error) {
@@ -691,44 +703,60 @@ func ExtractRunwayToken(raw string) (string, error) {
 		return "", &RunwayLoginError{Status: http.StatusBadRequest, Message: "Input is too large; please paste a single token or cURL request"}
 	}
 
-	candidates := make([]string, 0, 4)
-	seen := make(map[string]struct{}, 4)
-	addCandidate := func(cand string) {
+	type scoredCandidate struct {
+		token string
+		bonus int
+	}
+	candidates := make([]scoredCandidate, 0, 4)
+	indexByToken := make(map[string]int, 4)
+	addCandidate := func(cand string, bonus int) {
 		cand = strings.TrimSpace(cand)
 		if cand == "" {
 			return
 		}
-		if _, ok := seen[cand]; ok {
+		if idx, ok := indexByToken[cand]; ok {
+			if bonus > candidates[idx].bonus {
+				candidates[idx].bonus = bonus
+			}
 			return
 		}
-		seen[cand] = struct{}{}
-		candidates = append(candidates, cand)
+		indexByToken[cand] = len(candidates)
+		candidates = append(candidates, scoredCandidate{token: cand, bonus: bonus})
 	}
 
-	// If input is valid JSON, check common token keys first.
+	// Highest priority: explicit Authorization: Bearer <jwt> (e.g. Copy as cURL / HTTP headers).
+	for _, sub := range runwayBearerHeaderJWTPattern.FindAllStringSubmatch(trimmed, 8) {
+		if len(sub) >= 2 {
+			addCandidate(sub[1], 8)
+		}
+	}
+
+	// If input is valid JSON, check common token keys with priority bonus.
 	if gjson.Valid(trimmed) {
 		for _, path := range []string{"access_token", "token", "jwt", "authToken", "session.token", "session.access_token"} {
 			if val := strings.TrimSpace(gjson.Get(trimmed, path).String()); val != "" {
-				addCandidate(strings.TrimPrefix(strings.TrimPrefix(val, "Bearer "), "bearer "))
+				addCandidate(strings.TrimPrefix(strings.TrimPrefix(val, "Bearer "), "bearer "), 6)
 			}
 		}
 	}
 
 	// Scan for JWT-shaped tokens across raw text / headers / cURL commands.
 	for _, match := range runwayJWTCandidatePattern.FindAllString(trimmed, 24) {
-		addCandidate(match)
+		addCandidate(match, 0)
 	}
 
+	nowUnix := time.Now().Unix()
 	bestToken := ""
-	bestScore := -1
+	bestScore := math.MinInt
 	for _, cand := range candidates {
-		score, ok := scoreRunwayJWTCandidate(cand)
+		score, ok := scoreRunwayJWTCandidate(cand.token, nowUnix)
 		if !ok {
 			continue
 		}
-		if score > bestScore {
-			bestScore = score
-			bestToken = cand
+		total := score + cand.bonus
+		if total > bestScore {
+			bestScore = total
+			bestToken = cand.token
 		}
 	}
 	if bestToken == "" {
@@ -737,7 +765,7 @@ func ExtractRunwayToken(raw string) (string, error) {
 	return bestToken, nil
 }
 
-func scoreRunwayJWTCandidate(token string) (int, bool) {
+func scoreRunwayJWTCandidate(token string, nowUnix int64) (int, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return 0, false
@@ -754,8 +782,12 @@ func scoreRunwayJWTCandidate(token string) (int, bool) {
 	if gjson.GetBytes(payloadRaw, "id").Exists() {
 		score += 4
 	}
-	if gjson.GetBytes(payloadRaw, "exp").Int() > 0 {
+	if exp := gjson.GetBytes(payloadRaw, "exp").Int(); exp > 0 {
 		score += 2
+		if exp <= nowUnix {
+			// Strongly prefer non-expired tokens when multiple JWTs appear in the same paste.
+			score -= 12
+		}
 	}
 	if gjson.GetBytes(payloadRaw, "email").Exists() {
 		score += 2
@@ -904,20 +936,26 @@ func (a *WebRunwayAdapter) Login(ctx context.Context, upstream HTTPUpstream, pro
 	if strings.Contains(identifier, "@") {
 		fallbackEmail = identifier
 	}
-	return a.inspectExtractedToken(ctx, upstream, proxyURL, token, fallbackEmail, false)
+	return a.inspectExtractedToken(ctx, upstream, proxyURL, token, fallbackEmail, false, "")
 }
 
 // InspectToken validates a pasted Runway JWT (or Bearer/cURL/JSON containing one)
 // and queries workspaces, plans, and credits.
 func (a *WebRunwayAdapter) InspectToken(ctx context.Context, upstream HTTPUpstream, proxyURL, rawInput string) (*RunwayLoginResult, error) {
+	return a.InspectTokenForWorkspace(ctx, upstream, proxyURL, rawInput, "")
+}
+
+// InspectTokenForWorkspace validates a Runway JWT and ensures preferredTeamID
+// (if non-empty and not in /v1/teams) is still checked for credits.
+func (a *WebRunwayAdapter) InspectTokenForWorkspace(ctx context.Context, upstream HTTPUpstream, proxyURL, rawInput, preferredTeamID string) (*RunwayLoginResult, error) {
 	token, err := ExtractRunwayToken(rawInput)
 	if err != nil {
 		return nil, err
 	}
-	return a.inspectExtractedToken(ctx, upstream, proxyURL, token, "", true)
+	return a.inspectExtractedToken(ctx, upstream, proxyURL, token, "", true, strings.TrimSpace(preferredTeamID))
 }
 
-func (a *WebRunwayAdapter) inspectExtractedToken(ctx context.Context, upstream HTTPUpstream, proxyURL, token, fallbackEmail string, strictAuth bool) (*RunwayLoginResult, error) {
+func (a *WebRunwayAdapter) inspectExtractedToken(ctx context.Context, upstream HTTPUpstream, proxyURL, token, fallbackEmail string, strictAuth bool, preferredTeamID string) (*RunwayLoginResult, error) {
 	userID, jwtEmail, expiresAt := ParseRunwayJWTClaims(token)
 	if expiresAt != nil && *expiresAt <= time.Now().Unix() {
 		return nil, &RunwayLoginError{Status: http.StatusUnauthorized, Message: "Runway Access Token has expired; please sign in again to get a fresh token"}
@@ -977,6 +1015,23 @@ func (a *WebRunwayAdapter) inspectExtractedToken(ctx context.Context, upstream H
 			ID:    userID,
 			Email: result.Email,
 		})
+	}
+	// When refreshing a specific bound workspace, ensure it is present for credit probing
+	// even if /v1/teams failed or omitted it, so we never attribute another workspace's credits.
+	if preferredTeamID != "" {
+		foundPreferred := false
+		for i := range result.Teams {
+			if result.Teams[i].ID == preferredTeamID {
+				foundPreferred = true
+				break
+			}
+		}
+		if !foundPreferred {
+			result.Teams = append([]RunwayWorkspaceInfo{{ID: preferredTeamID}}, result.Teams...)
+			if teamsOK {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Bound workspace %s was not listed in Runway /v1/teams; probed credits directly", preferredTeamID))
+			}
+		}
 	}
 
 	// Query credit balances for up to 15 discovered workspaces

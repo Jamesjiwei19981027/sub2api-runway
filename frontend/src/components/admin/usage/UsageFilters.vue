@@ -545,7 +545,15 @@ const setUserKeyword = (email: string) => {
   showUserDropdown.value = false
 }
 
+// 供外部(如号池总览下钻)在程序化设置 account_id 后回显选中的账号名称
+const setAccountKeyword = (name: string) => {
+  if (accountSearchTimeout) clearTimeout(accountSearchTimeout)
+  accountKeyword.value = name
+  accountResults.value = []
+  showAccountDropdown.value = false
+}
+
 const getUserSearchRevision = () => userSearchSequence
 
-defineExpose({ getUserSearchRevision, setUserKeyword })
+defineExpose({ getUserSearchRevision, setUserKeyword, setAccountKeyword })
 </script>

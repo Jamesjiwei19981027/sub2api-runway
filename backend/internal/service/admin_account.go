@@ -486,7 +486,9 @@ func (s *adminServiceImpl) ensureUniqueRunwayWorkspace(ctx context.Context, excl
 	if teamID == "" || s.accountRepo == nil {
 		return nil
 	}
-	existingAccounts, err := s.accountRepo.ListByPlatform(ctx, PlatformRunway)
+	// Check ALL non-deleted Runway accounts (including inactive/error), not only active ones,
+	// so re-enabling a paused account can never create duplicate Workspace bindings.
+	existingAccounts, err := s.accountRepo.ListAllWithFilters(ctx, PlatformRunway, "", "", "", 0, "")
 	if err != nil {
 		return err
 	}
@@ -526,6 +528,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	accountExtra, err = normalizeOpenAIAutoResetCreditExtra(input.Platform, input.Type, false, accountExtra)
+	if err != nil {
+		return nil, err
+	}
+	accountExtra, err = NormalizeRunwayCostBasisExtra(input.Platform, accountExtra)
 	if err != nil {
 		return nil, err
 	}
@@ -623,14 +629,22 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if input.Type != "" {
 		effectiveType = input.Type
 	}
+	oldRunwayTeamID := ""
+	if account.Platform == PlatformRunway {
+		oldRunwayTeamID = RunwayWorkspaceIDFromCredentials(account.Credentials)
+	}
 	effectiveCredentials := account.Credentials
+	runwayTokenProvided := false
 	if input.Credentials != nil {
+		if rawTok, ok := input.Credentials["access_token"].(string); ok && strings.TrimSpace(rawTok) != "" {
+			runwayTokenProvided = true
+		}
 		effectiveCredentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
 		if account.Platform == PlatformRunway {
 			NormalizeRunwayCredentials(effectiveCredentials)
 		}
 	}
-	if err := ValidateRunwayAccount(account.Platform, effectiveType, effectiveCredentials); err != nil {
+	if err := ValidateRunwayAccountForUpdate(account.Platform, effectiveType, effectiveCredentials, runwayTokenProvided); err != nil {
 		return nil, err
 	}
 	if account.Platform == PlatformRunway && input.Credentials != nil {
@@ -776,8 +790,21 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 		if _, provided := normalizedExtra[RunwayMetadataExtraKey]; !provided {
 			if v, ok := account.Extra[RunwayMetadataExtraKey]; ok {
-				normalizedExtra[RunwayMetadataExtraKey] = v
+				newRunwayTeamID := RunwayWorkspaceIDFromCredentials(account.Credentials)
+				if account.Platform != PlatformRunway || oldRunwayTeamID == "" || newRunwayTeamID == "" || oldRunwayTeamID == newRunwayTeamID {
+					normalizedExtra[RunwayMetadataExtraKey] = v
+				}
 			}
+		}
+		if _, provided := normalizedExtra[RunwayCostBasisExtraKey]; !provided {
+			if v, ok := account.Extra[RunwayCostBasisExtraKey]; ok {
+				normalizedExtra[RunwayCostBasisExtraKey] = v
+			}
+		}
+		var costBasisErr error
+		normalizedExtra, costBasisErr = NormalizeRunwayCostBasisExtra(account.Platform, normalizedExtra)
+		if costBasisErr != nil {
+			return nil, costBasisErr
 		}
 		normalizedExtra = prepareCodexFingerprintExtraForUpdate(account, normalizedExtra)
 		account.Extra = normalizedExtra
@@ -801,6 +828,12 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if input.Extra == nil {
 		account.Extra = prepareCodexFingerprintExtraForUpdate(account, account.Extra)
+		if account.Platform == PlatformRunway && account.Extra != nil {
+			newRunwayTeamID := RunwayWorkspaceIDFromCredentials(account.Credentials)
+			if oldRunwayTeamID != "" && newRunwayTeamID != "" && oldRunwayTeamID != newRunwayTeamID {
+				delete(account.Extra, RunwayMetadataExtraKey)
+			}
+		}
 	}
 	if requestedRateSyncEnabledUpdate != nil && *requestedRateSyncEnabledUpdate {
 		if requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate {
@@ -1037,6 +1070,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(input.Extra, OpenCodeGoUsageSnapshotExtraKey)
+	delete(input.Extra, RunwayMetadataExtraKey)
+	delete(input.Extra, RunwayCostBasisExtraKey)
 
 	if len(input.AccountIDs) == 0 && input.Filters != nil {
 		accountIDs, err := s.resolveBulkUpdateTargetIDs(ctx, input.Filters)

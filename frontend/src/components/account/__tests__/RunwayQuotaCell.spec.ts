@@ -63,8 +63,28 @@ describe('RunwayQuotaCell', () => {
     expect(spy).toHaveBeenCalledWith(18)
     expect(wrapper.get('[data-testid="runway-quota-plan"]').text()).toBe('unlimited-monthly')
     expect(wrapper.get('[data-testid="runway-quota-credits"]').text()).toContain('5,100 / 9,500 credits')
+    const emitted = wrapper.emitted('account-updated')
+    expect(emitted).toBeTruthy()
+    expect((emitted?.[0]?.[0] as Account).extra?.runway_metadata).toMatchObject({
+      current_plan: 'unlimited-monthly',
+      credits_remaining: 5100
+    })
 
     spy.mockRestore()
+  })
+
+  it('ignores stale cached metadata when bound workspace team_id has changed', () => {
+    const wrapper = mount(RunwayQuotaCell, {
+      props: {
+        account: makeAccount({
+          credentials: { team_id: '99999999', workspace_id: '99999999', expires_at: 1900000000 }
+        })
+      },
+      global: { plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: {} })] }
+    })
+
+    expect(wrapper.find('[data-testid="runway-quota-credits"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('99999999')
   })
 
   it('flags expired Runway session tokens in the account table', () => {

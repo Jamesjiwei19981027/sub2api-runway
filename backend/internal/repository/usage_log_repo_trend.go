@@ -83,20 +83,35 @@ func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime,
 
 // GetUserUsageTrend returns usage trend data grouped by user and date
 func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string) (results []UserUsageTrendPoint, err error) {
+	return r.GetUserUsageTrendWithBillingMode(ctx, startTime, endTime, granularity, limit, metric, "")
+}
+
+// GetUserUsageTrendWithBillingMode returns per-user usage trend optionally scoped to one billing_mode.
+func (r *usageLogRepository) GetUserUsageTrendWithBillingMode(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, metric string, billingMode string) (results []UserUsageTrendPoint, err error) {
 	dateFormat := safeDateFormat(granularity)
 	rankExpr := "SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens)"
 	if metric == "actual_cost" {
 		rankExpr = "SUM(actual_cost)"
 	}
 
+	args := []any{startTime, endTime}
+	topWhere := "WHERE created_at >= $1 AND created_at < $2"
+	topWhere, args = appendUsageLogBillingModeQueryFilter(topWhere, args, billingMode, "")
+	limitPlaceholder := fmt.Sprintf("$%d", len(args)+1)
+	args = append(args, limit)
+	mainStartIdx := len(args) + 1
+	args = append(args, startTime, endTime)
+	mainWhere := fmt.Sprintf("WHERE u.user_id IN (SELECT user_id FROM top_users) AND u.created_at >= $%d AND u.created_at < $%d", mainStartIdx, mainStartIdx+1)
+	mainWhere, args = appendUsageLogBillingModeQueryFilter(mainWhere, args, billingMode, "u")
+
 	query := fmt.Sprintf(`
 		WITH top_users AS (
 			SELECT user_id
 			FROM usage_logs
-			WHERE created_at >= $1 AND created_at < $2
+			%s
 			GROUP BY user_id
 			ORDER BY %s DESC, user_id ASC
-			LIMIT $3
+			LIMIT %s
 		)
 		SELECT
 			TO_CHAR(u.created_at, '%s') as date,
@@ -109,13 +124,12 @@ func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, e
 			COALESCE(SUM(u.actual_cost), 0) as actual_cost
 		FROM usage_logs u
 		LEFT JOIN users us ON u.user_id = us.id
-		WHERE u.user_id IN (SELECT user_id FROM top_users)
-		  AND u.created_at >= $4 AND u.created_at < $5
+		%s
 		GROUP BY date, u.user_id, us.email, us.username
 		ORDER BY date ASC, tokens DESC
-	`, rankExpr, dateFormat)
+	`, topWhere, rankExpr, limitPlaceholder, dateFormat, mainWhere)
 
-	rows, err := r.sql.QueryContext(ctx, query, startTime, endTime, limit, startTime, endTime)
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -145,11 +159,22 @@ func (r *usageLogRepository) GetUserUsageTrend(ctx context.Context, startTime, e
 
 // GetUserSpendingRanking returns user spending ranking aggregated within the time range.
 func (r *usageLogRepository) GetUserSpendingRanking(ctx context.Context, startTime, endTime time.Time, limit int) (result *UserSpendingRankingResponse, err error) {
+	return r.GetUserSpendingRankingWithBillingMode(ctx, startTime, endTime, limit, "")
+}
+
+// GetUserSpendingRankingWithBillingMode returns user spending ranking optionally filtered by billing_mode.
+func (r *usageLogRepository) GetUserSpendingRankingWithBillingMode(ctx context.Context, startTime, endTime time.Time, limit int, billingMode string) (result *UserSpendingRankingResponse, err error) {
 	if limit <= 0 {
 		limit = 12
 	}
 
-	query := `
+	args := []any{startTime, endTime}
+	whereClause := "WHERE u.created_at >= $1 AND u.created_at < $2"
+	whereClause, args = appendUsageLogBillingModeQueryFilter(whereClause, args, billingMode, "u")
+	limitPlaceholder := fmt.Sprintf("$%d", len(args)+1)
+	args = append(args, limit)
+
+	query := fmt.Sprintf(`
 		WITH user_spend AS (
 			SELECT
 				u.user_id,
@@ -160,7 +185,7 @@ func (r *usageLogRepository) GetUserSpendingRanking(ctx context.Context, startTi
 				COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) as tokens
 			FROM usage_logs u
 			LEFT JOIN users us ON u.user_id = us.id
-			WHERE u.created_at >= $1 AND u.created_at < $2
+			%s
 			GROUP BY u.user_id, us.email, us.username
 		),
 		ranked AS (
@@ -176,7 +201,7 @@ func (r *usageLogRepository) GetUserSpendingRanking(ctx context.Context, startTi
 				COALESCE(SUM(tokens) OVER (), 0) as total_tokens
 			FROM user_spend
 			ORDER BY actual_cost DESC, tokens DESC, user_id ASC
-			LIMIT $3
+			LIMIT %s
 		)
 		SELECT
 			user_id,
@@ -190,9 +215,9 @@ func (r *usageLogRepository) GetUserSpendingRanking(ctx context.Context, startTi
 			total_tokens
 		FROM ranked
 		ORDER BY actual_cost DESC, tokens DESC, user_id ASC
-	`
+	`, whereClause, limitPlaceholder)
 
-	rows, err := r.sql.QueryContext(ctx, query, startTime, endTime, limit)
+	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -611,6 +636,137 @@ func (r *usageLogRepository) getGroupStatsWithFilters(ctx context.Context, start
 	return results, nil
 }
 
+// GetAccountStatsWithFilters returns per-account usage statistics within [startTime, endTime).
+func (r *usageLogRepository) GetAccountStatsWithFilters(ctx context.Context, startTime, endTime time.Time) (results []usagestats.AccountPoolStat, err error) {
+	return r.GetAccountStatsWithBillingMode(ctx, startTime, endTime, "")
+}
+
+// GetAccountStatsWithBillingMode returns per-account usage statistics optionally scoped to one billing_mode.
+func (r *usageLogRepository) GetAccountStatsWithBillingMode(ctx context.Context, startTime, endTime time.Time, billingMode string) (results []usagestats.AccountPoolStat, err error) {
+	query := `
+		SELECT
+			ul.account_id,
+			COUNT(*) as requests,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) as total_tokens,
+			COALESCE(SUM(ul.total_cost), 0) as cost,
+			COALESCE(SUM(ul.actual_cost), 0) as actual_cost,
+			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) as account_cost
+		FROM usage_logs ul
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+	`
+	args := []any{startTime, endTime}
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "ul")
+	query += " GROUP BY ul.account_id ORDER BY actual_cost DESC, total_tokens DESC, ul.account_id ASC"
+
+	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			results = nil
+		}
+	}()
+
+	results = make([]usagestats.AccountPoolStat, 0)
+	for rows.Next() {
+		var row usagestats.AccountPoolStat
+		if err := rows.Scan(
+			&row.AccountID,
+			&row.Requests,
+			&row.TotalTokens,
+			&row.Cost,
+			&row.ActualCost,
+			&row.AccountCost,
+		); err != nil {
+			return nil, err
+		}
+		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// GetBillingSplitStats aggregates usage_logs into three independent ledgers:
+// token (text/general), image (image generation), and video (video generation).
+func (r *usageLogRepository) GetBillingSplitStats(ctx context.Context, startTime, endTime time.Time) (summary *usagestats.BillingSplitSummary, err error) {
+	query := `
+		SELECT
+			CASE
+				WHEN ul.billing_mode = 'video' OR ((ul.billing_mode IS NULL OR ul.billing_mode = '') AND COALESCE(ul.video_count, 0) > 0) THEN 'video'
+				WHEN ul.billing_mode = 'image' OR ((ul.billing_mode IS NULL OR ul.billing_mode = '') AND COALESCE(ul.image_count, 0) > 0) THEN 'image'
+				ELSE 'token'
+			END AS category,
+			COUNT(*) AS requests,
+			COALESCE(SUM(ul.input_tokens), 0) AS input_tokens,
+			COALESCE(SUM(ul.output_tokens), 0) AS output_tokens,
+			COALESCE(SUM(ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS cache_tokens,
+			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS total_tokens,
+			COALESCE(SUM(COALESCE(ul.image_count, 0)), 0) AS image_count,
+			COALESCE(SUM(COALESCE(ul.video_count, 0)), 0) AS video_count,
+			COALESCE(SUM(COALESCE(ul.video_duration_seconds, 0)), 0) AS video_duration_seconds,
+			COALESCE(SUM(ul.total_cost), 0) AS cost,
+			COALESCE(SUM(ul.actual_cost), 0) AS actual_cost,
+			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) AS account_cost
+		FROM usage_logs ul
+		WHERE ul.created_at >= $1 AND ul.created_at < $2
+		GROUP BY 1
+	`
+
+	rows, err := r.sql.QueryContext(ctx, query, startTime, endTime)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			summary = nil
+		}
+	}()
+
+	summary = &usagestats.BillingSplitSummary{
+		Token: usagestats.BillingSplitCategoryStat{Category: "token"},
+		Image: usagestats.BillingSplitCategoryStat{Category: "image"},
+		Video: usagestats.BillingSplitCategoryStat{Category: "video"},
+	}
+	for rows.Next() {
+		var row usagestats.BillingSplitCategoryStat
+		if err := rows.Scan(
+			&row.Category,
+			&row.Requests,
+			&row.InputTokens,
+			&row.OutputTokens,
+			&row.CacheTokens,
+			&row.TotalTokens,
+			&row.ImageCount,
+			&row.VideoCount,
+			&row.VideoDurationSeconds,
+			&row.Cost,
+			&row.ActualCost,
+			&row.AccountCost,
+		); err != nil {
+			return nil, err
+		}
+		row.NetRevenue = row.ActualCost - row.AccountCost
+		switch row.Category {
+		case "video":
+			summary.Video = row
+		case "image":
+			summary.Image = row
+		default:
+			row.Category = "token"
+			summary.Token = row
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
 // GetUserBreakdownStats returns per-user usage breakdown within a specific dimension.
 func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTime, endTime time.Time, dim usagestats.UserBreakdownDimension, limit int) (results []usagestats.UserBreakdownItem, err error) {
 	query := `
@@ -670,6 +826,7 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 		query += fmt.Sprintf(" AND ul.billing_type = $%d", len(args)+1)
 		args = append(args, *dim.BillingType)
 	}
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, dim.BillingMode, "ul")
 
 	// ORDER BY 列来自固定 allowlist(非用户原样字符串),避免 SQL 注入。
 	orderBy := "actual_cost"

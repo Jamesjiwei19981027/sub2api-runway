@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { RUNWAY_VIDEO_MODELS } from '@/constants/runwayModels'
 import {
+  applyRunwayAccountBudgetPricing,
   applyRunwayCreditsPricing,
+  calculateRunwayAccountBudget,
   createVideoModelPricesForm,
   serializeVideoModelPrices,
   videoModelPriceFamilyRows,
@@ -102,5 +104,39 @@ describe('Grok and Runway video model pricing form', () => {
     expect(serializeVideoModelPrices(form)).toMatchObject({
       'grok-imagine-video-2': { '480p': 0.2 }
     })
+  })
+
+  it('calculates and fills all 41 Runway models from account total target price, ops fee, and multiplier', () => {
+    const form = createVideoModelPricesForm()
+    // 10,000 credits -> $380 target total + $0.02/s ops at 1x multiplier
+    const { updated, summary } = applyRunwayAccountBudgetPricing(form, {
+      accountCredits: 10000,
+      targetAccountTotalUsd: 380,
+      opsCostPerSecond: 0.02,
+      effectiveMultiplier: 1
+    })
+    expect(updated).toBeGreaterThan(80)
+    expect(summary.valid).toBe(true)
+    expect(summary.finalUsdPer100Credits).toBe(3.8)
+    expect(summary.baseUsdPer100Credits).toBe(3.8)
+    // Seedance 2.5 720p = 30 * 0.038 + 0.02 = 1.16
+    expect(form['runway-seedance-2-5']['720p']).toBe(1.16)
+    // Seedance 2.5 1080p = 68 * 0.038 + 0.02 = 2.604
+    expect(form['runway-seedance-2-5']['1080p']).toBe(2.604)
+
+    // With 2x effective multiplier, table base prices are halved so final charged stays identical
+    const form2x = createVideoModelPricesForm()
+    const res2x = applyRunwayAccountBudgetPricing(form2x, {
+      accountCredits: 10000,
+      targetAccountTotalUsd: 400,
+      opsCostPerSecond: 0.02,
+      effectiveMultiplier: 2
+    })
+    expect(res2x.summary.baseUsdPer100Credits).toBe(2)
+    expect(form2x['runway-seedance-2-5']['720p']).toBe(0.61) // 0.61 * 2 = 1.22 (1.20 + 0.02)
+    expect(res2x.summary.seedance720FinalPerSecond).toBe(1.22)
+
+    // Invalid credits returns valid=false safely
+    expect(calculateRunwayAccountBudget({ accountCredits: 0, targetAccountTotalUsd: 380 }).valid).toBe(false)
   })
 })

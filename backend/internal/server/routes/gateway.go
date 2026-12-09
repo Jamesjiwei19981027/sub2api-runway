@@ -151,6 +151,9 @@ func RegisterGatewayRoutes(
 			if taskID == "" {
 				taskID = strings.TrimSpace(c.Param("task_id"))
 			}
+			if taskID == "" {
+				taskID = strings.TrimSpace(c.Param("request_id"))
+			}
 			if strings.HasPrefix(taskID, "runway:") {
 				h.OpenAIGateway.RunwayTasks(c)
 				return
@@ -171,10 +174,30 @@ func RegisterGatewayRoutes(
 		})
 	}
 	videoContentHandler := func(c *gin.Context) {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformRunway {
+			h.OpenAIGateway.RunwayTaskContent(c)
+			return
+		}
 		// Video content requests do not carry a model, so composite groups cannot
-		// be resolved by compositeTargetPlatformMiddleware. Route them through
-		// the Grok handler just like video status lookups.
-		if getGroupPlatform(c) == service.PlatformGrok || getGroupPlatform(c) == service.PlatformComposite {
+		// be resolved by compositeTargetPlatformMiddleware. Route Runway-prefixed
+		// task IDs to RunwayTaskContent and others to the Grok handler.
+		if platform == service.PlatformComposite {
+			taskID := strings.TrimSpace(c.Param("request_id"))
+			if taskID == "" {
+				taskID = strings.TrimSpace(c.Param("task_id"))
+			}
+			if taskID == "" {
+				taskID = strings.TrimSpace(c.Param("id"))
+			}
+			if strings.HasPrefix(taskID, "runway:") {
+				h.OpenAIGateway.RunwayTaskContent(c)
+				return
+			}
+			h.OpenAIGateway.GrokVideoContent(c)
+			return
+		}
+		if platform == service.PlatformGrok {
 			h.OpenAIGateway.GrokVideoContent(c)
 			return
 		}
@@ -430,7 +453,11 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/v1/text_to_video", bodyLimit, h.OpenAIGateway.RunwayTasks)
 	rootRoute(http.MethodPost, "/v1/image_to_video", bodyLimit, h.OpenAIGateway.RunwayTasks)
 	rootRoute(http.MethodGet, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
+	rootRoute(http.MethodGet, "/v1/tasks/:task_id/content", bodyLimit, h.OpenAIGateway.RunwayTaskContent)
 	rootRoute(http.MethodDelete, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
+	// Runway 签名媒体代理直链（免 API Key Header，严格通过 HMAC-SHA256 + 过期时间鉴权，支持 Range 秒开与服务端预缓存）。
+	r.GET("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)
+	r.HEAD("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
 	rootRoute(http.MethodPost, "/alpha/search", textBodyLimit, h.OpenAIGateway.AlphaSearch)

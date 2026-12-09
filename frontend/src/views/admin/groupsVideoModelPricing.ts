@@ -161,9 +161,11 @@ export function videoModelPriceGridClass(family: string): string {
 // Fill all 41 Runway models across every verified resolution based on USD per 100 Runway credits.
 export function applyRunwayCreditsPricing(
   form: VideoModelPricesForm,
-  usdPer100Credits: number
+  usdPer100Credits: number,
+  opsCostPerSecond = 0
 ): number {
   if (!Number.isFinite(usdPer100Credits) || usdPer100Credits < 0) return 0
+  const safeOps = Number.isFinite(opsCostPerSecond) && opsCostPerSecond > 0 ? opsCostPerSecond : 0
   const usdPerCredit = usdPer100Credits / 100
   let updated = 0
   for (const model of RUNWAY_VIDEO_MODELS) {
@@ -171,10 +173,97 @@ export function applyRunwayCreditsPricing(
     for (const resolution of model.resolutions) {
       const credits = model.creditsPerSecond[resolution]
       if (typeof credits === 'number' && Number.isFinite(credits) && credits > 0) {
-        form[model.priceFamily][resolution] = Math.round(credits * usdPerCredit * 10000) / 10000
+        form[model.priceFamily][resolution] =
+          Math.round((credits * usdPerCredit + safeOps) * 10000) / 10000
         updated++
       }
     }
   }
   return updated
+}
+
+export interface RunwayAccountBudgetInput {
+  accountCredits: number
+  targetAccountTotalUsd: number
+  opsCostPerSecond?: number
+  effectiveMultiplier?: number
+}
+
+export interface RunwayAccountBudgetSummary {
+  valid: boolean
+  effectiveMultiplier: number
+  /** Final user-facing USD per 100 credits (after effectiveMultiplier) */
+  finalUsdPer100Credits: number
+  /** Pre-multiplier table base USD per 100 credits written into video_model_prices */
+  baseUsdPer100Credits: number
+  /** Pre-multiplier table ops add-on ($/s) */
+  baseOpsPerSecond: number
+  /** Sample final user-facing price for Seedance 2.5 720p (30 credits/s) */
+  seedance720FinalPerSecond: number
+  /** Sample final user-facing price for Seedance 2.5 1080p (68 credits/s) */
+  seedance1080FinalPerSecond: number
+  /** Estimated total final revenue if the full account runs Seedance 2.5 720p */
+  seedance720TotalRevenue: number
+}
+
+export function calculateRunwayAccountBudget(
+  input: RunwayAccountBudgetInput
+): RunwayAccountBudgetSummary {
+  const credits = Number(input.accountCredits)
+  const targetTotal = Number(input.targetAccountTotalUsd)
+  const ops = Number(input.opsCostPerSecond ?? 0)
+  const multRaw = Number(input.effectiveMultiplier ?? 1)
+  const effectiveMultiplier = Number.isFinite(multRaw) && multRaw > 0 ? multRaw : 1
+
+  if (!Number.isFinite(credits) || credits <= 0 || !Number.isFinite(targetTotal) || targetTotal < 0) {
+    return {
+      valid: false,
+      effectiveMultiplier,
+      finalUsdPer100Credits: 0,
+      baseUsdPer100Credits: 0,
+      baseOpsPerSecond: 0,
+      seedance720FinalPerSecond: 0,
+      seedance1080FinalPerSecond: 0,
+      seedance720TotalRevenue: 0
+    }
+  }
+  const safeOps = Number.isFinite(ops) && ops > 0 ? ops : 0
+  const finalUsdPer100Credits = (targetTotal / credits) * 100
+  const baseUsdPer100Credits = finalUsdPer100Credits / effectiveMultiplier
+  const baseOpsPerSecond = safeOps / effectiveMultiplier
+  const round4 = (n: number) => Math.round(n * 10000) / 10000
+  const seedance720Base = round4(30 * (baseUsdPer100Credits / 100) + baseOpsPerSecond)
+  const seedance1080Base = round4(68 * (baseUsdPer100Credits / 100) + baseOpsPerSecond)
+  const seedance720FinalPerSecond = round4(seedance720Base * effectiveMultiplier)
+  const seedance1080FinalPerSecond = round4(seedance1080Base * effectiveMultiplier)
+  const seedance720TotalRevenue = Math.round((credits / 30) * seedance720FinalPerSecond * 100) / 100
+
+  return {
+    valid: true,
+    effectiveMultiplier,
+    finalUsdPer100Credits: round4(finalUsdPer100Credits),
+    baseUsdPer100Credits: round4(baseUsdPer100Credits),
+    baseOpsPerSecond: round4(baseOpsPerSecond),
+    seedance720FinalPerSecond,
+    seedance1080FinalPerSecond,
+    seedance720TotalRevenue
+  }
+}
+
+// Fill all 41 Runway models directly from an account's total credits + target total revenue,
+// automatically compensating for the active group/video multiplier and optional ops cost per second.
+export function applyRunwayAccountBudgetPricing(
+  form: VideoModelPricesForm,
+  input: RunwayAccountBudgetInput
+): { updated: number; summary: RunwayAccountBudgetSummary } {
+  const summary = calculateRunwayAccountBudget(input)
+  if (!summary.valid) {
+    return { updated: 0, summary }
+  }
+  const updated = applyRunwayCreditsPricing(
+    form,
+    summary.baseUsdPer100Credits,
+    summary.baseOpsPerSecond
+  )
+  return { updated, summary }
 }

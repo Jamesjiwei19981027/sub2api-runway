@@ -113,9 +113,10 @@
               <th class="pb-2 text-left">{{ t('admin.dashboard.model') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.requests') }}</th>
               <th class="pb-2 text-right">{{ t('admin.dashboard.tokens') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.actual') }}</th>
-              <th v-if="showAccountCost" class="pb-2 text-right">{{ t('admin.dashboard.accountCost') }}</th>
-              <th class="pb-2 text-right">{{ t('admin.dashboard.standard') }}</th>
+              <th class="pb-2 text-right" :title="t('admin.dashboard.actualTooltip')">{{ t('admin.dashboard.actual') }}</th>
+              <th v-if="showAccountCost" class="pb-2 text-right" :title="t('admin.dashboard.accountCostTooltip')">{{ t('admin.dashboard.accountCost') }}</th>
+              <th v-if="showAccountCost" class="pb-2 text-right" :title="t('admin.dashboard.netRevenueTooltip')">{{ t('admin.dashboard.netRevenue') }}</th>
+              <th class="pb-2 text-right" :title="t('admin.dashboard.standardTooltip')">{{ t('admin.dashboard.standard') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -147,6 +148,14 @@
                 </td>
                 <td v-if="showAccountCost" class="py-1.5 text-right text-orange-500 dark:text-orange-400">
                   ${{ formatCost(model.account_cost) }}
+                </td>
+                <td
+                  v-if="showAccountCost"
+                  class="py-1.5 text-right"
+                  :class="netRevenueTextClass(model.actual_cost, model.account_cost)"
+                  :title="t('admin.dashboard.netRevenueMargin', { amount: formatSignedNetRevenue(model.actual_cost, model.account_cost), margin: formatProfitMargin(model.actual_cost, model.account_cost) })"
+                >
+                  {{ formatSignedNetRevenue(model.actual_cost, model.account_cost) }}
                 </td>
                 <td class="py-1.5 text-right text-gray-400 dark:text-gray-500">
                   ${{ formatCost(model.cost) }}
@@ -251,6 +260,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
 import { getUserBreakdown } from '@/api/admin/dashboard'
+import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -336,7 +346,7 @@ const emit = defineEmits<{
 
 const enableRankingView = computed(() => props.enableRankingView)
 const showAccountCost = computed(() => props.showAccountCost)
-const distributionColspan = computed(() => showAccountCost.value ? 6 : 5)
+const distributionColspan = computed(() => showAccountCost.value ? 7 : 5)
 const activeView = ref<'model_distribution' | 'spending_ranking'>('model_distribution')
 
 const chartColors = [
@@ -354,26 +364,51 @@ const chartColors = [
   '#a855f7'
 ]
 
-const displayModelStats = computed(() => {
-  const sourceStats = props.source === 'upstream'
+type EffectiveMetric = 'tokens' | 'actual_cost' | 'requests'
+
+const rawSourceStats = computed(() => {
+  return props.source === 'upstream'
     ? props.upstreamModelStats
     : props.source === 'mapping'
       ? props.mappingModelStats
       : props.modelStats
+})
+
+const effectiveMetric = computed<EffectiveMetric>(() => {
+  const items = rawSourceStats.value || []
+  const hasTokens = items.some((m) => toFiniteNumber(m.total_tokens) > 0)
+  const hasActualCost = items.some((m) => toFiniteNumber(m.actual_cost) > 0)
+  if (props.metric === 'actual_cost') {
+    return hasActualCost ? 'actual_cost' : 'requests'
+  }
+  if (hasTokens) return 'tokens'
+  if (hasActualCost) return 'actual_cost'
+  return 'requests'
+})
+
+const getStatMetricValue = (m: ModelStat, metric: EffectiveMetric): number => {
+  if (metric === 'actual_cost') return toFiniteNumber(m.actual_cost)
+  if (metric === 'requests') return toFiniteNumber(m.requests)
+  return toFiniteNumber(m.total_tokens)
+}
+
+const displayModelStats = computed(() => {
+  const sourceStats = rawSourceStats.value
   if (!sourceStats?.length) return []
 
-  const metricKey = props.metric === 'actual_cost' ? 'actual_cost' : 'total_tokens'
-  return [...sourceStats].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
+  const metric = effectiveMetric.value
+  return [...sourceStats].sort((a, b) => getStatMetricValue(b, metric) - getStatMetricValue(a, metric))
 })
 
 const chartData = computed(() => {
   if (!displayModelStats.value.length) return null
 
+  const metric = effectiveMetric.value
   return {
     labels: displayModelStats.value.map((m) => m.model),
     datasets: [
       {
-        data: displayModelStats.value.map((m) => toFiniteNumber(props.metric === 'actual_cost' ? m.actual_cost : m.total_tokens)),
+        data: displayModelStats.value.map((m) => getStatMetricValue(m, metric)),
         backgroundColor: chartColors.slice(0, displayModelStats.value.length),
         borderWidth: 0
       }
@@ -450,9 +485,11 @@ const doughnutOptions = computed(() => ({
           const value = context.raw as number
           const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0)
           const percentage = total > 0 ? ((value / total) * 100).toFixed(1) : '0.0'
-          const formattedValue = props.metric === 'actual_cost'
+          const formattedValue = effectiveMetric.value === 'actual_cost'
             ? `$${formatCost(value)}`
-            : formatTokens(value)
+            : effectiveMetric.value === 'requests'
+              ? formatNumber(value)
+              : formatTokens(value)
           return `${context.label}: ${formattedValue} (${percentage}%)`
         }
       }

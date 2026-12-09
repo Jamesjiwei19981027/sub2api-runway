@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -60,11 +62,16 @@ type RunwayVideoJob struct {
 // RunwayVideoService persists tasks before upstream submission and recovers
 // polling and settlement after restarts. No prompt or access token is stored.
 type RunwayVideoService struct {
-	db      *sql.DB
-	gateway *OpenAIGatewayService
-	keys    *APIKeyService
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	db                   *sql.DB
+	gateway              *OpenAIGatewayService
+	keys                 *APIKeyService
+	cancel               context.CancelFunc
+	wg                   sync.WaitGroup
+	mediaFlight          singleflight.Group
+	mediaDirOverride     string
+	mediaHTTPClient      *http.Client
+	mediaFallbackKeyOnce sync.Once
+	mediaFallbackKey     []byte
 }
 
 func ProvideRunwayVideoService(db *sql.DB, gateway *OpenAIGatewayService, keys *APIKeyService) *RunwayVideoService {
@@ -100,6 +107,13 @@ func (s *RunwayVideoService) Stop() {
 }
 
 func ValidateRunwayAccount(platform, accountType string, credentials map[string]any) error {
+	return ValidateRunwayAccountForUpdate(platform, accountType, credentials, true)
+}
+
+// ValidateRunwayAccountForUpdate validates Runway session credentials during account
+// updates. Only enforce JWT expiry when a new access_token is being submitted, so
+// admins can still disable, re-group, change proxy, or annotate an expired account.
+func ValidateRunwayAccountForUpdate(platform, accountType string, credentials map[string]any, checkTokenExpiry bool) error {
 	if platform != PlatformRunway {
 		if accountType == AccountTypeSession {
 			return infraerrors.BadRequest("RUNWAY_ACCOUNT_TYPE", "session accounts require the Runway platform")
@@ -114,8 +128,10 @@ func ValidateRunwayAccount(platform, accountType string, credentials map[string]
 	if session.AccessToken == "" {
 		return infraerrors.BadRequest("RUNWAY_ACCESS_TOKEN", "Runway access_token is required")
 	}
-	if _, _, exp := ParseRunwayJWTClaims(session.AccessToken); exp != nil && *exp <= time.Now().Unix() {
-		return infraerrors.BadRequest("RUNWAY_TOKEN_EXPIRED", "Runway access_token has expired; please sign in again to obtain a fresh token")
+	if checkTokenExpiry {
+		if _, _, exp := ParseRunwayJWTClaims(session.AccessToken); exp != nil && *exp <= time.Now().Unix() {
+			return infraerrors.BadRequest("RUNWAY_TOKEN_EXPIRED", "Runway access_token has expired; please sign in again to obtain a fresh token")
+		}
 	}
 	if _, err := runwayWebTeamID(session); err != nil {
 		return infraerrors.BadRequest("RUNWAY_WORKSPACE", "Runway workspace/team ID is required")
@@ -203,6 +219,15 @@ func (s *RunwayVideoService) Find(ctx context.Context, key *APIKey, id string) (
 		}
 	}
 	return job, err
+}
+
+// FindByIDUnscoped looks up a task by its canonical ID without API-key scoping.
+// Callers MUST authenticate access (e.g., via VerifyMediaSignature) before invoking.
+func (s *RunwayVideoService) FindByIDUnscoped(ctx context.Context, id string) (*RunwayVideoJob, error) {
+	if s == nil || s.db == nil {
+		return nil, ErrRunwayTaskNotFound
+	}
+	return s.load(ctx, "id=$1", RunwayTaskKey(id))
 }
 
 func (s *RunwayVideoService) load(ctx context.Context, where string, args ...any) (*RunwayVideoJob, error) {
@@ -511,6 +536,7 @@ func (s *RunwayVideoService) advance(ctx context.Context, job *RunwayVideoJob) e
 		return err
 	}
 	job.Settled = true
+	s.PrefetchMedia(job)
 	return nil
 }
 
@@ -552,11 +578,15 @@ func (s *RunwayVideoService) Login(ctx context.Context, proxyURL, identifier, pa
 }
 
 func (s *RunwayVideoService) InspectToken(ctx context.Context, proxyURL, rawInput string) (*RunwayLoginResult, error) {
+	return s.InspectTokenForWorkspace(ctx, proxyURL, rawInput, "")
+}
+
+func (s *RunwayVideoService) InspectTokenForWorkspace(ctx context.Context, proxyURL, rawInput, preferredTeamID string) (*RunwayLoginResult, error) {
 	var upstream HTTPUpstream
 	if s != nil && s.gateway != nil {
 		upstream = s.gateway.httpUpstream
 	}
-	return InspectRunwayWebToken(ctx, upstream, proxyURL, rawInput)
+	return InspectRunwayWebTokenForWorkspace(ctx, upstream, proxyURL, rawInput, preferredTeamID)
 }
 
 // CountUnsettledTasks returns the number of unsettled video tasks for an account.

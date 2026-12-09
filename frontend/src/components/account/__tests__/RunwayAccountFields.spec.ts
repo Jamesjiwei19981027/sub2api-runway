@@ -130,6 +130,12 @@ describe('Runway credentials', () => {
     expect(fields.find('[data-testid="runway-metadata-empty"]').exists()).toBe(true)
 
     await fields.get('[data-testid="runway-tab-sso"]').trigger('click')
+    // Manual paste & bookmarklet are collapsed by default in favor of the userscript auto-sync flow
+    expect(fields.find('[data-testid="runway-install-userscript"]').attributes('href')).toBe(
+      '/api/v1/runway/helper.user.js'
+    )
+    expect(fields.find('[data-testid="runway-sso-manual-panel"]').exists()).toBe(false)
+    await fields.get('[data-testid="runway-sso-manual-toggle"]').trigger('click')
     expect(fields.find('[data-testid="runway-sso-bookmarklet"]').exists()).toBe(true)
 
     await fields
@@ -201,5 +207,136 @@ describe('Runway credentials', () => {
     expect(fields.get('[data-testid="runway-workspace-option-1001"]').attributes()).toHaveProperty('disabled')
 
     refreshSpy.mockRestore()
+  })
+
+  it('clears bound conflict when workspace ID is manually changed and accepts official postMessage tokens', async () => {
+    const inspectSpy = vi.spyOn(runwayApi, 'inspectRunwayToken').mockResolvedValue({
+      access_token: 'eyJ.msg.tok',
+      expires_at: 1900000000,
+      user_id: '5555',
+      email: 'sso@example.test',
+      teams: [
+        {
+          id: '5555',
+          team_name: 'Bound Studio',
+          current_plan: 'pro',
+          credits_remaining: 1000,
+          credits_permitted: 10000,
+          bound_account_id: 99,
+          bound_account_name: 'Existing Account'
+        }
+      ]
+    })
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const fields = mount(RunwayAccountFields, {
+      props: { token: '', teamId: '' },
+      global: { plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: {} })] }
+    })
+
+    // Switch to official login tab and click Open Runway Login to arm postMessage listener
+    await fields.get('[data-testid="runway-tab-sso"]').trigger('click')
+    await fields.get('[data-testid="runway-open-official-login"]').trigger('click')
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/^https:\/\/app\.runwayml\.com\/login#sub2api_nonce=/),
+      'sub2api_runway_official_login'
+    )
+    expect(fields.find('[data-testid="runway-awaiting-sync-banner"]').exists()).toBe(true)
+
+    // Ignore untrusted origins
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://evil.example',
+        data: { type: 'sub2api_runway_token', token: 'eyJ.bad.tok' }
+      })
+    )
+    await flushPromises()
+    expect(inspectSpy).not.toHaveBeenCalled()
+
+    // Accept official https://app.runwayml.com postMessage
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://app.runwayml.com',
+        data: { type: 'sub2api_runway_token', token: 'eyJ.msg.tok' }
+      })
+    )
+    await flushPromises()
+    expect(inspectSpy).toHaveBeenCalledTimes(1)
+    expect(fields.find('[data-testid="runway-workspace-conflict"]').exists()).toBe(true)
+
+    // Manually changing teamId to an unbound ID must clear hasBoundConflict
+    await fields.setProps({ teamId: '6666' })
+    await flushPromises()
+    expect(fields.find('[data-testid="runway-workspace-conflict"]').exists()).toBe(false)
+    const metaEvents = fields.emitted('metadata-change') || []
+    const lastMeta = metaEvents[metaEvents.length - 1]?.[0] as { hasBoundConflict?: boolean }
+    expect(lastMeta?.hasBoundConflict).toBe(false)
+
+    fields.unmount()
+    openSpy.mockRestore()
+    inspectSpy.mockRestore()
+  })
+
+  it('detects userscript helper and auto-imports token relayed from Runway tab without manual paste', async () => {
+    const inspectSpy = vi.spyOn(runwayApi, 'inspectRunwayToken').mockResolvedValue({
+      access_token: 'eyJ.userscript.tok',
+      expires_at: 1900000000,
+      user_id: '7788',
+      email: 'auto@example.test',
+      teams: [
+        {
+          id: '7788',
+          team_name: 'Auto Synced Studio',
+          current_plan: 'unlimited-monthly',
+          credits_remaining: 9500,
+          credits_permitted: 10000
+        }
+      ]
+    })
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const fields = mount(RunwayAccountFields, {
+      props: { token: '', teamId: '' },
+      global: { plugins: [createI18n({ legacy: false, locale: 'zh-CN', messages: {} })] }
+    })
+
+    await fields.get('[data-testid="runway-tab-sso"]').trigger('click')
+
+    // Simulate userscript announcing readiness on current origin
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'sub2api_runway_helper_ready', version: '1.0.0' }
+      })
+    )
+    await flushPromises()
+    expect(fields.find('[data-testid="runway-helper-status-card"]').text()).toContain('v1.0.0')
+
+    await fields.get('[data-testid="runway-open-official-login"]').trigger('click')
+    const openedUrl = String(openSpy.mock.calls[0]?.[0] || '')
+    const nonceMatch = openedUrl.match(/sub2api_nonce=([^&]+)/)
+    const nonce = nonceMatch ? decodeURIComponent(nonceMatch[1]) : ''
+    expect(nonce).toBeTruthy()
+
+    // Simulate cross-tab userscript relay message + duplicate delivery with same captureId
+    const relayPayload = {
+      type: 'sub2api_runway_token',
+      token: 'eyJ.userscript.tok',
+      nonce,
+      source: 'userscript',
+      captureId: 'cap-001'
+    }
+    window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, data: relayPayload }))
+    window.dispatchEvent(new MessageEvent('message', { origin: 'https://app.runwayml.com', data: relayPayload }))
+    await flushPromises()
+
+    expect(inspectSpy).toHaveBeenCalledTimes(1)
+    expect(fields.emitted('update:token')?.[0]).toEqual(['eyJ.userscript.tok'])
+    expect(fields.emitted('update:teamId')?.[0]).toEqual(['7788'])
+    expect(fields.find('[data-testid="runway-awaiting-sync-banner"]').exists()).toBe(false)
+
+    fields.unmount()
+    openSpy.mockRestore()
+    inspectSpy.mockRestore()
   })
 })
