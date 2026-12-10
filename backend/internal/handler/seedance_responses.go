@@ -126,9 +126,9 @@ func extractImageURLFromPart(part gjson.Result) string {
 	return ""
 }
 
-func extractResponsesPromptAndImage(input gjson.Result) (string, string) {
+func extractResponsesPromptAndImages(input gjson.Result) (string, []string) {
 	if input.Type == gjson.String {
-		return strings.TrimSpace(input.String()), ""
+		return strings.TrimSpace(input.String()), nil
 	}
 	items := input.Array()
 	for i := len(items) - 1; i >= 0; i-- {
@@ -137,26 +137,26 @@ func extractResponsesPromptAndImage(input gjson.Result) (string, string) {
 		}
 		content := items[i].Get("content")
 		if content.Type == gjson.String {
-			return strings.TrimSpace(content.String()), ""
+			return strings.TrimSpace(content.String()), nil
 		}
 		var text []string
-		var imageURL string
+		var imageURLs []string
 		for _, part := range content.Array() {
 			partType := part.Get("type").String()
 			if partType == "input_text" || partType == "text" {
 				if t := part.Get("text").String(); t != "" {
 					text = append(text, t)
 				}
-			} else if imageURL == "" {
-				imageURL = extractImageURLFromPart(part)
+			} else if u := extractImageURLFromPart(part); u != "" {
+				imageURLs = append(imageURLs, u)
 			}
 		}
-		return strings.TrimSpace(strings.Join(text, "\n")), imageURL
+		return strings.TrimSpace(strings.Join(text, "\n")), imageURLs
 	}
-	return "", ""
+	return "", nil
 }
 
-func extractChatPromptAndImage(messages gjson.Result) (string, string) {
+func extractChatPromptAndImages(messages gjson.Result) (string, []string) {
 	items := messages.Array()
 	for i := len(items) - 1; i >= 0; i-- {
 		if items[i].Get("role").String() != "user" {
@@ -164,41 +164,82 @@ func extractChatPromptAndImage(messages gjson.Result) (string, string) {
 		}
 		content := items[i].Get("content")
 		if content.Type == gjson.String {
-			return strings.TrimSpace(content.String()), ""
+			return strings.TrimSpace(content.String()), nil
 		}
 		var text []string
-		var imageURL string
+		var imageURLs []string
 		for _, part := range content.Array() {
 			partType := part.Get("type").String()
 			if partType == "text" || partType == "input_text" {
 				if t := part.Get("text").String(); t != "" {
 					text = append(text, t)
 				}
-			} else if imageURL == "" {
-				imageURL = extractImageURLFromPart(part)
+			} else if u := extractImageURLFromPart(part); u != "" {
+				imageURLs = append(imageURLs, u)
 			}
 		}
-		return strings.TrimSpace(strings.Join(text, "\n")), imageURL
+		return strings.TrimSpace(strings.Join(text, "\n")), imageURLs
 	}
-	return "", ""
+	return "", nil
 }
 
-func buildRunwayBridgeRequest(body []byte, model, prompt, imageURL string) (string, gin.H) {
+func buildRunwayBridgeRequest(body []byte, model, prompt string, imageURLs []string) (string, gin.H) {
 	req := gin.H{
 		"model":       model,
 		"prompt_text": prompt,
 	}
-	if imageURL == "" {
-		for _, field := range []string{"prompt_image", "image_url", "image", "input_reference", "first_frame_image"} {
-			if v := gjson.GetBytes(body, field); v.Exists() && v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
-				imageURL = strings.TrimSpace(v.String())
+	createPath := EndpointRunwayTextToVideo
+
+	// 1. Forward explicit reference_images / first_frame / end_frame top-level fields if present.
+	hasExplicitRefs := false
+	for _, field := range []string{"reference_images", "referenceImages", "references", "images"} {
+		if v := gjson.GetBytes(body, field); v.Exists() && v.IsArray() && len(v.Array()) > 0 {
+			req["reference_images"] = json.RawMessage(v.Raw)
+			hasExplicitRefs = true
+			createPath = EndpointRunwayImageToVideo
+			break
+		}
+	}
+	var firstFrame string
+	for _, field := range []string{"prompt_image", "image_url", "image", "input_reference", "first_frame_image", "first_frame", "start_frame", "startFrame"} {
+		if v := gjson.GetBytes(body, field); v.Exists() && v.Type != gjson.Null {
+			if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				firstFrame = strings.TrimSpace(v.String())
+				req["prompt_image"] = firstFrame
+				createPath = EndpointRunwayImageToVideo
+				break
+			}
+			if v.IsObject() {
+				req["prompt_image"] = json.RawMessage(v.Raw)
+				firstFrame = v.Raw
+				createPath = EndpointRunwayImageToVideo
 				break
 			}
 		}
 	}
-	createPath := EndpointRunwayTextToVideo
-	if imageURL != "" {
-		req["prompt_image"] = imageURL
+	for _, field := range []string{"end_frame_image", "end_frame", "endFrameImage", "endFrame", "last_frame_image", "last_frame", "lastFrame"} {
+		if v := gjson.GetBytes(body, field); v.Exists() && v.Type != gjson.Null {
+			if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				req["end_frame_image"] = strings.TrimSpace(v.String())
+				createPath = EndpointRunwayImageToVideo
+				break
+			}
+			if v.IsObject() {
+				req["end_frame_image"] = json.RawMessage(v.Raw)
+				createPath = EndpointRunwayImageToVideo
+				break
+			}
+		}
+	}
+
+	// 2. Otherwise bridge multimodal message image parts:
+	//    1 image -> first_frame (prompt_image); 2+ images -> ordered multi-image reference_images.
+	if !hasExplicitRefs && firstFrame == "" && len(imageURLs) > 0 {
+		if len(imageURLs) == 1 {
+			req["prompt_image"] = imageURLs[0]
+		} else {
+			req["reference_images"] = imageURLs
+		}
 		createPath = EndpointRunwayImageToVideo
 	}
 	for _, field := range []string{"duration", "duration_seconds", "seconds"} {
@@ -246,7 +287,7 @@ func buildRunwayBridgeRequest(body []byte, model, prompt, imageURL string) (stri
 }
 
 func seedanceResponsePrompt(input gjson.Result) string {
-	prompt, _ := extractResponsesPromptAndImage(input)
+	prompt, _ := extractResponsesPromptAndImages(input)
 	return prompt
 }
 
@@ -257,7 +298,7 @@ func (h *OpenAIGatewayHandler) seedanceResponses(c *gin.Context, body []byte, st
 		return
 	}
 	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	prompt, imageURL := extractResponsesPromptAndImage(gjson.GetBytes(body, "input"))
+	prompt, imageURLs := extractResponsesPromptAndImages(gjson.GetBytes(body, "input"))
 	if prompt == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Video generation requires a user text prompt")
 		return
@@ -277,7 +318,7 @@ func (h *OpenAIGatewayHandler) seedanceResponses(c *gin.Context, body []byte, st
 		videoURLField = "video_url"
 		errorCode = "runway_task_error"
 		providerLabel = "Runway"
-		createPath, request = buildRunwayBridgeRequest(body, model, prompt, imageURL)
+		createPath, request = buildRunwayBridgeRequest(body, model, prompt, imageURLs)
 		setActualUpstreamEndpoint(c, createPath)
 	} else {
 		switch key.Group.Platform {
@@ -402,12 +443,12 @@ func (h *OpenAIGatewayHandler) runwayChatCompletions(c *gin.Context, body []byte
 		return
 	}
 	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	prompt, imageURL := extractChatPromptAndImage(gjson.GetBytes(body, "messages"))
+	prompt, imageURLs := extractChatPromptAndImages(gjson.GetBytes(body, "messages"))
 	if prompt == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Runway video generation requires a user text prompt")
 		return
 	}
-	createPath, request := buildRunwayBridgeRequest(body, model, prompt, imageURL)
+	createPath, request := buildRunwayBridgeRequest(body, model, prompt, imageURLs)
 	setActualUpstreamEndpoint(c, createPath)
 	payload, _ := json.Marshal(request)
 
@@ -542,12 +583,12 @@ func (h *OpenAIGatewayHandler) runwayMessages(c *gin.Context, body []byte, strea
 		return
 	}
 	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
-	prompt, imageURL := extractChatPromptAndImage(gjson.GetBytes(body, "messages"))
+	prompt, imageURLs := extractChatPromptAndImages(gjson.GetBytes(body, "messages"))
 	if prompt == "" {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Runway video generation requires a user text prompt")
 		return
 	}
-	createPath, request := buildRunwayBridgeRequest(body, model, prompt, imageURL)
+	createPath, request := buildRunwayBridgeRequest(body, model, prompt, imageURLs)
 	setActualUpstreamEndpoint(c, createPath)
 	payload, _ := json.Marshal(request)
 

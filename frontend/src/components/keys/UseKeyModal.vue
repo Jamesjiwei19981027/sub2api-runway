@@ -890,7 +890,9 @@ function generateRunwayAgentFiles(apiBase: string, apiKey: string): FileConfig[]
      "resolution": "720p",
      "ratio": "16:9"
    }
-   （图生视频时增加 "image_url": "https://..." 或 base64 data URL）
+   - 单图首帧图生视频：增加 "image_url": "https://..." 或 "data:image/jpeg;base64,..."
+   - 首尾帧控制（Seedance 2.5/2.0、Veo 3.1、Kling 4.0、HappyWan、Wan 3.0、MiniMax H3、LTX-2.5）：同时传 "first_frame" 与 "end_frame"
+   - 多图参考（Seedance 2.5/2.0、HappyWan、Wan 3.0、Kling 4.0、Gemini Omni、MiniMax H3、Grok 1.5）：传 "reference_images": ["https://图1或dataURL", "https://图2或dataURL", ...]，数组顺序严格对应提示词中的 @图片1/@图片2/@Image 1/@Image 2（单请求上限 64 MiB；首尾帧与 reference_images 不可混用，Kling 4.0 除外）
 
 3. 查询任务状态与本站高速代理链接（每 5~10 秒轮询一次，直到 status == "succeeded"）：
    GET ${apiBase}/tasks/{id}   （也兼容 GET ${apiBase}/videos/{id}）

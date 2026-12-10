@@ -26,19 +26,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
@@ -176,7 +182,7 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// CreateTask 只建任务、不轮询：可选上传首帧图 → 建会话 → 建 assetGroup → POST /v1/tasks。
+// CreateTask 只建任务、不轮询：可选上传首尾帧/多图参考 → 建会话 → 建 assetGroup → POST /v1/tasks。
 func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession, req RunwayCreateRequest) (RunwayTask, error) {
 	if !a.isWorkspace {
 		return a.workspace(session).CreateTask(ctx, session, req)
@@ -189,7 +195,7 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	if err != nil {
 		return RunwayTask{}, fmt.Errorf("%w: %v", ErrRunwayWebUnsupported, err)
 	}
-	hasImage := strings.TrimSpace(req.ImageURL) != "" || strings.TrimSpace(req.ImageDataURL) != ""
+	hasImage := req.HasAnyInputImage()
 	if hasImage && !spec.SupportsImageToVideo {
 		return RunwayTask{}, fmt.Errorf("%w: %s does not support image-to-video", ErrRunwayWebUnsupported, spec.DisplayName)
 	}
@@ -215,10 +221,10 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 		}
 	}
 
-	// 0. 如传入首帧图片，先上传到 Runway 资产存储。
-	var uploaded *RunwayUploadedAsset
+	// 0. 如传入首帧/尾帧/多图参考，先保序上传到 Runway 资产存储。
+	var uploadedMedia RunwayUploadedMedia
 	if hasImage {
-		uploaded, err = a.uploadInputImage(ctx, session, teamID, req)
+		uploadedMedia, err = a.uploadTaskMedia(ctx, session, teamID, spec, req)
 		if err != nil {
 			return RunwayTask{}, err
 		}
@@ -257,7 +263,7 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	}
 
 	// 3. 组装精确模型载荷并建任务（创建间隔自此刻起算）。
-	taskType, options, err := BuildRunwayTaskPayload(spec, req, assetGroupID, uploaded)
+	taskType, options, err := BuildRunwayTaskPayloadWithMedia(spec, req, assetGroupID, uploadedMedia)
 	if err != nil {
 		return RunwayTask{}, err
 	}
@@ -296,17 +302,111 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 	}, nil
 }
 
-// uploadInputImage decodes a data URL or fetches a public HTTPS image URL and uploads it
-// via Runway's verified 3-step /v1/uploads -> S3 PUT -> /v1/uploads/{id}/complete flow.
-func (a *WebRunwayAdapter) uploadInputImage(ctx context.Context, session RunwaySession, teamID string, req RunwayCreateRequest) (*RunwayUploadedAsset, error) {
-	imgBytes, ext, err := a.resolveInputImageBytes(ctx, req)
+// uploadTaskMedia uploads first frame, end frame, and/or multi-image references to Runway.
+// Bounded concurrency (max 3, matching Runway web app's p-limit(3)) preserves exact slot ordering
+// so referenceImages[0..N-1] maps 1-to-1 to prompt mentions (@图片1/@Image 1 ... @图片N/@Image N).
+func (a *WebRunwayAdapter) uploadTaskMedia(ctx context.Context, session RunwaySession, teamID string, spec RunwayModelSpec, req RunwayCreateRequest) (RunwayUploadedMedia, error) {
+	type uploadJob struct {
+		kind   string // "first", "end", "ref"
+		idx    int
+		prefix string
+		input  RunwayImageInput
+	}
+	jobs := make([]uploadJob, 0, 2+len(req.ReferenceImages))
+	if req.HasFirstFrame() {
+		jobs = append(jobs, uploadJob{kind: "first", prefix: "input", input: req.FirstFrameInput()})
+	}
+	if req.HasEndFrame() {
+		jobs = append(jobs, uploadJob{kind: "end", prefix: "end_frame", input: req.EndFrameInput()})
+	}
+	for i, ref := range req.ReferenceImages {
+		jobs = append(jobs, uploadJob{kind: "ref", idx: i, prefix: fmt.Sprintf("ref_%d", i+1), input: ref})
+	}
+	var media RunwayUploadedMedia
+	if len(jobs) == 0 {
+		return media, nil
+	}
+	if len(req.ReferenceImages) > 0 {
+		media.References = make([]*RunwayUploadedAsset, len(req.ReferenceImages))
+	}
+	if len(jobs) == 1 {
+		asset, err := a.uploadSingleImage(ctx, session, teamID, jobs[0].input, jobs[0].prefix, spec.RequiresDatasetAssetID)
+		if err != nil {
+			return RunwayUploadedMedia{}, err
+		}
+		switch jobs[0].kind {
+		case "first":
+			media.FirstFrame = asset
+		case "end":
+			media.EndFrame = asset
+		case "ref":
+			media.References[jobs[0].idx] = asset
+		}
+		return media, nil
+	}
+
+	uploadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	const maxConcurrentUploads = 3
+	sem := make(chan struct{}, maxConcurrentUploads)
+	var (
+		wg       sync.WaitGroup
+		resMu    sync.Mutex
+		firstErr error
+	)
+	for _, j := range jobs {
+		j := j
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-uploadCtx.Done():
+				return
+			}
+			asset, err := a.uploadSingleImage(uploadCtx, session, teamID, j.input, j.prefix, spec.RequiresDatasetAssetID)
+			resMu.Lock()
+			defer resMu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				return
+			}
+			switch j.kind {
+			case "first":
+				media.FirstFrame = asset
+			case "end":
+				media.EndFrame = asset
+			case "ref":
+				media.References[j.idx] = asset
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return RunwayUploadedMedia{}, firstErr
+	}
+	return media, nil
+}
+
+// uploadSingleImage decodes a data URL or fetches a public HTTPS image URL and uploads it
+// via Runway's verified 3-step /v1/uploads -> S3 PUT -> /v1/uploads/{id}/complete flow,
+// optionally registering a genuine Runway dataset asset via POST /v1/datasets (matching app.runwayml.com).
+func (a *WebRunwayAdapter) uploadSingleImage(ctx context.Context, session RunwaySession, teamID string, input RunwayImageInput, filenamePrefix string, registerDataset bool) (*RunwayUploadedAsset, error) {
+	imgBytes, ext, err := a.resolveImageBytes(ctx, input)
 	if err != nil {
 		return nil, err
 	}
+	width, height := decodeRunwayImageDimensions(imgBytes)
+	filename := filenamePrefix + "." + ext
+
 	initBody, err := a.do(ctx, session, teamID, "create_upload", http.MethodPost,
 		"/v1/uploads?asTeamId="+url.QueryEscape(teamID),
 		map[string]any{
-			"filename":      "input." + ext,
+			"filename":      filename,
 			"numberOfParts": 1,
 			"type":          "DATASET",
 		})
@@ -364,65 +464,151 @@ func (a *WebRunwayAdapter) uploadInputImage(ctx context.Context, session RunwayS
 	if assetURL == "" {
 		return nil, fmt.Errorf("runway web adapter: complete upload response missing url")
 	}
-	return &RunwayUploadedAsset{AssetID: uploadID, URL: assetURL}, nil
+	assetID := strings.TrimSpace(gjson.GetBytes(compBody, "assetId").String())
+	if assetID == "" {
+		assetID = uploadID
+	}
+
+	// Runway web models with requiresImageAssetIds=true register the completed upload as a
+	// dataset asset via POST /v1/datasets so referenceImages[].assetId points to a real asset record.
+	if registerDataset {
+		var teamIDVal any = teamID
+		if numTeamID, convErr := strconv.ParseInt(teamID, 10, 64); convErr == nil {
+			teamIDVal = numTeamID
+		}
+		meta := map[string]any{}
+		if width > 0 && height > 0 {
+			meta["size"] = map[string]any{"width": width, "height": height}
+		}
+		dsBody, dsErr := a.do(ctx, session, teamID, "create_dataset", http.MethodPost,
+			"/v1/datasets?asTeamId="+url.QueryEscape(teamID),
+			map[string]any{
+				"fileCount":        1,
+				"name":             filename,
+				"uploadId":         uploadID,
+				"previewUploadIds": []string{uploadID},
+				"metadata":         meta,
+				"type": map[string]any{
+					"name":        "image",
+					"type":        "image",
+					"isDirectory": false,
+				},
+				"asTeamId": teamIDVal,
+			})
+		if dsErr != nil {
+			var httpErr *RunwayHTTPError
+			if errors.As(dsErr, &httpErr) && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden) {
+				return nil, dsErr
+			}
+			logger.LegacyPrintf("service.runway", "create_dataset fallback to uploadId err=%v", dsErr)
+		} else {
+			if dsID := strings.TrimSpace(gjson.GetBytes(dsBody, "dataset.id").String()); dsID != "" {
+				assetID = dsID
+			} else if dsID := strings.TrimSpace(gjson.GetBytes(dsBody, "id").String()); dsID != "" {
+				assetID = dsID
+			}
+			if dsURL := strings.TrimSpace(gjson.GetBytes(dsBody, "dataset.url").String()); dsURL != "" {
+				assetURL = dsURL
+			}
+		}
+	}
+
+	return &RunwayUploadedAsset{
+		AssetID: assetID,
+		URL:     assetURL,
+		Width:   width,
+		Height:  height,
+		Tag:     input.Tag,
+	}, nil
 }
 
-func (a *WebRunwayAdapter) resolveInputImageBytes(ctx context.Context, req RunwayCreateRequest) ([]byte, string, error) {
-	if dataURL := strings.TrimSpace(req.ImageDataURL); dataURL != "" {
+func (a *WebRunwayAdapter) resolveImageBytes(ctx context.Context, input RunwayImageInput) ([]byte, string, error) {
+	if dataURL := strings.TrimSpace(input.DataURL); dataURL != "" {
 		comma := strings.IndexByte(dataURL, ',')
 		if comma <= 0 {
-			return nil, "", fmt.Errorf("runway web adapter: invalid image data URL")
+			return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 		}
 		meta := strings.ToLower(dataURL[:comma])
 		if !strings.HasPrefix(meta, "data:image/") || !strings.Contains(meta, ";base64") {
-			return nil, "", fmt.Errorf("runway web adapter: image data URL must be base64-encoded image")
+			return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 		}
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(dataURL[comma+1:]))
 		if err != nil {
-			return nil, "", fmt.Errorf("runway web adapter: invalid base64 image data")
+			return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 		}
 		if len(raw) == 0 || len(raw) > runwayMaxUploadImageBytes {
-			return nil, "", fmt.Errorf("runway web adapter: image exceeds 16 MiB limit")
+			return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusRequestEntityTooLarge}
 		}
 		ext, err := runwayImageExt(http.DetectContentType(raw))
 		if err != nil {
-			return nil, "", err
+			return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 		}
 		return raw, ext, nil
 	}
 
-	rawURL := strings.TrimSpace(req.ImageURL)
+	rawURL := strings.TrimSpace(input.URL)
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" {
-		return nil, "", fmt.Errorf("runway web adapter: invalid image URL")
+		return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 	}
 	if parsed.Scheme != "https" && !(a.allowLocalImageFetch && parsed.Scheme == "http") {
-		return nil, "", fmt.Errorf("runway web adapter: image URL must use https")
+		return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	fetchReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("runway web adapter: build image fetch request: %w", err)
+		return nil, "", &RunwayHTTPError{Stage: "image_fetch", Status: http.StatusBadRequest}
 	}
 	client := a.safeImageFetchClient()
 	resp, err := client.Do(fetchReq)
 	if err != nil {
-		return nil, "", fmt.Errorf("runway web adapter: fetch image failed")
+		return nil, "", &RunwayHTTPError{Stage: "image_fetch", Status: http.StatusBadGateway}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("runway web adapter: fetch image returned HTTP %d", resp.StatusCode)
+		return nil, "", &RunwayHTTPError{Stage: "image_fetch", Status: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, runwayMaxUploadImageBytes+1))
 	if err != nil || len(data) == 0 || len(data) > runwayMaxUploadImageBytes {
-		return nil, "", fmt.Errorf("runway web adapter: image is empty or exceeds 16 MiB limit")
+		return nil, "", &RunwayHTTPError{Stage: "image_fetch", Status: http.StatusRequestEntityTooLarge}
 	}
 	ext, err := runwayImageExt(http.DetectContentType(data))
 	if err != nil {
-		return nil, "", err
+		return nil, "", &RunwayHTTPError{Stage: "image_input", Status: http.StatusBadRequest}
 	}
 	return data, ext, nil
+}
+
+// decodeRunwayImageDimensions extracts width/height from PNG, JPEG, or WebP bytes without full pixel decoding.
+func decodeRunwayImageDimensions(data []byte) (int, int) {
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		return cfg.Width, cfg.Height
+	}
+	// Minimal WebP header parser (RIFF....WEBP -> VP8X / VP8L / VP8 ).
+	if len(data) >= 30 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		chunk := string(data[12:16])
+		switch chunk {
+		case "VP8X":
+			w := (int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16)) + 1
+			h := (int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16)) + 1
+			return w, h
+		case "VP8L":
+			if len(data) >= 25 && data[20] == 0x2f {
+				bits := binary.LittleEndian.Uint32(data[21:25])
+				w := int(bits&0x3fff) + 1
+				h := int((bits>>14)&0x3fff) + 1
+				return w, h
+			}
+		case "VP8 ":
+			if len(data) >= 30 && data[23] == 0x9d && data[24] == 0x01 && data[25] == 0x2a {
+				w := int(binary.LittleEndian.Uint16(data[26:28]) & 0x3fff)
+				h := int(binary.LittleEndian.Uint16(data[28:30]) & 0x3fff)
+				return w, h
+			}
+		}
+	}
+	return 0, 0
 }
 
 func runwayImageExt(mimeType string) (string, error) {

@@ -134,8 +134,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		requestInfo.Model = runwayReq.Model
 		requestInfo.Prompt = runwayReq.Prompt
 		requestInfo.DurationSeconds = runwayReq.DurationSeconds
-		if runwayReq.ImageURL != "" {
-			requestInfo.InputImageURLs = []string{runwayReq.ImageURL}
+		if urls := runwayReq.InputImageURLs(); len(urls) > 0 {
+			requestInfo.InputImageURLs = urls
 		}
 	}
 	requestModel := requestInfo.Model

@@ -292,7 +292,7 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	if !ok {
 		return nil, infraerrors.BadRequest("RUNWAY_UNSUPPORTED", fmt.Sprintf("Unsupported Runway model: %s", req.Model))
 	}
-	hasImage := req.ImageURL != "" || req.ImageDataURL != ""
+	hasImage := req.HasAnyInputImage()
 	if hasImage && !spec.SupportsImageToVideo {
 		return nil, infraerrors.BadRequest("RUNWAY_UNSUPPORTED", fmt.Sprintf("%s does not support image-to-video", spec.DisplayName))
 	}
@@ -369,7 +369,12 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 		return old, err
 	}
 	// Durable holds and all later transitions use independent, bounded contexts.
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 110*time.Second)
+	// Allow extra upload headroom when multi-image reference_images are attached.
+	workTimeout := 110 * time.Second
+	if len(req.ReferenceImages) > 1 {
+		workTimeout = 180 * time.Second
+	}
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), workTimeout)
 	defer cancel()
 	if _, err = s.gateway.usageBillingRepo.ReserveBatchImageBalance(work, s.holdCommand(job, "hold")); err != nil {
 		job.Status = "failed"

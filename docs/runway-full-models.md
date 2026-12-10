@@ -16,9 +16,16 @@
      - `POST /v1/chat/completions`（非流式 & SSE 流式 `chat.completion.chunk`，支持全部 41 模型及多模态 `image_url`）
      - `GET /v1/models`（Runway 分组按标准 OpenAI 模型对象格式返回，`owned_by: "runway"`，携带 `display_name`）
      - Composite 聚合分组支持通过 `DetectModelPlatform` 自动将全部 41 个 Runway 模型路由至 `runway` 平台。
-  3. **图生视频（I2V）完整链路**：
-     - 支持 `data:image/*;base64,...`（最大 16 MiB，请求体上限 20 MiB）及公网 HTTPS 图片 URL（内置私网/回环/链路本地地址 SSRF 防护与重定向二次校验）。
-     - 自动走 Runway 官网三步上传：`POST /v1/uploads?asTeamId=...` → S3 `PUT` → `POST /v1/uploads/{id}/complete`。
+  3. **图生视频（I2V）、首尾帧与多图参考完整链路**：
+     - 支持 `data:image/*;base64,...`（单张最大 16 MiB，`/v1/videos` 与 `/v1/image_to_video` 请求体上限 64 MiB）及公网 HTTPS 图片 URL（内置私网/回环/链路本地地址 SSRF 防护与重定向二次校验）。
+     - 自动走 Runway 官网上传与资产注册链路：`POST /v1/uploads?asTeamId=...` → S3 `PUT` → `POST /v1/uploads/{id}/complete` → 对需 `assetId` 的模型自动 `POST /v1/datasets` 注册真实资产 UUID（多图最高 3 路并发并严格保序）。
+     - 支持多图参考（`reference_images` / `referenceImages` / `references` / `images`，严格保序映射提示词 `@图片1/@图片2/@Image 1/@Image 2`，上游省略 `type` 字段进入多图参考模式）与首尾帧（`first_frame` + `end_frame` / `last_frame`），严格遵循各模型官网互斥与数量上限约束：
+       - Seedance 2.5（最多 30 图 + 首尾帧）、Seedance 2.5 Flash（最多 10 图 + 首尾帧）、Seedance 2.0/Fast/Mini（最多 9 图 + 首尾帧）
+       - HappyWan / HappyWan Prime（最多 50 图 + 首尾帧）、Wan 3.0 / Wan 3.0 Prime（最多 10 图 + 首尾帧）
+       - Kling 4.0（最多 10 图，尾帧 `last_frame`，支持首尾帧与参考图混用）、Kling 4.0 Flash（`startFrame` + 最多 10 图）
+       - Gemini Omni 1.2/1.1/Flash（最多 5 图）、Grok Imagine 1.5（最多 7 图，支持 `tag`）、MiniMax H3/Highspeed/Lite（最多 9 图，自动提取宽高元数据 + 首尾帧）
+       - Veo 3.1（`startFrame` + `endFrame`）、MiniMax H3 Max & LTX-2.5 Pro/Fast（首尾帧）
+     - `/v1/chat/completions`、`/v1/responses`、`/v1/messages` 多模态消息附带 2 张及以上图片时，自动按序桥接为 `reference_images`。
   4. **前后端管理体验升级**：
      - 账号新建/编辑弹窗支持按 9 大厂商分组、搜索、全选/仅文生视频/按厂商勾选全部 41 个模型；新建 Runway 账号默认勾选全部 41 个模型。
      - 管理端分组视频按模型定价按当前分组平台自动过滤，展示每个模型的真实分辨率档位（`360p` / `480p` / `720p` / `768p` / `1080p` / `1440p` / `2k` / `4k`），并内置「按每 100 Runway credits USD 单价一键填充全部模型」工具。

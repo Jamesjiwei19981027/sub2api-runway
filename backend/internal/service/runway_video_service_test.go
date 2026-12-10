@@ -36,8 +36,14 @@ func TestRunwayDefaultResolutionAndIntegerDuration(t *testing.T) {
 	require.Error(t, err)
 	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"test","resolution":"1080i"}`))
 	require.Error(t, err)
-	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"test","reference_images":["https://example.com/image.png"]}`))
-	require.ErrorContains(t, err, "reference_images")
+	refReq, err := ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"@图片1 test","reference_images":["https://example.com/image.png"]}`))
+	require.NoError(t, err)
+	require.Len(t, refReq.ReferenceImages, 1)
+	require.Equal(t, "https://example.com/image.png", refReq.ReferenceImages[0].URL)
+	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"test","reference_videos":["https://example.com/video.mp4"]}`))
+	require.ErrorContains(t, err, "reference_videos")
+	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"test","reference_audio":["https://example.com/audio.mp3"]}`))
+	require.ErrorContains(t, err, "reference_audio")
 }
 
 func TestRunwayPriceRequiresExplicitResolution(t *testing.T) {

@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,17 +30,26 @@ type mockRunwayWeb struct {
 	sawSourceAppVersion bool
 	// createTaskBody 记录最近一次 POST /v1/tasks 的请求体。
 	createTaskBody map[string]any
-	// uploadCount 记录 S3 PUT 上传次数。
-	uploadCount int64
+	// uploadCount 记录 S3 PUT 上传次数；datasetCount 记录 POST /v1/datasets 次数。
+	uploadCount   int64
+	datasetCount  int64
+	datasetStatus int // 非 0 时强制 /v1/datasets 返回该状态码（用于测试降级/401）
+	uploadSeq     int64
+	uploadMu      sync.Mutex
+	uploadNames   map[string]string // uploadID -> filename
+	datasetBodies []map[string]any
 }
 
 func newMockRunwayWeb(t *testing.T) *mockRunwayWeb {
 	t.Helper()
-	m := &mockRunwayWeb{statusSeq: []string{"PENDING"}}
+	m := &mockRunwayWeb{
+		statusSeq:   []string{"PENDING"},
+		uploadNames: map[string]string{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&m.requests, 1)
-		if r.Method == http.MethodPut && r.URL.Path == "/upload-put" {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload-put") {
 			atomic.AddInt64(&m.uploadCount, 1)
 			w.Header().Set("ETag", `"etag-test-1"`)
 			w.WriteHeader(http.StatusOK)
@@ -64,15 +75,47 @@ func newMockRunwayWeb(t *testing.T) *mockRunwayWeb {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/uploads":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seq := atomic.AddInt64(&m.uploadSeq, 1)
+			uploadID := fmt.Sprintf("upload-%d", seq)
+			fname, _ := body["filename"].(string)
+			m.uploadMu.Lock()
+			m.uploadNames[uploadID] = fname
+			m.uploadMu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":            "upload-1",
-				"uploadUrls":    []string{m.server.URL + "/upload-put"},
+				"id":            uploadID,
+				"uploadUrls":    []string{m.server.URL + "/upload-put/" + uploadID},
 				"uploadHeaders": map[string]any{"Content-Type": "image/png"},
 			})
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/uploads/") && strings.HasSuffix(r.URL.Path, "/complete"):
+			uploadID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/uploads/"), "/complete")
+			m.uploadMu.Lock()
+			fname := m.uploadNames[uploadID]
+			m.uploadMu.Unlock()
+			if fname == "" {
+				fname = "test-" + uploadID + ".png"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"url":     "https://dnznrvs05pmza.cloudfront.net/test-upload-1.png",
-				"assetId": "asset-upload-1",
+				"url": "https://dnznrvs05pmza.cloudfront.net/" + fname,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/datasets":
+			atomic.AddInt64(&m.datasetCount, 1)
+			if m.datasetStatus != 0 {
+				w.WriteHeader(m.datasetStatus)
+				_, _ = w.Write([]byte(`{"error":"dataset error"}`))
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			uid, _ := body["uploadId"].(string)
+			m.uploadMu.Lock()
+			m.datasetBodies = append(m.datasetBodies, body)
+			m.uploadMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"dataset": map[string]any{
+					"id": "dataset-" + uid,
+				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{"session": map[string]any{"id": "sess-1"}})
@@ -359,7 +402,7 @@ func TestWebRunwayAdapterImageToVideoUploadAndGuards(t *testing.T) {
 	require.Equal(t, "gen4_turbo", m.createTaskBody["taskType"])
 	require.EqualValues(t, 1, atomic.LoadInt64(&m.uploadCount))
 	opts := m.createTaskBody["options"].(map[string]any)
-	require.Equal(t, "https://dnznrvs05pmza.cloudfront.net/test-upload-1.png", opts["init_image"])
+	require.Equal(t, "https://dnznrvs05pmza.cloudfront.net/input.png", opts["init_image"])
 	require.Equal(t, "i2v", opts["route"])
 
 	// 4) kling_2_6_pro switches taskType to kling_2_6_image_to_video when an image is provided.
@@ -749,4 +792,276 @@ func TestWebRunwayAdapter_InspectToken_MultiWorkspaceAndValidation(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "77777777", resMissing.Teams[0].ID)
 	require.NotEmpty(t, resMissing.Warnings)
+}
+
+func TestWebRunwayAdapterMultiReferenceImagesAndKeyframes(t *testing.T) {
+	const tinyPNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+
+	// Local test server serving a 1x1 PNG over HTTP (only enabled via allowLocalImageFetch in unit test).
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte{
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+			0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+			0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c, 0x02, 0x00, 0x00, 0x00,
+			0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0x00, 0x00,
+			0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x00,
+			0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+		})
+	}))
+	defer imgSrv.Close()
+
+	// 1) Seedance 2.5 with 3 ordered reference_images (@图片1/@图片2/@图片3) — dataURL + URL + object.
+	t.Run("seedance_2_5_multi_reference_ordered_and_dataset_registered", func(t *testing.T) {
+		m := newMockRunwayWeb(t)
+		a := newTestWebRunwayAdapter(m)
+		a.allowLocalImageFetch = true
+
+		rawBody := fmt.Sprintf(`{
+			"model": "seedance-2-5",
+			"prompt": "@图片1 为面部，@图片2 为三视图，@图片3 为场景",
+			"duration": 10,
+			"resolution": "720p",
+			"ratio": "16:9",
+			"reference_images": [
+				%q,
+				%q,
+				{"url": %q}
+			]
+		}`, tinyPNG, imgSrv.URL+"/sheet.png", tinyPNG)
+
+		req, err := ParseRunwayRequest([]byte(rawBody))
+		require.NoError(t, err)
+		require.Len(t, req.ReferenceImages, 3)
+
+		task, err := a.CreateTask(context.Background(), testRunwaySession(), req)
+		require.NoError(t, err)
+		require.Equal(t, RunwayModelSeedance25, task.Model)
+		require.EqualValues(t, 3, atomic.LoadInt64(&m.uploadCount))
+		require.EqualValues(t, 3, atomic.LoadInt64(&m.datasetCount))
+
+		opts := m.createTaskBody["options"].(map[string]any)
+		require.Equal(t, "@图片1 为面部，@图片2 为三视图，@图片3 为场景", opts["textPrompt"])
+		refs := opts["referenceImages"].([]any)
+		require.Len(t, refs, 3)
+		for idx, itemRaw := range refs {
+			item := itemRaw.(map[string]any)
+			expectedURL := fmt.Sprintf("https://dnznrvs05pmza.cloudfront.net/ref_%d.png", idx+1)
+			require.Equal(t, expectedURL, item["url"], "reference order must stay 1-to-1 with @图片%d", idx+1)
+			require.True(t, strings.HasPrefix(item["assetId"].(string), "dataset-upload-"))
+			_, hasType := item["type"]
+			require.False(t, hasType, "multi-image reference must NOT carry a type field")
+		}
+	})
+
+	// 2) Seedance 2.5 first_frame + end_frame (keyframe mode) and mutual exclusion with reference_images.
+	t.Run("seedance_2_5_keyframes_and_mutual_exclusion", func(t *testing.T) {
+		m := newMockRunwayWeb(t)
+		a := newTestWebRunwayAdapter(m)
+
+		req, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "seedance-2-5",
+			"prompt": "Smooth morph from start to end",
+			"first_frame": %q,
+			"end_frame": %q
+		}`, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a.CreateTask(context.Background(), testRunwaySession(), req)
+		require.NoError(t, err)
+		opts := m.createTaskBody["options"].(map[string]any)
+		refs := opts["referenceImages"].([]any)
+		require.Len(t, refs, 2)
+		require.Equal(t, "first_frame", refs[0].(map[string]any)["type"])
+		require.Equal(t, "end_frame", refs[1].(map[string]any)["type"])
+
+		// Combining first_frame with reference_images must be rejected before touching upstream.
+		_, err = ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "seedance-2-5",
+			"prompt": "Invalid combo",
+			"first_frame": %q,
+			"reference_images": [%q]
+		}`, tinyPNG, tinyPNG)))
+		require.ErrorContains(t, err, "cannot be combined")
+
+		// End frame without first frame must be rejected for Seedance 2.5.
+		_, err = ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "seedance-2-5",
+			"prompt": "End frame only",
+			"end_frame": %q
+		}`, tinyPNG)))
+		require.ErrorContains(t, err, "requires a first frame")
+	})
+
+	// 3) Kling 4.0 uses `last_frame` wire type and allows combining frames + references (total <= 10).
+	t.Run("kling_4_last_frame_and_omni_combo", func(t *testing.T) {
+		m := newMockRunwayWeb(t)
+		a := newTestWebRunwayAdapter(m)
+
+		req, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "kling_4",
+			"prompt": "Character walks through scene",
+			"first_frame": %q,
+			"last_frame": %q,
+			"reference_images": [%q, %q]
+		}`, tinyPNG, tinyPNG, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a.CreateTask(context.Background(), testRunwaySession(), req)
+		require.NoError(t, err)
+
+		opts := m.createTaskBody["options"].(map[string]any)
+		refs := opts["referenceImages"].([]any)
+		require.Len(t, refs, 4)
+		require.Equal(t, "first_frame", refs[0].(map[string]any)["type"])
+		require.Equal(t, "last_frame", refs[1].(map[string]any)["type"])
+		_, hasType2 := refs[2].(map[string]any)["type"]
+		require.False(t, hasType2)
+		_, hasType3 := refs[3].(map[string]any)["type"]
+		require.False(t, hasType3)
+	})
+
+	// 4) Kling 4.0 Flash supports startFrame + untyped referenceImages with aspectRatio.
+	t.Run("kling_4_flash_start_frame_and_references", func(t *testing.T) {
+		m := newMockRunwayWeb(t)
+		a := newTestWebRunwayAdapter(m)
+		req, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "kling_4_flash",
+			"prompt": "Omni shot",
+			"first_frame": %q,
+			"reference_images": [%q]
+		}`, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a.CreateTask(context.Background(), testRunwaySession(), req)
+		require.NoError(t, err)
+
+		opts := m.createTaskBody["options"].(map[string]any)
+		require.NotNil(t, opts["startFrame"])
+		require.Equal(t, "16:9", opts["aspectRatio"])
+		refs := opts["referenceImages"].([]any)
+		require.Len(t, refs, 1)
+		_, hasType := refs[0].(map[string]any)["type"]
+		require.False(t, hasType)
+	})
+
+	// 5) Veo 3.1 startFrame + endFrame; MiniMax H3 width/height metadata; Grok 1.5 reference tag; HappyWan multi-ref.
+	t.Run("veo_minimax_grok_happywan_reference_modes", func(t *testing.T) {
+		// Veo 3.1
+		m1 := newMockRunwayWeb(t)
+		a1 := newTestWebRunwayAdapter(m1)
+		veoReq, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "veo3_1",
+			"prompt": "Pan from dawn to dusk",
+			"first_frame": %q,
+			"end_frame": %q
+		}`, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a1.CreateTask(context.Background(), testRunwaySession(), veoReq)
+		require.NoError(t, err)
+		veoOpts := m1.createTaskBody["options"].(map[string]any)
+		require.NotNil(t, veoOpts["startFrame"])
+		require.NotNil(t, veoOpts["endFrame"])
+
+		// MiniMax H3 includes decoded image width/height
+		m2 := newMockRunwayWeb(t)
+		a2 := newTestWebRunwayAdapter(m2)
+		mmReq, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "minimax_hailuo_3_0",
+			"prompt": "Studio character showcase",
+			"reference_images": [%q, %q]
+		}`, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a2.CreateTask(context.Background(), testRunwaySession(), mmReq)
+		require.NoError(t, err)
+		mmRefs := m2.createTaskBody["options"].(map[string]any)["referenceImages"].([]any)
+		require.Len(t, mmRefs, 2)
+		require.Equal(t, float64(1), mmRefs[0].(map[string]any)["width"])
+		require.Equal(t, float64(1), mmRefs[0].(map[string]any)["height"])
+
+		// Grok Imagine 1.5 preserves optional reference tag
+		m3 := newMockRunwayWeb(t)
+		a3 := newTestWebRunwayAdapter(m3)
+		grokReq, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "xai_video_generation_1_5",
+			"prompt": "Action scene",
+			"reference_images": [{"url": %q, "tag": "hero"}]
+		}`, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a3.CreateTask(context.Background(), testRunwaySession(), grokReq)
+		require.NoError(t, err)
+		grokRefs := m3.createTaskBody["options"].(map[string]any)["referenceImages"].([]any)
+		require.Len(t, grokRefs, 1)
+		require.Equal(t, "hero", grokRefs[0].(map[string]any)["tag"])
+
+		// HappyWan multi-reference
+		m4 := newMockRunwayWeb(t)
+		a4 := newTestWebRunwayAdapter(m4)
+		hwReq, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{
+			"model": "happywan",
+			"prompt": "@图片1 dancing in @图片2",
+			"reference_images": [%q, %q]
+		}`, tinyPNG, tinyPNG)))
+		require.NoError(t, err)
+		_, err = a4.CreateTask(context.Background(), testRunwaySession(), hwReq)
+		require.NoError(t, err)
+		hwRefs := m4.createTaskBody["options"].(map[string]any)["referenceImages"].([]any)
+		require.Len(t, hwRefs, 2)
+		_, hasType := hwRefs[0].(map[string]any)["type"]
+		require.False(t, hasType)
+	})
+
+	// 6) Unsupported models reject reference_images / end_frame cleanly; max count enforced.
+	t.Run("unsupported_models_and_max_reference_limits", func(t *testing.T) {
+		_, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{"model":"gen4_turbo","prompt":"x","reference_images":[%q]}`, tinyPNG)))
+		require.ErrorContains(t, err, "does not support reference_images")
+
+		_, err = ParseRunwayRequest([]byte(fmt.Sprintf(`{"model":"gen4_turbo","prompt":"x","first_frame":%q,"end_frame":%q}`, tinyPNG, tinyPNG)))
+		require.ErrorContains(t, err, "does not support end_frame")
+
+		_, err = ParseRunwayRequest([]byte(fmt.Sprintf(`{"model":"ltx_2_5_pro","prompt":"x","reference_images":[%q]}`, tinyPNG)))
+		require.ErrorContains(t, err, "does not support reference_images")
+
+		// Gemini Omni 1.2 max is 5; 6 must fail.
+		six := make([]string, 6)
+		for i := range six {
+			six[i] = tinyPNG
+		}
+		b, _ := json.Marshal(map[string]any{
+			"model":            "gemini_omni_1_2_flash",
+			"prompt":           "test",
+			"reference_images": six,
+		})
+		_, err = ParseRunwayRequest(b)
+		require.ErrorContains(t, err, "at most 5 reference images")
+	})
+
+	// 7) Dataset registration 404 gracefully falls back to uploadId; 401 fails immediately; bad image marks job failed (refundable).
+	t.Run("dataset_fallback_auth_error_and_refundable_image_failure", func(t *testing.T) {
+		mFallback := newMockRunwayWeb(t)
+		mFallback.datasetStatus = http.StatusNotFound
+		aFallback := newTestWebRunwayAdapter(mFallback)
+		req, err := ParseRunwayRequest([]byte(fmt.Sprintf(`{"model":"seedance-2-5","prompt":"x","reference_images":[%q]}`, tinyPNG)))
+		require.NoError(t, err)
+		_, err = aFallback.CreateTask(context.Background(), testRunwaySession(), req)
+		require.NoError(t, err)
+		refs := mFallback.createTaskBody["options"].(map[string]any)["referenceImages"].([]any)
+		require.Equal(t, "upload-1", refs[0].(map[string]any)["assetId"])
+
+		mAuth := newMockRunwayWeb(t)
+		mAuth.datasetStatus = http.StatusUnauthorized
+		aAuth := newTestWebRunwayAdapter(mAuth)
+		_, err = aAuth.CreateTask(context.Background(), testRunwaySession(), req)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "401")
+
+		// Bad image fetch yields non-ambiguous RunwayHTTPError so job immediately moves to failed (refundable).
+		mBad := newMockRunwayWeb(t)
+		aBad := newTestWebRunwayAdapter(mBad)
+		badReq, err := ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"x","reference_images":["http://127.0.0.1:9999/blocked.png"]}`))
+		require.NoError(t, err)
+		_, err = aBad.CreateTask(context.Background(), testRunwaySession(), badReq)
+		require.Error(t, err)
+		job := &RunwayVideoJob{}
+		job.recordSubmissionError(err)
+		require.Equal(t, "failed", job.Status)
+		require.Equal(t, "upstream_rejected", job.Failure)
+	})
 }

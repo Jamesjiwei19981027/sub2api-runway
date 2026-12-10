@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -36,48 +37,79 @@ const (
 	RunwayStyleFlux3Video     RunwayOptionStyle = "flux_3_video"
 )
 
-// RunwayUploadedAsset represents an image uploaded to Runway's asset storage via /v1/uploads.
+// RunwayUploadedAsset represents an image uploaded to Runway's asset storage via /v1/uploads (+ /v1/datasets).
 type RunwayUploadedAsset struct {
 	AssetID string
 	URL     string
+	Width   int
+	Height  int
+	Tag     string
+}
+
+// RunwayUploadedMedia holds all uploaded image assets for a single Runway task creation.
+type RunwayUploadedMedia struct {
+	FirstFrame *RunwayUploadedAsset
+	EndFrame   *RunwayUploadedAsset
+	References []*RunwayUploadedAsset
+}
+
+// HasAny reports whether at least one uploaded image asset is present.
+func (m RunwayUploadedMedia) HasAny() bool {
+	if m.FirstFrame != nil && strings.TrimSpace(m.FirstFrame.URL) != "" {
+		return true
+	}
+	if m.EndFrame != nil && strings.TrimSpace(m.EndFrame.URL) != "" {
+		return true
+	}
+	for _, ref := range m.References {
+		if ref != nil && strings.TrimSpace(ref.URL) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // RunwayModelSpec is the single source of truth for a Runway web video model:
 // model IDs, upstream taskType, option serialization, parameter validation, and
 // verified credits/second pricing tiers.
 type RunwayModelSpec struct {
-	ID                   string
-	Aliases              []string
-	TaskType             string
-	I2VTaskType          string // Optional alternate taskType when an image is provided (e.g. kling_2_6_image_to_video).
-	DisplayName          string
-	TaskNamePrefix       string
-	Provider             string
-	PriceFamily          string
-	Style                RunwayOptionStyle
-	SupportsTextToVideo  bool
-	SupportsImageToVideo bool
-	MaxPromptLength      int
-	MinDuration          int
-	MaxDuration          int
-	AllowedDurations     []int
-	DefaultDuration      int
-	Resolutions          []string
-	DefaultResolution    string
-	Ratios               []string
-	DefaultRatio         string
-	SupportsAudio        bool
-	DefaultAudio         bool
-	SupportsOutputFormat bool
-	OutputFormats        []string
-	DefaultOutputFormat  string
-	SupportsSeed         bool
-	SupportsFPS          bool
-	AllowedFPS           []int
-	DefaultFPS           int
-	SupportsHDR          bool
-	OmitWireResolution   bool
-	CreditsPerSecond     map[string]float64
+	ID                         string
+	Aliases                    []string
+	TaskType                   string
+	I2VTaskType                string // Optional alternate taskType when an image is provided (e.g. kling_2_6_image_to_video).
+	DisplayName                string
+	TaskNamePrefix             string
+	Provider                   string
+	PriceFamily                string
+	Style                      RunwayOptionStyle
+	SupportsTextToVideo        bool
+	SupportsImageToVideo       bool
+	SupportsEndFrame           bool
+	EndFrameRequiresFirstFrame bool
+	MaxImageReferences         int  // >0 when model supports multi-image referenceImages (untyped, ordered @Image 1 / @图片1...)
+	AllowsFramesWithReferences bool // true for models allowing keyframes + referenceImages in the same task (Kling 4.0 / 4.0 Flash)
+	RequiresDatasetAssetID     bool // true when Runway web app registers uploads via POST /v1/datasets for a genuine asset UUID
+	MaxPromptLength            int
+	MinDuration                int
+	MaxDuration                int
+	AllowedDurations           []int
+	DefaultDuration            int
+	Resolutions                []string
+	DefaultResolution          string
+	Ratios                     []string
+	DefaultRatio               string
+	SupportsAudio              bool
+	DefaultAudio               bool
+	SupportsOutputFormat       bool
+	OutputFormats              []string
+	DefaultOutputFormat        string
+	SupportsSeed               bool
+	SupportsFPS                bool
+	AllowedFPS                 []int
+	DefaultFPS                 int
+	SupportsHDR                bool
+	OmitWireResolution         bool
+	CreditsPerSecond           map[string]float64
 }
 
 var (
@@ -101,7 +133,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelSeedance25, Aliases: []string{"seedance_2_5", "seedance-2.5", "sd2.5"},
 		TaskType: "seedance_2_5", DisplayName: "Seedance 2.5", TaskNamePrefix: "Seedance 2_5",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance25, Style: RunwayStyleSeedance25,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 15000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 30, RequiresDatasetAssetID: true,
+		MaxPromptLength: 15000,
 		MinDuration: 4, MaxDuration: 30, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p", "4k"}, DefaultResolution: "720p",
 		Ratios: seedanceRatios, DefaultRatio: "16:9",
@@ -114,7 +148,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelSeedance25Flash, Aliases: []string{"seedance_2_5_flash", "seedance-2.5-flash"},
 		TaskType: "seedance_2_5_flash", DisplayName: "Seedance 2.5 Flash", TaskNamePrefix: "Seedance 2_5 Flash",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance25Flash, Style: RunwayStyleSeedance25,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 15000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 10, RequiresDatasetAssetID: true,
+		MaxPromptLength: 15000,
 		MinDuration: 4, MaxDuration: 30, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p"}, DefaultResolution: "720p",
 		Ratios: seedanceRatios, DefaultRatio: "16:9",
@@ -127,7 +163,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelSeedance2, Aliases: []string{"seedance_2", "seedance-2.0", "seedance-2-0"},
 		TaskType: "seedance_2", DisplayName: "Seedance 2.0", TaskNamePrefix: "Seedance 2_0",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2, Style: RunwayStyleSeedance2,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 10000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 10000,
 		MinDuration: 4, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p", "4k"}, DefaultResolution: "720p",
 		Ratios: seedanceRatios, DefaultRatio: "16:9",
@@ -138,7 +176,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelSeedance2Fast, Aliases: []string{"seedance_2_fast", "seedance-2.0-fast"},
 		TaskType: "seedance_2_fast", DisplayName: "Seedance 2.0 Fast", TaskNamePrefix: "Seedance 2_0 Fast",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2Fast, Style: RunwayStyleSeedance2,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 10000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 10000,
 		MinDuration: 4, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p"}, DefaultResolution: "720p",
 		Ratios: seedanceRatios, DefaultRatio: "16:9",
@@ -149,7 +189,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelSeedance2Mini, Aliases: []string{"seedance_2_mini", "seedance-2.0-mini"},
 		TaskType: "seedance_2_mini", DisplayName: "Seedance 2.0 Mini", TaskNamePrefix: "Seedance 2_0 Mini",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2Mini, Style: RunwayStyleSeedance2,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 10000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 10000,
 		MinDuration: 4, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p"}, DefaultResolution: "720p",
 		Ratios: seedanceRatios, DefaultRatio: "16:9",
@@ -162,7 +204,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelKling4, Aliases: []string{"kling-4", "kling-4.0", "kling_4_0", RunwayModelKling},
 		TaskType: "kling_4", DisplayName: "Kling 4.0", TaskNamePrefix: "Kling 4_0",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling4, Style: RunwayStyleKling4,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 26000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 10, AllowsFramesWithReferences: true, RequiresDatasetAssetID: true,
+		MaxPromptLength: 26000,
 		MinDuration: 3, MaxDuration: 30, DefaultDuration: 3,
 		Resolutions: []string{"720p", "1080p", "4k"}, DefaultResolution: "720p",
 		Ratios: kling4Ratios, DefaultRatio: "16:9",
@@ -173,7 +217,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelKling4Flash, Aliases: []string{"kling-4-flash", "kling-4.0-flash"},
 		TaskType: "kling_4_flash", DisplayName: "Kling 4.0 Flash", TaskNamePrefix: "Kling 4_0 Flash",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling4Flash, Style: RunwayStyleKling4Flash,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 26000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		MaxImageReferences: 10, AllowsFramesWithReferences: true, RequiresDatasetAssetID: true,
+		MaxPromptLength: 26000,
 		MinDuration: 3, MaxDuration: 20, DefaultDuration: 5,
 		Resolutions: []string{"720p"}, DefaultResolution: "720p",
 		Ratios:           kling4Ratios, DefaultRatio: "16:9",
@@ -323,7 +369,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelVeo31, Aliases: []string{"veo-3.1", "veo-3-1", "veo3.1", RunwayModelVeo},
 		TaskType: "veo3_1", DisplayName: "Veo 3.1", TaskNamePrefix: "Veo 3_1",
 		Provider: "Google", PriceFamily: VideoPriceFamilyRunwayVeo31, Style: RunwayStyleVeo31,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 5000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true,
+		MaxPromptLength: 5000,
 		MinDuration: 4, MaxDuration: 8, AllowedDurations: []int{4, 6, 8}, DefaultDuration: 6,
 		Resolutions: []string{"720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: veoRatios, DefaultRatio: "16:9",
@@ -334,7 +382,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelGeminiOmni12Flash, Aliases: []string{"gemini-omni-1.2-flash", "gemini-omni-1-2-flash"},
 		TaskType: "gemini_omni_1_2_flash", DisplayName: "Gemini Omni 1.2 Flash", TaskNamePrefix: "Gemini Omni 1_2 Flash",
 		Provider: "Google", PriceFamily: VideoPriceFamilyRunwayGeminiOmni12Flash, Style: RunwayStyleGeminiOmni,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 4000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, MaxImageReferences: 5, RequiresDatasetAssetID: true,
+		MaxPromptLength: 4000,
 		MinDuration: 3, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"360p", "720p", "1080p", "4k"}, DefaultResolution: "720p",
 		Ratios:           geminiOmniRatios, DefaultRatio: "16:9",
@@ -344,7 +394,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelGeminiOmni11Flash, Aliases: []string{"gemini-omni-1.1-flash", "gemini-omni-1-1-flash"},
 		TaskType: "gemini_omni_1_1_flash", DisplayName: "Gemini Omni 1.1 Flash", TaskNamePrefix: "Gemini Omni 1_1 Flash",
 		Provider: "Google", PriceFamily: VideoPriceFamilyRunwayGeminiOmni11Flash, Style: RunwayStyleGeminiOmni,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 4000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, MaxImageReferences: 5, RequiresDatasetAssetID: true,
+		MaxPromptLength: 4000,
 		MinDuration: 3, MaxDuration: 10, DefaultDuration: 5,
 		Resolutions: []string{"360p", "720p", "1080p", "4k"}, DefaultResolution: "720p",
 		Ratios:           geminiOmniRatios, DefaultRatio: "16:9",
@@ -354,7 +406,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelGeminiOmniFlash, Aliases: []string{"gemini-omni-flash"},
 		TaskType: "gemini_omni_flash", DisplayName: "Gemini Omni Flash", TaskNamePrefix: "Gemini Omni Flash",
 		Provider: "Google", PriceFamily: VideoPriceFamilyRunwayGeminiOmniFlash, Style: RunwayStyleGeminiOmni,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 4000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		MaxImageReferences: 5,
+		MaxPromptLength: 4000,
 		MinDuration: 3, MaxDuration: 10, DefaultDuration: 5,
 		Resolutions: []string{"720p"}, DefaultResolution: "720p",
 		Ratios: geminiOmniRatios, DefaultRatio: "16:9",
@@ -367,7 +421,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelHappyWan, Aliases: []string{"happy-wan"},
 		TaskType: "happywan", DisplayName: "HappyWan", TaskNamePrefix: "HappyWan",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayHappyWan, Style: RunwayStyleAlibabaRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 25000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 50, RequiresDatasetAssetID: true,
+		MaxPromptLength: 25000,
 		MinDuration: 2, MaxDuration: 45, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: happywanRatios, DefaultRatio: "16:9",
@@ -378,7 +434,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelHappyWanPrime, Aliases: []string{"happywan-prime", "happy-wan-prime"},
 		TaskType: "happywan_prime", DisplayName: "HappyWan Prime", TaskNamePrefix: "HappyWan Prime",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayHappyWanPrime, Style: RunwayStyleAlibabaRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 25000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 50, RequiresDatasetAssetID: true,
+		MaxPromptLength: 25000,
 		MinDuration: 2, MaxDuration: 45, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: happywanRatios, DefaultRatio: "16:9",
@@ -389,7 +447,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelWan30, Aliases: []string{"wan-3.0", "wan-3-0"},
 		TaskType: "wan_3_0", DisplayName: "Wan 3.0", TaskNamePrefix: "Wan 3_0",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan30, Style: RunwayStyleAlibabaRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 20000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 10, RequiresDatasetAssetID: true,
+		MaxPromptLength: 20000,
 		MinDuration: 2, MaxDuration: 30, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: wan3Ratios, DefaultRatio: "16:9",
@@ -400,7 +460,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelWan30Prime, Aliases: []string{"wan-3.0-prime", "wan-3-0-prime"},
 		TaskType: "wan_3_0_prime", DisplayName: "Wan 3.0 Prime", TaskNamePrefix: "Wan 3_0 Prime",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan30Prime, Style: RunwayStyleAlibabaRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 20000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 10, RequiresDatasetAssetID: true,
+		MaxPromptLength: 20000,
 		MinDuration: 2, MaxDuration: 30, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: wan3Ratios, DefaultRatio: "16:9",
@@ -445,7 +507,8 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelXAIVideo15, Aliases: []string{"xai-video-1.5", "runway-grok-imagine-1.5"},
 		TaskType: "xai_video_generation_1_5", DisplayName: "Grok Imagine 1.5", TaskNamePrefix: "Grok Imagine 1_5",
 		Provider: "xAI", PriceFamily: VideoPriceFamilyRunwayXAIVideo15, Style: RunwayStyleXAIVideo,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
+		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxImageReferences: 7,
+		MaxPromptLength: 2500,
 		MinDuration: 2, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "720p", "1080p"}, DefaultResolution: "720p",
 		Ratios:           xaiVideoRatios, DefaultRatio: "16:9",
@@ -477,7 +540,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelMinimaxH3, Aliases: []string{"minimax-h3", "minimax-hailuo-3-0"},
 		TaskType: "minimax_hailuo_3_0", DisplayName: "MiniMax H3", TaskNamePrefix: "MiniMax H3",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3, Style: RunwayStyleMinimaxRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 6000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 6000,
 		MinDuration: 5, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"768p", "2k"}, DefaultResolution: "768p",
 		Ratios:           happywanRatios, DefaultRatio: "16:9",
@@ -487,7 +552,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelMinimaxH3Highspeed, Aliases: []string{"minimax-h3-highspeed"},
 		TaskType: "minimax_h3_highspeed", DisplayName: "MiniMax H3 Highspeed", TaskNamePrefix: "MiniMax H3 Highspeed",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Highspeed, Style: RunwayStyleMinimaxRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 7000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 7000,
 		MinDuration: 4, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "768p"}, DefaultResolution: "768p",
 		Ratios:           happywanRatios, DefaultRatio: "16:9",
@@ -497,7 +564,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelMinimaxH3Lite, Aliases: []string{"minimax-h3-lite"},
 		TaskType: "minimax_h3_lite", DisplayName: "MiniMax H3 Lite", TaskNamePrefix: "MiniMax H3 Lite",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Lite, Style: RunwayStyleMinimaxRatio,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 7000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, MaxImageReferences: 9, RequiresDatasetAssetID: true,
+		MaxPromptLength: 7000,
 		MinDuration: 4, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "768p"}, DefaultResolution: "768p",
 		Ratios:           seedanceRatios, DefaultRatio: "16:9",
@@ -507,7 +576,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelMinimaxH3Max, Aliases: []string{"minimax-h3-max"},
 		TaskType: "minimax_h3_max", DisplayName: "MiniMax H3 Max", TaskNamePrefix: "MiniMax H3 Max",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Max, Style: RunwayStyleMinimaxMax,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 6000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true,
+		MaxPromptLength: 6000,
 		MinDuration: 5, MaxDuration: 15, DefaultDuration: 5,
 		Resolutions: []string{"480p", "768p"}, DefaultResolution: "768p",
 		Ratios: []string{"16:9"}, DefaultRatio: "16:9",
@@ -520,7 +591,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelLTX25Pro, Aliases: []string{"ltx-2.5-pro", "ltx-2-5-pro"},
 		TaskType: "ltx_2_5_pro", DisplayName: "LTX-2.5 Pro", TaskNamePrefix: "LTX-2_5 Pro",
 		Provider: "Lightricks", PriceFamily: VideoPriceFamilyRunwayLTX25Pro, Style: RunwayStyleLTX25,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 5000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true,
+		MaxPromptLength: 5000,
 		MinDuration: 6, MaxDuration: 10, AllowedDurations: []int{6, 8, 10}, DefaultDuration: 6,
 		Resolutions: []string{"720p", "1080p"}, DefaultResolution: "720p",
 		Ratios: veoRatios, DefaultRatio: "16:9",
@@ -532,7 +605,9 @@ var runwayModelCatalog = []RunwayModelSpec{
 		ID: RunwayModelLTX25Fast, Aliases: []string{"ltx-2.5-fast", "ltx-2-5-fast"},
 		TaskType: "ltx_2_5_fast", DisplayName: "LTX-2.5 Fast", TaskNamePrefix: "LTX-2_5 Fast",
 		Provider: "Lightricks", PriceFamily: VideoPriceFamilyRunwayLTX25Fast, Style: RunwayStyleLTX25,
-		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 5000,
+		SupportsTextToVideo: true, SupportsImageToVideo: true,
+		SupportsEndFrame: true, EndFrameRequiresFirstFrame: true,
+		MaxPromptLength: 5000,
 		MinDuration: 6, MaxDuration: 20, AllowedDurations: []int{6, 8, 10, 12, 14, 16, 18, 20}, DefaultDuration: 6,
 		Resolutions: []string{"720p", "1080p", "1440p", "4k"}, DefaultResolution: "720p",
 		Ratios: veoRatios, DefaultRatio: "16:9",
@@ -787,18 +862,109 @@ func ValidateRunwayCreateRequest(req *RunwayCreateRequest) (RunwayModelSpec, err
 			return RunwayModelSpec{}, fmt.Errorf("%s does not support fps=%d", spec.DisplayName, *req.FPS)
 		}
 	}
+
+	if err := validateRunwayImageInputs(spec, req); err != nil {
+		return RunwayModelSpec{}, err
+	}
 	return spec, nil
 }
 
+func validateRunwayImageInputSyntax(label string, img RunwayImageInput) error {
+	if dataURL := strings.TrimSpace(img.DataURL); dataURL != "" {
+		comma := strings.IndexByte(dataURL, ',')
+		if comma <= 0 {
+			return fmt.Errorf("%s must be a valid base64 image data URL", label)
+		}
+		meta := strings.ToLower(dataURL[:comma])
+		if !strings.HasPrefix(meta, "data:image/") || !strings.Contains(meta, ";base64") {
+			return fmt.Errorf("%s must be a base64-encoded image data URL", label)
+		}
+		if strings.TrimSpace(dataURL[comma+1:]) == "" {
+			return fmt.Errorf("%s image data is empty", label)
+		}
+		return nil
+	}
+	if rawURL := strings.TrimSpace(img.URL); rawURL != "" {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+			return fmt.Errorf("%s must be a valid http(s) image URL", label)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s must contain an image URL or data URL", label)
+}
+
+func validateRunwayImageInputs(spec RunwayModelSpec, req *RunwayCreateRequest) error {
+	if req.HasFirstFrame() {
+		if err := validateRunwayImageInputSyntax("image", req.FirstFrameInput()); err != nil {
+			return err
+		}
+	}
+	if req.HasEndFrame() {
+		if !spec.SupportsEndFrame {
+			return fmt.Errorf("%s does not support end_frame / last_frame images", spec.DisplayName)
+		}
+		if spec.EndFrameRequiresFirstFrame && !req.HasFirstFrame() {
+			return fmt.Errorf("%s requires a first frame image when using an end frame", spec.DisplayName)
+		}
+		if err := validateRunwayImageInputSyntax("end_frame", req.EndFrameInput()); err != nil {
+			return err
+		}
+	}
+	if len(req.ReferenceImages) > 0 {
+		if spec.MaxImageReferences <= 0 {
+			return fmt.Errorf("%s does not support reference_images (use prompt_image for single-frame image-to-video)", spec.DisplayName)
+		}
+		if req.HasKeyframes() && !spec.AllowsFramesWithReferences {
+			return fmt.Errorf("Start/end frames cannot be combined with reference_images for %s", spec.DisplayName)
+		}
+		totalImages := len(req.ReferenceImages)
+		if spec.AllowsFramesWithReferences {
+			if req.HasFirstFrame() {
+				totalImages++
+			}
+			if req.HasEndFrame() {
+				totalImages++
+			}
+		}
+		if totalImages > spec.MaxImageReferences {
+			return fmt.Errorf("%s supports at most %d reference images", spec.DisplayName, spec.MaxImageReferences)
+		}
+		for i, ref := range req.ReferenceImages {
+			if err := validateRunwayImageInputSyntax(fmt.Sprintf("reference_images[%d]", i), ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // BuildRunwayTaskPayload constructs the exact POST /v1/tasks taskType and options map
-// matching Runway's web app schemas for all 41 supported video models.
+// for a single-image (or text-only) Runway video request.
 func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, assetGroupID string, uploaded *RunwayUploadedAsset) (string, map[string]any, error) {
-	hasImage := uploaded != nil && strings.TrimSpace(uploaded.URL) != ""
+	return BuildRunwayTaskPayloadWithMedia(spec, req, assetGroupID, RunwayUploadedMedia{FirstFrame: uploaded})
+}
+
+// BuildRunwayTaskPayloadWithMedia constructs the exact POST /v1/tasks taskType and options map
+// matching Runway's web app schemas for all 41 supported video models, including first/end frames
+// and multi-image reference_images.
+func BuildRunwayTaskPayloadWithMedia(spec RunwayModelSpec, req RunwayCreateRequest, assetGroupID string, media RunwayUploadedMedia) (string, map[string]any, error) {
+	uploaded := media.FirstFrame
+	hasFirst := uploaded != nil && strings.TrimSpace(uploaded.URL) != ""
+	hasEnd := media.EndFrame != nil && strings.TrimSpace(media.EndFrame.URL) != ""
+	hasRefs := len(media.References) > 0
+	hasImage := media.HasAny()
 	if hasImage && !spec.SupportsImageToVideo {
 		return "", nil, fmt.Errorf("%w: %s does not support image-to-video", ErrRunwayWebUnsupported, spec.DisplayName)
 	}
 	if !hasImage && !spec.SupportsTextToVideo {
 		return "", nil, fmt.Errorf("%w: %s requires an input image (use /v1/image_to_video)", ErrRunwayWebUnsupported, spec.DisplayName)
+	}
+	if hasEnd && !spec.SupportsEndFrame {
+		return "", nil, fmt.Errorf("%w: %s does not support end_frame / last_frame images", ErrRunwayWebUnsupported, spec.DisplayName)
+	}
+	if hasRefs && spec.MaxImageReferences <= 0 {
+		return "", nil, fmt.Errorf("%w: %s does not support multi-image reference_images", ErrRunwayWebUnsupported, spec.DisplayName)
 	}
 
 	taskType := spec.TaskType
@@ -819,6 +985,9 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 	}
 
 	firstFrameRef := func(includeType bool) []map[string]any {
+		if !hasFirst {
+			return nil
+		}
 		item := map[string]any{"url": uploaded.URL}
 		if uploaded.AssetID != "" {
 			item["assetId"] = uploaded.AssetID
@@ -827,6 +996,37 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 			item["type"] = "first_frame"
 		}
 		return []map[string]any{item}
+	}
+
+	buildRefImages := func(endFrameType string, includeAssetID, includeDimensions bool) []map[string]any {
+		refs := make([]map[string]any, 0, 2+len(media.References))
+		appendAsset := func(a *RunwayUploadedAsset, frameType string) {
+			if a == nil || strings.TrimSpace(a.URL) == "" {
+				return
+			}
+			item := map[string]any{"url": a.URL}
+			if includeAssetID && a.AssetID != "" {
+				item["assetId"] = a.AssetID
+			}
+			if frameType != "" {
+				item["type"] = frameType
+			}
+			if includeDimensions && a.Width > 0 && a.Height > 0 {
+				item["width"] = a.Width
+				item["height"] = a.Height
+			}
+			refs = append(refs, item)
+		}
+		appendAsset(media.FirstFrame, "first_frame")
+		if hasEnd && endFrameType != "" {
+			appendAsset(media.EndFrame, endFrameType)
+		}
+		for _, ref := range media.References {
+			// Per Runway official Zod schemas (cJ / tW / uK / fL / f_):
+			// multi-image references MUST omit `type` so upstream enters reference mode instead of keyframe mode.
+			appendAsset(ref, "")
+		}
+		return refs
 	}
 
 	switch spec.Style {
@@ -844,8 +1044,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if req.Seed != nil {
 			options["seed"] = *req.Seed
 		}
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("end_frame", true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleSeedance2:
@@ -857,8 +1057,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if req.Seed != nil {
 			options["seed"] = *req.Seed
 		}
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("end_frame", true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleKling4:
@@ -869,8 +1069,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if req.HDR != nil && *req.HDR {
 			options["hdr"] = true
 		}
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("last_frame", true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleKling4Flash:
@@ -878,13 +1078,30 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["duration"] = req.DurationSeconds
 		options["resolution"] = req.Resolution
 		options["audio"] = true
-		if hasImage {
+		if hasFirst {
 			sf := map[string]any{"url": uploaded.URL}
 			if uploaded.AssetID != "" {
 				sf["assetId"] = uploaded.AssetID
 			}
 			options["startFrame"] = sf
-		} else {
+		}
+		if hasRefs {
+			refs := make([]map[string]any, 0, len(media.References))
+			for _, ref := range media.References {
+				if ref == nil || strings.TrimSpace(ref.URL) == "" {
+					continue
+				}
+				item := map[string]any{"url": ref.URL}
+				if ref.AssetID != "" {
+					item["assetId"] = ref.AssetID
+				}
+				refs = append(refs, item)
+			}
+			if len(refs) > 0 {
+				options["referenceImages"] = refs
+			}
+			options["aspectRatio"] = req.Ratio
+		} else if !hasFirst {
 			options["aspectRatio"] = req.Ratio
 		}
 
@@ -892,7 +1109,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["textPrompt"] = req.Prompt
 		options["duration"] = req.DurationSeconds
 		options["resolution"] = req.Resolution
-		if hasImage {
+		if hasFirst {
 			options["referenceImages"] = firstFrameRef(false)
 		} else {
 			options["aspectRatio"] = req.Ratio
@@ -902,7 +1119,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["textPrompt"] = req.Prompt
 		options["duration"] = req.DurationSeconds
 		options["resolution"] = runwayPixelResolution(req.Resolution, req.Ratio)
-		if hasImage {
+		if hasFirst {
 			options["referenceImages"] = firstFrameRef(false)
 		}
 
@@ -911,14 +1128,14 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["duration"] = req.DurationSeconds
 		options["resolution"] = runwayPixelResolution("1080p", req.Ratio)
 		options["sound"] = audioEnabled
-		if hasImage {
+		if hasFirst {
 			options["referenceImages"] = firstFrameRef(false)
 		}
 
 	case RunwayStyleKling25Turbo:
 		options["textPrompt"] = req.Prompt
 		options["duration"] = req.DurationSeconds
-		if hasImage {
+		if hasFirst {
 			options["referenceImages"] = firstFrameRef(false)
 		} else {
 			options["resolution"] = runwayKling25Resolution(req.Ratio)
@@ -937,7 +1154,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if req.FPS != nil {
 			options["fps"] = *req.FPS
 		}
-		if hasImage {
+		if hasFirst {
 			options["route"] = "k2v"
 			options["keyframes"] = []map[string]any{{"image": uploaded.URL, "timestamp": 0}}
 		} else if audioEnabled {
@@ -968,13 +1185,20 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["aspectRatio"] = req.Ratio
 		options["resolution"] = req.Resolution
 		options["noAudio"] = !audioEnabled
-		if hasImage {
+		if hasFirst {
 			options["route"] = "i2v"
 			sf := map[string]any{"url": uploaded.URL}
 			if uploaded.AssetID != "" {
 				sf["assetId"] = uploaded.AssetID
 			}
 			options["startFrame"] = sf
+			if hasEnd {
+				ef := map[string]any{"url": media.EndFrame.URL}
+				if media.EndFrame.AssetID != "" {
+					ef["assetId"] = media.EndFrame.AssetID
+				}
+				options["endFrame"] = ef
+			}
 		} else {
 			options["route"] = "t2v"
 		}
@@ -986,8 +1210,12 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if !spec.OmitWireResolution {
 			options["resolution"] = req.Resolution
 		}
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		endType := ""
+		if spec.SupportsEndFrame {
+			endType = "end_frame"
+		}
+		if refs := buildRefImages(endType, true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleAlibabaRatio:
@@ -996,8 +1224,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["ratio"] = req.Ratio
 		options["resolution"] = req.Resolution
 		options["generateAudio"] = audioEnabled
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("end_frame", true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleHappyHorse:
@@ -1005,7 +1233,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["textPrompt"] = req.Prompt
 		options["duration"] = req.DurationSeconds
 		options["resolution"] = strings.ToUpper(req.Resolution) // 720P / 1080P
-		if hasImage {
+		if hasFirst {
 			options["route"] = "i2v"
 			options["referenceImages"] = firstFrameRef(false)
 		} else {
@@ -1021,7 +1249,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["generateAudio"] = audioEnabled
 		options["enhancePrompt"] = true
 		options["shotType"] = "single"
-		if hasImage {
+		if hasFirst {
 			options["route"] = "i2v"
 			options["referenceImages"] = firstFrameRef(false)
 		} else {
@@ -1033,7 +1261,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["duration"] = req.DurationSeconds
 		options["aspectRatio"] = req.Ratio
 		options["resolution"] = req.Resolution
-		if hasImage {
+		if hasFirst {
 			ref := map[string]any{"url": uploaded.URL, "type": "start_frame"}
 			if uploaded.AssetID != "" {
 				ref["assetId"] = uploaded.AssetID
@@ -1042,6 +1270,21 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 				ref["tag"] = ""
 			}
 			options["referenceImages"] = []map[string]any{ref}
+		} else if hasRefs {
+			refs := make([]map[string]any, 0, len(media.References))
+			for _, ref := range media.References {
+				if ref == nil || strings.TrimSpace(ref.URL) == "" {
+					continue
+				}
+				item := map[string]any{"tag": ref.Tag, "url": ref.URL}
+				if ref.AssetID != "" {
+					item["assetId"] = ref.AssetID
+				}
+				refs = append(refs, item)
+			}
+			if len(refs) > 0 {
+				options["referenceImages"] = refs
+			}
 		}
 
 	case RunwayStyleXAIVideo15Lite:
@@ -1049,7 +1292,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["duration"] = req.DurationSeconds
 		options["aspectRatio"] = req.Ratio
 		options["resolution"] = req.Resolution
-		if hasImage {
+		if hasFirst {
 			sf := map[string]any{"url": uploaded.URL}
 			if uploaded.AssetID != "" {
 				sf["assetId"] = uploaded.AssetID
@@ -1062,8 +1305,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["duration"] = req.DurationSeconds
 		options["ratio"] = req.Ratio
 		options["resolution"] = strings.ToUpper(req.Resolution) // 480P / 768P / 2K
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("end_frame", true, true); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleMinimaxMax:
@@ -1074,8 +1317,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		if req.Seed != nil {
 			options["seed"] = *req.Seed
 		}
-		if hasImage {
-			options["referenceImages"] = []map[string]any{{"url": uploaded.URL, "type": "first_frame"}}
+		if refs := buildRefImages("end_frame", false, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleLTX25:
@@ -1088,8 +1331,8 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["resolution"] = runwayLTXResolution(req.Resolution, req.Ratio)
 		options["fps"] = fps
 		options["generateAudio"] = audioEnabled
-		if hasImage {
-			options["referenceImages"] = firstFrameRef(true)
+		if refs := buildRefImages("end_frame", true, false); len(refs) > 0 {
+			options["referenceImages"] = refs
 		}
 
 	case RunwayStyleFlux3Video:
@@ -1098,7 +1341,7 @@ func BuildRunwayTaskPayload(spec RunwayModelSpec, req RunwayCreateRequest, asset
 		options["aspectRatio"] = req.Ratio
 		options["resolution"] = req.Resolution
 		options["generateAudio"] = audioEnabled
-		if hasImage {
+		if hasFirst {
 			options["referenceImages"] = firstFrameRef(true)
 		}
 

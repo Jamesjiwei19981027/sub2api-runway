@@ -104,11 +104,11 @@ func TestRunwayDispatchAndBridgeRequestBuilders(t *testing.T) {
 		"generate_audio": false,
 		"hdr": true
 	}`)
-	prompt, img := extractResponsesPromptAndImage(gjson.GetBytes(respBody, "input"))
+	prompt, imgs := extractResponsesPromptAndImages(gjson.GetBytes(respBody, "input"))
 	require.Equal(t, "Sunset over Tokyo", prompt)
-	require.Equal(t, "https://cdn.example.com/frame.png", img)
+	require.Equal(t, []string{"https://cdn.example.com/frame.png"}, imgs)
 
-	createPath, req := buildRunwayBridgeRequest(respBody, "kling_4", prompt, img)
+	createPath, req := buildRunwayBridgeRequest(respBody, "kling_4", prompt, imgs)
 	require.Equal(t, EndpointRunwayImageToVideo, createPath)
 	require.Equal(t, "kling_4", req["model"])
 	require.Equal(t, "Sunset over Tokyo", req["prompt_text"])
@@ -119,7 +119,7 @@ func TestRunwayDispatchAndBridgeRequestBuilders(t *testing.T) {
 	require.Equal(t, false, req["generate_audio"])
 	require.Equal(t, true, req["hdr"])
 
-	// Chat Completions extraction (multimodal + text-only).
+	// Chat Completions extraction (single image -> prompt_image; multiple images -> reference_images).
 	chatBody := []byte(`{
 		"model": "veo3_1",
 		"messages": [
@@ -132,13 +132,32 @@ func TestRunwayDispatchAndBridgeRequestBuilders(t *testing.T) {
 		"duration_seconds": 8,
 		"resolution": "1080p"
 	}`)
-	chatPrompt, chatImg := extractChatPromptAndImage(gjson.GetBytes(chatBody, "messages"))
+	chatPrompt, chatImgs := extractChatPromptAndImages(gjson.GetBytes(chatBody, "messages"))
 	require.Equal(t, "Cinematic drone shot", chatPrompt)
-	require.Equal(t, "https://cdn.example.com/start.jpg", chatImg)
-	chatPath, chatReq := buildRunwayBridgeRequest(chatBody, "veo3_1", chatPrompt, chatImg)
+	require.Equal(t, []string{"https://cdn.example.com/start.jpg"}, chatImgs)
+	chatPath, chatReq := buildRunwayBridgeRequest(chatBody, "veo3_1", chatPrompt, chatImgs)
 	require.Equal(t, EndpointRunwayImageToVideo, chatPath)
 	require.Equal(t, 8, chatReq["duration"])
 	require.Equal(t, "1080p", chatReq["resolution"])
+
+	multiChatBody := []byte(`{
+		"model": "seedance-2-5",
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "text", "text": "@图片1 脸部，@图片2 三视图"},
+				{"type": "image_url", "image_url": {"url": "https://cdn.example.com/face.jpg"}},
+				{"type": "image_url", "image_url": {"url": "https://cdn.example.com/sheet.jpg"}}
+			]}
+		],
+		"duration": 10,
+		"resolution": "720p"
+	}`)
+	multiPrompt, multiImgs := extractChatPromptAndImages(gjson.GetBytes(multiChatBody, "messages"))
+	require.Equal(t, []string{"https://cdn.example.com/face.jpg", "https://cdn.example.com/sheet.jpg"}, multiImgs)
+	multiPath, multiReq := buildRunwayBridgeRequest(multiChatBody, "seedance-2-5", multiPrompt, multiImgs)
+	require.Equal(t, EndpointRunwayImageToVideo, multiPath)
+	require.Nil(t, multiReq["prompt_image"])
+	require.Equal(t, []string{"https://cdn.example.com/face.jpg", "https://cdn.example.com/sheet.jpg"}, multiReq["reference_images"])
 }
 
 func TestRunwayTasksImageToVideoValidationAndDelete501(t *testing.T) {
@@ -170,5 +189,15 @@ func TestRunwayTasksImageToVideoValidationAndDelete501(t *testing.T) {
 	cI2V.Set(string(middleware.ContextKeyAPIKey), key)
 	h.RunwayTasks(cI2V)
 	require.Equal(t, http.StatusBadRequest, wI2V.Code, wI2V.Body.String())
-	require.Contains(t, wI2V.Body.String(), "prompt_image or image_url is required")
+	require.Contains(t, wI2V.Body.String(), "reference_images is required")
+
+	// POST /v1/image_to_video with reference_images + first_frame combined fails validation cleanly at 400.
+	wCombo := httptest.NewRecorder()
+	cCombo, _ := gin.CreateTestContext(wCombo)
+	cCombo.Request = httptest.NewRequest(http.MethodPost, "/v1/image_to_video", strings.NewReader(`{"model":"seedance-2-5","prompt":"x","first_frame":"https://example.com/1.png","reference_images":["https://example.com/2.png"]}`))
+	cCombo.Request.Header.Set("Content-Type", "application/json")
+	cCombo.Set(string(middleware.ContextKeyAPIKey), key)
+	h.RunwayTasks(cCombo)
+	require.Equal(t, http.StatusBadRequest, wCombo.Code, wCombo.Body.String())
+	require.Contains(t, wCombo.Body.String(), "cannot be combined")
 }

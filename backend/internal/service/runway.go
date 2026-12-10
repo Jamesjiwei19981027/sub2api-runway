@@ -170,20 +170,111 @@ func RunwayCreditsForResolution(model string, durationSeconds int, resolution st
 	return RunwayCreditsForSpec(spec, durationSeconds, resolution)
 }
 
+// RunwayImageInput 表示单张输入图片（公网 HTTPS URL 或 base64 data URL），
+// 可用于首帧、尾帧或多图参考（reference_images，顺序对应提示词中的 @图片1/@Image 1...）。
+type RunwayImageInput struct {
+	URL     string `json:"url,omitempty"`
+	DataURL string `json:"data_url,omitempty"`
+	Tag     string `json:"tag,omitempty"`
+}
+
+// IsEmpty 报告该图片输入是否为空。
+func (in RunwayImageInput) IsEmpty() bool {
+	return strings.TrimSpace(in.URL) == "" && strings.TrimSpace(in.DataURL) == ""
+}
+
+// Raw 返回原始 URL 或 DataURL 字符串。
+func (in RunwayImageInput) Raw() string {
+	if s := strings.TrimSpace(in.DataURL); s != "" {
+		return s
+	}
+	return strings.TrimSpace(in.URL)
+}
+
+func runwayImageInputFromRaw(raw, tag string) RunwayImageInput {
+	raw = strings.TrimSpace(raw)
+	tag = strings.TrimSpace(tag)
+	if strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return RunwayImageInput{DataURL: raw, Tag: tag}
+	}
+	return RunwayImageInput{URL: raw, Tag: tag}
+}
+
 // RunwayCreateRequest 是 Adapter 层的创建请求（已归一化，与下游协议无关）。
 type RunwayCreateRequest struct {
 	Model           string
 	Prompt          string
 	DurationSeconds int
-	Ratio           string // 如 "16:9" / "9:16"
-	Resolution      string // 如 "720p" / "1080p" / "4k"，空为模型默认
-	ImageURL        string // 图生视频的首帧 URL（或已上传资产标识）
-	ImageDataURL    string // 图生视频的首帧 data URL（小图直传时）
+	Ratio           string             // 如 "16:9" / "9:16" / "adaptive"
+	Resolution      string             // 如 "720p" / "1080p" / "4k"，空为模型默认
+	ImageURL        string             // 图生视频的首帧 URL（向后兼容保留）
+	ImageDataURL    string             // 图生视频的首帧 data URL（向后兼容保留）
+	EndFrameURL     string             `json:",omitempty"` // 首尾帧模式的尾帧 URL
+	EndFrameDataURL string             `json:",omitempty"` // 首尾帧模式的尾帧 data URL
+	ReferenceImages []RunwayImageInput `json:",omitempty"` // 多图参考列表（严格保序，对应 @图片1/@Image 1...）
 	Seed            *int64
 	GenerateAudio   *bool  `json:",omitempty"`
 	OutputFormat    string `json:",omitempty"`
 	FPS             *int   `json:",omitempty"`
 	HDR             *bool  `json:",omitempty"`
+}
+
+// HasFirstFrame 报告请求是否提供首帧图。
+func (r RunwayCreateRequest) HasFirstFrame() bool {
+	return strings.TrimSpace(r.ImageURL) != "" || strings.TrimSpace(r.ImageDataURL) != ""
+}
+
+// HasEndFrame 报告请求是否提供尾帧图。
+func (r RunwayCreateRequest) HasEndFrame() bool {
+	return strings.TrimSpace(r.EndFrameURL) != "" || strings.TrimSpace(r.EndFrameDataURL) != ""
+}
+
+// HasKeyframes 报告请求是否提供首帧或尾帧。
+func (r RunwayCreateRequest) HasKeyframes() bool {
+	return r.HasFirstFrame() || r.HasEndFrame()
+}
+
+// HasReferenceImages 报告请求是否提供多图参考。
+func (r RunwayCreateRequest) HasReferenceImages() bool {
+	return len(r.ReferenceImages) > 0
+}
+
+// HasAnyInputImage 报告请求是否携带任意输入图片（首帧、尾帧或多图参考）。
+func (r RunwayCreateRequest) HasAnyInputImage() bool {
+	return r.HasKeyframes() || r.HasReferenceImages()
+}
+
+// FirstFrameInput 返回归一化后的首帧输入。
+func (r RunwayCreateRequest) FirstFrameInput() RunwayImageInput {
+	return RunwayImageInput{
+		URL:     strings.TrimSpace(r.ImageURL),
+		DataURL: strings.TrimSpace(r.ImageDataURL),
+	}
+}
+
+// EndFrameInput 返回归一化后的尾帧输入。
+func (r RunwayCreateRequest) EndFrameInput() RunwayImageInput {
+	return RunwayImageInput{
+		URL:     strings.TrimSpace(r.EndFrameURL),
+		DataURL: strings.TrimSpace(r.EndFrameDataURL),
+	}
+}
+
+// InputImageURLs 返回所有非空的图片 URL（不含 data URL），用于内容审核与路由元信息。
+func (r RunwayCreateRequest) InputImageURLs() []string {
+	urls := make([]string, 0, 2+len(r.ReferenceImages))
+	if u := strings.TrimSpace(r.ImageURL); u != "" {
+		urls = append(urls, u)
+	}
+	if u := strings.TrimSpace(r.EndFrameURL); u != "" {
+		urls = append(urls, u)
+	}
+	for _, ref := range r.ReferenceImages {
+		if u := strings.TrimSpace(ref.URL); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	return urls
 }
 
 // RunwayTask 是 Adapter 层返回的任务状态（已归一化）。
@@ -342,23 +433,28 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 		}
 	}
 
-	image := strings.TrimSpace(gjson.GetBytes(body, "image").String())
-	if image == "" {
-		image = strings.TrimSpace(gjson.GetBytes(body, "image_url").String())
+	firstFrameRaw, err := extractRunwayImageField(body, "image", "image_url", "prompt_image", "input_reference", "first_frame_image", "first_frame", "start_frame", "startFrame", "promptImage")
+	if err != nil {
+		return RunwayCreateRequest{}, err
 	}
-	if image == "" {
-		image = strings.TrimSpace(gjson.GetBytes(body, "prompt_image").String())
+	if firstFrameRaw != "" {
+		ff := runwayImageInputFromRaw(firstFrameRaw, "")
+		req.ImageURL = ff.URL
+		req.ImageDataURL = ff.DataURL
 	}
-	if image == "" {
-		image = strings.TrimSpace(gjson.GetBytes(body, "input_reference").String())
+
+	endFrameRaw, err := extractRunwayImageField(body, "end_frame_image", "end_frame", "endFrameImage", "endFrame", "last_frame_image", "last_frame", "lastFrame")
+	if err != nil {
+		return RunwayCreateRequest{}, err
 	}
-	if image == "" {
-		image = strings.TrimSpace(gjson.GetBytes(body, "first_frame_image").String())
+	if endFrameRaw != "" {
+		ef := runwayImageInputFromRaw(endFrameRaw, "")
+		req.EndFrameURL = ef.URL
+		req.EndFrameDataURL = ef.DataURL
 	}
-	if strings.HasPrefix(image, "data:") {
-		req.ImageDataURL = image
-	} else {
-		req.ImageURL = image
+
+	if err := parseRunwayReferenceImagesField(body, &req); err != nil {
+		return RunwayCreateRequest{}, err
 	}
 
 	if seed := gjson.GetBytes(body, "seed"); seed.Exists() && seed.Type != gjson.Null {
@@ -399,10 +495,9 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 
 	if spec.ID == RunwayModelSeedance25 {
 		for _, field := range []string{
-			"references", "reference_images", "reference_videos", "reference_audio",
-			"referenceImages", "referenceVideos", "referenceAudio",
-			"first_frame", "last_frame", "promptImage", "promptVideo",
-			"source_video", "mode", "draft",
+			"reference_videos", "reference_audio",
+			"referenceVideos", "referenceAudio",
+			"promptVideo", "source_video", "mode", "draft",
 		} {
 			value := gjson.GetBytes(body, field)
 			if !value.Exists() || value.Type == gjson.Null || (value.IsArray() && len(value.Array()) == 0) {
@@ -416,6 +511,103 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 		return RunwayCreateRequest{}, err
 	}
 	return req, nil
+}
+
+// extractRunwayImageValue 从字符串或常见图片对象中提取 URL / data URL。
+func extractRunwayImageValue(val gjson.Result) (string, bool) {
+	if !val.Exists() || val.Type == gjson.Null {
+		return "", false
+	}
+	if val.Type == gjson.String {
+		s := strings.TrimSpace(val.String())
+		return s, s != ""
+	}
+	if val.IsObject() {
+		for _, key := range []string{"url", "data_url", "image_url", "image", "prompt_image"} {
+			child := val.Get(key)
+			if !child.Exists() || child.Type == gjson.Null {
+				continue
+			}
+			if child.Type == gjson.String {
+				if s := strings.TrimSpace(child.String()); s != "" {
+					return s, true
+				}
+			} else if child.IsObject() {
+				if nested := strings.TrimSpace(child.Get("url").String()); nested != "" {
+					return nested, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func extractRunwayImageField(body []byte, fields ...string) (string, error) {
+	for _, field := range fields {
+		val := gjson.GetBytes(body, field)
+		if !val.Exists() || val.Type == gjson.Null {
+			continue
+		}
+		if val.Type == gjson.String && strings.TrimSpace(val.String()) == "" {
+			continue
+		}
+		if raw, ok := extractRunwayImageValue(val); ok {
+			return raw, nil
+		}
+		return "", fmt.Errorf("%s must be a non-empty image URL, data URL, or object with url", field)
+	}
+	return "", nil
+}
+
+func parseRunwayReferenceImagesField(body []byte, req *RunwayCreateRequest) error {
+	for _, field := range []string{"reference_images", "referenceImages", "references", "images"} {
+		val := gjson.GetBytes(body, field)
+		if !val.Exists() || val.Type == gjson.Null {
+			continue
+		}
+		if !val.IsArray() {
+			return fmt.Errorf("%s must be an array of image URLs, data URLs, or image objects", field)
+		}
+		items := val.Array()
+		if len(items) == 0 {
+			continue
+		}
+		for i, item := range items {
+			raw, ok := extractRunwayImageValue(item)
+			if !ok {
+				return fmt.Errorf("%s[%d] must contain a valid image URL or data URL", field, i)
+			}
+			var itemType, tag string
+			if item.IsObject() {
+				itemType = strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+				if itemType == "" {
+					itemType = strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+				}
+				tag = strings.TrimSpace(item.Get("tag").String())
+			}
+			img := runwayImageInputFromRaw(raw, tag)
+			switch itemType {
+			case "", "reference", "reference_image", "image", "image_url", "input_image":
+				req.ReferenceImages = append(req.ReferenceImages, img)
+			case "first_frame", "start_frame":
+				if req.HasFirstFrame() {
+					return fmt.Errorf("at most one first_frame image is allowed")
+				}
+				req.ImageURL = img.URL
+				req.ImageDataURL = img.DataURL
+			case "end_frame", "last_frame":
+				if req.HasEndFrame() {
+					return fmt.Errorf("at most one end_frame image is allowed")
+				}
+				req.EndFrameURL = img.URL
+				req.EndFrameDataURL = img.DataURL
+			default:
+				return fmt.Errorf("%s[%d] has unsupported type %q (expected first_frame, end_frame, or reference)", field, i, itemType)
+			}
+		}
+		return nil
+	}
+	return nil
 }
 
 // RunwaySessionFromAccount 从 sub2api 账号凭据构造登录态。

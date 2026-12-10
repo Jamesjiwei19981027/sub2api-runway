@@ -54,11 +54,11 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 			return
 		}
 		isImageToVideo := strings.Contains(c.Request.URL.Path, "/image_to_video")
-		// Allow up to 20 MiB when an image data URL may be embedded (/image_to_video or /videos*);
-		// keep /text_to_video bounded at 1 MiB.
+		// Allow up to 64 MiB when inline image data URLs (first/end frame or multi-image references)
+		// may be embedded (/image_to_video or /videos*); keep /text_to_video bounded at 1 MiB.
 		const (
 			textToVideoLimit  int64 = 1 << 20
-			imageToVideoLimit int64 = 20 << 20
+			imageToVideoLimit int64 = 64 << 20
 		)
 		maxBody := textToVideoLimit
 		if isImageToVideo || strings.Contains(c.Request.URL.Path, "/videos") {
@@ -68,7 +68,7 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 		if readErr != nil || int64(len(body)) > maxBody {
 			msg := "Runway request exceeds 1 MiB"
 			if maxBody == imageToVideoLimit {
-				msg = "Runway request exceeds 20 MiB"
+				msg = "Runway request exceeds 64 MiB"
 			}
 			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", msg)
 			return
@@ -78,8 +78,8 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", parseErr.Error())
 			return
 		}
-		if isImageToVideo && parsed.ImageURL == "" && parsed.ImageDataURL == "" {
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "prompt_image or image_url is required for image_to_video")
+		if isImageToVideo && !parsed.HasAnyInputImage() {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "prompt_image, image_url, or reference_images is required for image_to_video")
 			return
 		}
 		if err = h.billingCacheService.CheckBillingEligibility(c.Request.Context(), key.User, key, key.Group, nil, service.PlatformRunway); err != nil {
