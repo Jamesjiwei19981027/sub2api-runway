@@ -458,6 +458,9 @@ func RegisterGatewayRoutes(
 	// Runway 签名媒体代理直链（免 API Key Header，严格通过 HMAC-SHA256 + 过期时间鉴权，支持 Range 秒开与服务端预缓存）。
 	r.GET("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)
 	r.HEAD("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)
+	// OpenAI 对话生图桥接签名图片直链（免 API Key Header，严格通过 HMAC-SHA256 + 过期时间鉴权）。
+	r.GET("/v1/images/media/:media_id", h.OpenAIGateway.OpenAISignedImageMedia)
+	r.HEAD("/v1/images/media/:media_id", h.OpenAIGateway.OpenAISignedImageMedia)
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
 	rootRoute(http.MethodPost, "/alpha/search", textBodyLimit, h.OpenAIGateway.AlphaSearch)

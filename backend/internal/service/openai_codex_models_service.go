@@ -73,7 +73,7 @@ func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 		if modelID == "" {
 			continue
 		}
-		if isCodexDedicatedMediaModel(modelID) {
+		if isCodexMediaModelFilteredForGroup(modelID, group) {
 			continue
 		}
 		if strings.Contains(modelID, "*") {
@@ -97,6 +97,22 @@ func isCodexDedicatedMediaModel(modelID string) bool {
 	return IsGPTImageGenerationModel(canonical) ||
 		isImageGenerationModel(canonical) ||
 		xai.IsGrokImagineModel(modelID)
+}
+
+// isCodexMediaModelFilteredForGroup retains GPT image-generation models in Codex /
+// CockpitTools manifests whenever the group explicitly enables AllowImageGeneration,
+// because /v1/responses bridges them directly to /v1/images/generations (or /edits).
+func isCodexMediaModelFilteredForGroup(modelID string, group *Group) bool {
+	if !isCodexDedicatedMediaModel(modelID) {
+		return false
+	}
+	if group != nil && group.AllowImageGeneration {
+		canonical := codexProviderQualifiedModelID(modelID)
+		if IsGPTImageGenerationModel(canonical) {
+			return false
+		}
+	}
+	return true
 }
 
 func codexProviderQualifiedModelID(modelID string) string {
@@ -156,6 +172,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		group,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
@@ -201,6 +218,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		configuredModels,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		group,
 	)
 	if err != nil {
 		return fmt.Errorf("merge group configured Codex models: %w", err)
@@ -983,7 +1001,7 @@ func buildCodexModelsManifestForAccounts(
 			accounts,
 			compositeRoutes,
 			compositeRoutesAvailable,
-		) {
+		) || (group != nil && group.AllowImageGeneration && IsGPTImageGenerationModel(codexProviderQualifiedModelID(modelID))) {
 			imageInputModels[modelID] = true
 		}
 		if groupCodexModelSupportsSearchTool(
@@ -1006,7 +1024,7 @@ func buildCodexModelsManifestForAccounts(
 			modelMetadata[modelID] = metadata
 		}
 	}
-	return buildCodexModelsManifest(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata)
+	return buildCodexModelsManifestWithGroup(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata, group)
 }
 
 func buildCodexModelsManifest(
@@ -1015,6 +1033,17 @@ func buildCodexModelsManifest(
 	searchToolModels map[string]bool,
 	metadataModels map[string]string,
 	modelMetadata map[string]codexModelMetadataOverride,
+) ([]byte, error) {
+	return buildCodexModelsManifestWithGroup(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata, nil)
+}
+
+func buildCodexModelsManifestWithGroup(
+	modelIDs []string,
+	imageInputModels map[string]bool,
+	searchToolModels map[string]bool,
+	metadataModels map[string]string,
+	modelMetadata map[string]codexModelMetadataOverride,
+	group *Group,
 ) ([]byte, error) {
 	seen := make(map[string]struct{}, len(modelIDs))
 	models := make([]json.RawMessage, 0, len(modelIDs))
@@ -1030,7 +1059,7 @@ func buildCodexModelsManifest(
 		if metadataModelID == "" {
 			metadataModelID = modelID
 		}
-		if isCodexDedicatedMediaModel(modelID) || isCodexDedicatedMediaModel(metadataModelID) {
+		if isCodexMediaModelFilteredForGroup(modelID, group) || isCodexMediaModelFilteredForGroup(metadataModelID, group) {
 			continue
 		}
 		seen[modelID] = struct{}{}
@@ -1433,7 +1462,12 @@ func mergeConfiguredCodexModelsManifest(
 	configuredModels []string,
 	selectedModels []string,
 	filterBySelection bool,
+	group ...*Group,
 ) ([]byte, bool, error) {
+	var effectiveGroup *Group
+	if len(group) > 0 {
+		effectiveGroup = group[0]
+	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, false, err
@@ -1468,7 +1502,7 @@ func mergeConfiguredCodexModelsManifest(
 			continue
 		}
 		descriptor.Slug = strings.TrimSpace(descriptor.Slug)
-		if isCodexDedicatedMediaModel(descriptor.Slug) {
+		if isCodexMediaModelFilteredForGroup(descriptor.Slug, effectiveGroup) {
 			changed = true
 			continue
 		}
@@ -1495,7 +1529,7 @@ func mergeConfiguredCodexModelsManifest(
 	}
 
 	for _, modelID := range configuredModels {
-		if isCodexDedicatedMediaModel(modelID) {
+		if isCodexMediaModelFilteredForGroup(modelID, effectiveGroup) {
 			continue
 		}
 		if filterBySelection && !allowlist.Allows(modelID) {
@@ -1509,7 +1543,11 @@ func mergeConfiguredCodexModelsManifest(
 		if _, exists := seen[modelID]; exists {
 			continue
 		}
-		rawModel, err := json.Marshal(newConfiguredCodexModelDescriptor(modelID))
+		desc := newConfiguredCodexModelDescriptor(modelID)
+		if IsGPTImageGenerationModel(codexProviderQualifiedModelID(modelID)) {
+			desc.InputModalities = []string{"text", "image"}
+		}
+		rawModel, err := json.Marshal(desc)
 		if err != nil {
 			return nil, false, err
 		}
@@ -2233,6 +2271,10 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 }
 
 func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Account) []byte {
+	return convertOpenAIModelListToCodexManifestForAccountWithGroup(body, account, nil)
+}
+
+func convertOpenAIModelListToCodexManifestForAccountWithGroup(body []byte, account *Account, group *Group) []byte {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil || envelope == nil {
 		return body
@@ -2289,7 +2331,8 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	}
 	imageInputModels := make(map[string]bool, len(modelIDs))
 	for _, modelID := range modelIDs {
-		if accountCodexModelSupportsImageInput(account, modelID) {
+		if accountCodexModelSupportsImageInput(account, modelID) ||
+			(group != nil && group.AllowImageGeneration && IsGPTImageGenerationModel(codexProviderQualifiedModelID(modelID))) {
 			imageInputModels[modelID] = true
 		}
 	}
@@ -2299,7 +2342,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 			searchToolModels[modelID] = true
 		}
 	}
-	converted, err := buildCodexModelsManifest(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata)
+	converted, err := buildCodexModelsManifestWithGroup(modelIDs, imageInputModels, searchToolModels, metadataModels, modelMetadata, group)
 	if err != nil {
 		return body
 	}
@@ -2312,15 +2355,19 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 // CompleteAPIKeyCodexModelsManifestForClient fills the complete ModelInfo
 // contract immediately before a group-specific API key manifest is returned.
 // The shared upstream cache remains independent from local group policy.
-func (s *OpenAIGatewayService) CompleteAPIKeyCodexModelsManifestForClient(manifest *OpenAIModelsResponse, account *Account) error {
+func (s *OpenAIGatewayService) CompleteAPIKeyCodexModelsManifestForClient(manifest *OpenAIModelsResponse, account *Account, group ...*Group) error {
 	if manifest == nil || account == nil || !account.IsOpenAIApiKey() || manifest.NotModified || len(manifest.Body) == 0 {
 		return nil
+	}
+	var effectiveGroup *Group
+	if len(group) > 0 {
+		effectiveGroup = group[0]
 	}
 	body := manifest.Body
 	if len(manifest.upstreamSourceBody) > 0 {
 		body = append([]byte(nil), manifest.upstreamSourceBody...)
 		if manifest.convertedFromOpenAIModelList {
-			body = convertOpenAIModelListToCodexManifestForAccount(body, account)
+			body = convertOpenAIModelListToCodexManifestForAccountWithGroup(body, account, effectiveGroup)
 		}
 	}
 	var err error
@@ -2332,6 +2379,7 @@ func (s *OpenAIGatewayService) CompleteAPIKeyCodexModelsManifestForClient(manife
 		body,
 		true,
 		account,
+		effectiveGroup,
 	)
 	if err != nil {
 		return err
@@ -2456,7 +2504,11 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 	return updated, nil
 }
 
-func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, account *Account) ([]byte, error) {
+func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, account *Account, group ...*Group) ([]byte, error) {
+	var effectiveGroup *Group
+	if len(group) > 0 {
+		effectiveGroup = group[0]
+	}
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("decode JSON object: %w", err)
@@ -2478,7 +2530,8 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 				filtered = append(filtered, rawModel)
 				continue
 			}
-			if !isOfficialOpenAICodexCatalogModel(model.Slug) {
+			allowBridgedImage := effectiveGroup != nil && effectiveGroup.AllowImageGeneration && IsGPTImageGenerationModel(codexProviderQualifiedModelID(model.Slug))
+			if !isOfficialOpenAICodexCatalogModel(model.Slug) && !allowBridgedImage {
 				changed = true
 				continue
 			}

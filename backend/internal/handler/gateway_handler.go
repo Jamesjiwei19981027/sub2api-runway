@@ -1382,8 +1382,9 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		return
 	}
 	if platform == service.PlatformComposite {
-		models := make([]any, 0, len(modelIDs))
-		for _, modelID := range modelIDs {
+		orderedIDs := service.SortOpenAIModelIDsForListing(modelIDs)
+		models := make([]any, 0, len(orderedIDs))
+		for _, modelID := range orderedIDs {
 			if _, ok := service.LookupRunwayModelSpec(modelID); ok {
 				models = append(models, buildRunwayModelListItem(modelID))
 				continue
@@ -1537,6 +1538,7 @@ func writeRunwayModelsList(c *gin.Context, modelIDs []string) {
 }
 
 func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
+	modelIDs = service.SortOpenAIModelIDsForListing(modelIDs)
 	defaultsByID := make(map[string]openai.Model, len(openai.DefaultModels))
 	for _, model := range openai.DefaultModels {
 		defaultsByID[model.ID] = model

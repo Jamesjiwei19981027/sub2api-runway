@@ -80,6 +80,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.runwayChatCompletions(c, body, &streamStarted)
 		return
 	}
+	if targetImageModel, ok := h.resolveOpenAIImageBridgeModel(c, apiKey, reqModel); ok {
+		h.openAIImageChatCompletions(c, body, reqModel, targetImageModel, &streamStarted)
+		return
+	}
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return

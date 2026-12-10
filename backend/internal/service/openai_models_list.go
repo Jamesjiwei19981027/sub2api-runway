@@ -155,10 +155,71 @@ func standardOpenAIModelsBody(body []byte, fromManifest bool) ([]byte, error) {
 		}
 		models = append(models, encoded)
 	}
+	models = sortOpenAIModelEntriesByPriority(models, "id")
 	return json.Marshal(struct {
 		Object string            `json:"object"`
 		Data   []json.RawMessage `json:"data"`
 	}{Object: "list", Data: models})
+}
+
+// OpenAIModelListOrderPriority orders /v1/models entries so ordinary chat/coding
+// models always appear first (preventing protocol probes from picking internal
+// codex-auto-* slugs at index 0), followed by dedicated media/image models,
+// and finally internal codex-auto-* models.
+func OpenAIModelListOrderPriority(modelID string) int {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.HasPrefix(id, codexAutoModelPrefix) {
+		return 2
+	}
+	if isCodexDedicatedMediaModel(id) {
+		return 1
+	}
+	return 0
+}
+
+// SortOpenAIModelIDsForListing stably sorts model IDs by OpenAIModelListOrderPriority.
+func SortOpenAIModelIDsForListing(modelIDs []string) []string {
+	if len(modelIDs) <= 1 {
+		return modelIDs
+	}
+	out := make([]string, len(modelIDs))
+	copy(out, modelIDs)
+	sort.SliceStable(out, func(i, j int) bool {
+		return OpenAIModelListOrderPriority(out[i]) < OpenAIModelListOrderPriority(out[j])
+	})
+	return out
+}
+
+func sortOpenAIModelEntriesByPriority(entries []json.RawMessage, idField string) []json.RawMessage {
+	if len(entries) <= 1 {
+		return entries
+	}
+	priorities := make([]int, len(entries))
+	for i, raw := range entries {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) == nil {
+			var id string
+			if json.Unmarshal(obj[idField], &id) == nil {
+				priorities[i] = OpenAIModelListOrderPriority(id)
+			}
+		}
+	}
+	type indexedEntry struct {
+		raw      json.RawMessage
+		priority int
+	}
+	wrapped := make([]indexedEntry, len(entries))
+	for i := range entries {
+		wrapped[i] = indexedEntry{raw: entries[i], priority: priorities[i]}
+	}
+	sort.SliceStable(wrapped, func(i, j int) bool {
+		return wrapped[i].priority < wrapped[j].priority
+	})
+	out := make([]json.RawMessage, len(entries))
+	for i := range wrapped {
+		out[i] = wrapped[i].raw
+	}
+	return out
 }
 
 // projectAccountModelsBody projects upstream entries to public names before
@@ -206,7 +267,7 @@ func projectAccountModelAliases(body []byte, account *Account, group *Group, cod
 		}
 		// Apply the allowlist to public names after mapping, not upstream targets.
 		if codex {
-			if isCodexDedicatedMediaModel(id) {
+			if isCodexMediaModelFilteredForGroup(id, group) {
 				continue
 			}
 			if strings.HasPrefix(id, codexAutoModelPrefix) && len(FilterCodexModelIDsForGroup([]string{id}, group)) == 0 {
@@ -264,6 +325,9 @@ func projectAccountModelAliases(body []byte, account *Account, group *Group, cod
 			return nil, err
 		}
 		projected = append(projected, encoded)
+	}
+	if !codex {
+		projected = sortOpenAIModelEntriesByPriority(projected, idField)
 	}
 	if slices.EqualFunc(entries, projected, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
 		return body, nil
@@ -336,6 +400,7 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 	if group.ModelAllowlistEnabled() {
 		models = selectModelCatalogEntries(byID, group.ModelAllowlist.FilterForListing(modelIDs))
 	}
+	models = sortOpenAIModelEntriesByPriority(models, "id")
 	body, err := json.Marshal(struct {
 		Object string            `json:"object"`
 		Data   []json.RawMessage `json:"data"`

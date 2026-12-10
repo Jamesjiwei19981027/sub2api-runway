@@ -484,6 +484,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.seedanceResponses(c, body, &streamStarted)
 		return
 	}
+	if isBareOpenAIResponsesPath(c) && !nativeV2 {
+		if targetImageModel, ok := h.resolveOpenAIImageBridgeModel(c, apiKey, reqModel); ok {
+			h.openAIImageResponses(c, body, reqModel, targetImageModel, &streamStarted)
+			return
+		}
+	}
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
@@ -1273,6 +1279,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if shouldDispatchRunwayVideo(c, apiKey, reqModel) {
 		h.runwayMessages(c, body, &streamStarted)
+		return
+	}
+	if targetImageModel, ok := h.resolveOpenAIImageBridgeModel(c, apiKey, reqModel); ok {
+		h.openAIImageMessages(c, body, reqModel, targetImageModel, &streamStarted)
 		return
 	}
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
