@@ -163,5 +163,22 @@ func RegisterUserRoutes(
 			monitorV2.GET("/users", h.ChannelMonitorV2.Users)
 			monitorV2.GET("/probes", h.ChannelMonitorV2.Probes)
 		}
+
+		// V4 channel status views (cached upstream monitor sync + local fallback).
+		if h.ChannelMonitorV2 != nil {
+			monitorV4 := authenticated.Group("/channel-monitor-v4")
+			monitorV4.Use(channelMonitorAdminFeatureGuard(settingService))
+			{
+				monitorV4.GET("/matrix", h.ChannelMonitorV2.V4Matrix)
+				monitorV4.GET("/claude-pool", h.ChannelMonitorV2.V4ClaudePool)
+			}
+
+			accountPool := authenticated.Group("/account-pool")
+			accountPool.Use(channelMonitorAdminFeatureGuard(settingService))
+			{
+				accountPool.GET("/access", h.ChannelMonitorV2.V4AccountPoolAccess)
+				accountPool.GET("/groups/:group_id", h.ChannelMonitorV2.V4GroupAccountPool)
+			}
+		}
 	}
 }

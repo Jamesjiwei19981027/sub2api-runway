@@ -125,6 +125,7 @@ func RegisterAdminRoutes(
 		registerChannelMonitorRoutes(admin, h, settingService)
 		registerChannelMonitorV2Routes(admin, h, settingService)
 		registerUpstreamWatchdogRoutes(admin, h, settingService)
+		registerUpstreamMonitorSyncRoutes(admin, h, settingService)
 
 		// 风控中心
 		registerContentModerationRoutes(admin, h)
@@ -976,5 +977,48 @@ func registerUpstreamWatchdogRoutes(admin *gin.RouterGroup, h *handler.Handlers,
 		watchdog.POST("/probe", wdHandler.TriggerProbe)
 		watchdog.POST("/check", wdHandler.TriggerCheck)
 		watchdog.POST("/test-email", wdHandler.SendTestEmail)
+	}
+}
+
+// InitUpstreamMonitorSync initializes and starts the shared upstream V4 monitor sync service once with dataDir.
+func InitUpstreamMonitorSync(h *handler.Handlers, settingService *service.SettingService, dataDir string) *service.UpstreamMonitorSyncService {
+	if h == nil || h.ChannelMonitorV2 == nil {
+		return nil
+	}
+	if existing := h.ChannelMonitorV2.UpstreamMonitorSync(); existing != nil {
+		return existing
+	}
+	syncSvc := service.NewUpstreamMonitorSyncService(settingService, h.ChannelMonitorV2.Service(), dataDir)
+	h.ChannelMonitorV2.SetUpstreamMonitorSync(syncSvc)
+	if settingService != nil {
+		syncSvc.Start()
+	}
+	return syncSvc
+}
+
+func registerUpstreamMonitorSyncRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingService *service.SettingService) {
+	if h == nil {
+		return
+	}
+	var syncSvc *service.UpstreamMonitorSyncService
+	if h.ChannelMonitorV2 != nil {
+		syncSvc = h.ChannelMonitorV2.UpstreamMonitorSync()
+		if syncSvc == nil {
+			syncSvc = InitUpstreamMonitorSync(h, settingService, "")
+		}
+		monitorV4 := admin.Group("/channel-monitor-v4")
+		monitorV4.Use(channelMonitorAdminFeatureGuard(settingService))
+		{
+			monitorV4.GET("/matrix", h.ChannelMonitorV2.V4AdminMatrix)
+		}
+	}
+
+	syncHandler := adminhandler.NewUpstreamMonitorSyncHandler(syncSvc)
+	syncGroup := admin.Group("/upstream-monitor-sync")
+	{
+		syncGroup.GET("/config", syncHandler.GetConfig)
+		syncGroup.PUT("/config", syncHandler.UpdateConfig)
+		syncGroup.GET("/status", syncHandler.GetStatus)
+		syncGroup.POST("/sync", syncHandler.TriggerSync)
 	}
 }

@@ -233,11 +233,22 @@ func buildRunwayBridgeRequest(body []byte, model, prompt string, imageURLs []str
 	}
 
 	// 2. Otherwise bridge multimodal message image parts:
-	//    1 image -> first_frame (prompt_image); 2+ images -> ordered multi-image reference_images.
+	//    - If the model supports first+end keyframes without multi-image references and exactly 2 images were attached,
+	//      map image[0] -> prompt_image (first_frame) and image[1] -> end_frame_image.
+	//    - If the model supports multi-image references and the prompt explicitly mentions @图片1/@Image 1 with 1 image,
+	//      pass it as reference_images so Runway binds the @ reference cleanly.
+	//    - Otherwise: 1 image -> first_frame (prompt_image); 2+ images -> ordered multi-image reference_images.
 	if !hasExplicitRefs && firstFrame == "" && len(imageURLs) > 0 {
-		if len(imageURLs) == 1 {
+		spec, hasSpec := service.LookupRunwayModelSpec(model)
+		switch {
+		case len(imageURLs) == 2 && hasSpec && spec.MaxImageReferences == 0 && spec.SupportsEndFrame:
 			req["prompt_image"] = imageURLs[0]
-		} else {
+			req["end_frame_image"] = imageURLs[1]
+		case len(imageURLs) == 1 && hasSpec && spec.MaxImageReferences > 0 && promptReferencesImageTag(prompt):
+			req["reference_images"] = imageURLs
+		case len(imageURLs) == 1:
+			req["prompt_image"] = imageURLs[0]
+		default:
 			req["reference_images"] = imageURLs
 		}
 		createPath = EndpointRunwayImageToVideo
@@ -284,6 +295,14 @@ func buildRunwayBridgeRequest(body []byte, model, prompt string, imageURLs []str
 		req["hdr"] = v.Bool()
 	}
 	return createPath, req
+}
+
+func promptReferencesImageTag(prompt string) bool {
+	lower := strings.ToLower(prompt)
+	return strings.Contains(prompt, "@图片1") ||
+		strings.Contains(prompt, "@图1") ||
+		strings.Contains(lower, "@image 1") ||
+		strings.Contains(lower, "@image1")
 }
 
 func seedanceResponsePrompt(input gjson.Result) string {

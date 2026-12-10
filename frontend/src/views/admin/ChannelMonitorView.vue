@@ -27,6 +27,17 @@
               type="button"
               role="tab"
               class="tab whitespace-nowrap flex-1 sm:flex-none"
+              :class="adminMonitorTab === 'upstream-sync' ? 'tab-active' : ''"
+              :aria-selected="adminMonitorTab === 'upstream-sync'"
+              data-testid="channel-monitor-tab-upstream-sync"
+              @click="adminMonitorTab = 'upstream-sync'"
+            >
+              {{ isZh ? '上游渠道同步 (V4 看板)' : 'Upstream Monitor Sync' }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab whitespace-nowrap flex-1 sm:flex-none"
               :class="adminMonitorTab === 'watchdog' ? 'tab-active' : ''"
               :aria-selected="adminMonitorTab === 'watchdog'"
               data-testid="channel-monitor-tab-watchdog"
@@ -58,7 +69,8 @@
         </div>
       </header>
 
-      <UpstreamWatchdogPanel v-if="adminMonitorTab === 'watchdog'" />
+      <UpstreamMonitorSyncPanel v-if="adminMonitorTab === 'upstream-sync'" />
+      <UpstreamWatchdogPanel v-else-if="adminMonitorTab === 'watchdog'" />
       <MonitorSettingsPanel v-else-if="adminMonitorTab === 'v2'" />
 
       <TablePageLayout v-else>
@@ -212,13 +224,23 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import MonitorSettingsPanel from '@/features/channel-monitor-v2/MonitorSettingsPanel.vue'
 import UpstreamWatchdogPanel from '@/components/admin/monitor/UpstreamWatchdogPanel.vue'
+import UpstreamMonitorSyncPanel from '@/components/admin/monitor/UpstreamMonitorSyncPanel.vue'
 import { isChannelMonitorV1Mode } from '@/utils/featureFlags'
 
 const { t, locale } = useI18n()
-const isZh = computed(() => String(locale.value || '').toLowerCase().startsWith('zh'))
+const isZh = computed(() => String(locale?.value || '').toLowerCase().startsWith('zh'))
 const appStore = useAppStore()
 const isV1Mode = computed(() => isChannelMonitorV1Mode())
-const adminMonitorTab = ref<'watchdog' | 'v2' | 'legacy'>('watchdog')
+function resolveInitialAdminMonitorTab(): 'upstream-sync' | 'watchdog' | 'v2' | 'legacy' {
+  if (typeof window !== 'undefined') {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    if (tab === 'upstream-sync' || tab === 'watchdog' || tab === 'v2' || tab === 'legacy') {
+      return tab
+    }
+  }
+  return isV1Mode.value ? 'legacy' : 'upstream-sync'
+}
+const adminMonitorTab = ref<'upstream-sync' | 'watchdog' | 'v2' | 'legacy'>(resolveInitialAdminMonitorTab())
 const {
   providerLabel,
   providerBadgeClass,

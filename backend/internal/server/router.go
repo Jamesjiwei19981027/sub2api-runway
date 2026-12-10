@@ -123,6 +123,9 @@ func registerRoutes(
 	// 防止高频刷管理面接口打爆数据库（阈值可在系统设置中调整）。
 	panelRateLimiter := middleware2.NewPanelRateLimiter(redisClient, settingService)
 
+	// 初始化上游渠道状态同步服务（共享磁盘缓存目录与时钟对齐定时同步）
+	routes.InitUpstreamMonitorSync(h, settingService, cfg.Pricing.DataDir)
+
 	// 注册各模块路由
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)

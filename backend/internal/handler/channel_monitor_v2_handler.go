@@ -14,9 +14,10 @@ import (
 )
 
 type ChannelMonitorV2Handler struct {
-	service          *service.ChannelMonitorV2Service
-	apiKeyService    channelMonitorV2GroupAuthorizer
-	upstreamWatchdog *service.UpstreamWatchdogService
+	service             *service.ChannelMonitorV2Service
+	apiKeyService       channelMonitorV2GroupAuthorizer
+	upstreamWatchdog    *service.UpstreamWatchdogService
+	upstreamMonitorSync *service.UpstreamMonitorSyncService
 }
 
 type channelMonitorV2GroupAuthorizer interface {
@@ -24,7 +25,11 @@ type channelMonitorV2GroupAuthorizer interface {
 }
 
 func NewChannelMonitorV2Handler(svc *service.ChannelMonitorV2Service, apiKeyService *service.APIKeyService) *ChannelMonitorV2Handler {
-	return &ChannelMonitorV2Handler{service: svc, apiKeyService: apiKeyService}
+	var authorizer channelMonitorV2GroupAuthorizer
+	if apiKeyService != nil {
+		authorizer = apiKeyService
+	}
+	return &ChannelMonitorV2Handler{service: svc, apiKeyService: authorizer}
 }
 
 // Service exposes the underlying ChannelMonitorV2Service for route-level integrations (e.g. upstream watchdog).
