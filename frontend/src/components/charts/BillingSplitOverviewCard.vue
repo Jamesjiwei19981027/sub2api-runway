@@ -295,7 +295,7 @@
                   v-model.number="draftAccountCost"
                   type="number"
                   min="0"
-                  step="1"
+                  step="any"
                   class="input mt-0.5 h-7 px-2 text-xs font-mono"
                   data-testid="runway-default-cost-input"
                 />
@@ -308,7 +308,7 @@
                   v-model.number="draftTotalCredits"
                   type="number"
                   min="1"
-                  step="100"
+                  step="1"
                   class="input mt-0.5 h-7 px-2 text-xs font-mono"
                   data-testid="runway-default-credits-input"
                 />

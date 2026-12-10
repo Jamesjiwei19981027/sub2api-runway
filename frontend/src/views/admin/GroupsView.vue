@@ -1168,7 +1168,7 @@
                     <input
                       v-model.number="createRunwayAccountCredits"
                       type="number"
-                      step="100"
+                      step="1"
                       min="1"
                       data-testid="create-runway-account-credits"
                       class="input text-xs"
@@ -1181,7 +1181,7 @@
                     <input
                       v-model.number="createRunwayTargetTotalUsd"
                       type="number"
-                      step="1"
+                      step="any"
                       min="0"
                       data-testid="create-runway-target-total"
                       class="input text-xs"
@@ -1194,7 +1194,7 @@
                     <input
                       v-model.number="createRunwayOpsPerSec"
                       type="number"
-                      step="0.01"
+                      step="any"
                       min="0"
                       data-testid="create-runway-ops-per-sec"
                       class="input text-xs"
@@ -1230,7 +1230,7 @@
                   <input
                     v-model.number="createRunwayUsdPer100Credits"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     :placeholder="runwayPricingUiText.usdPer100Placeholder"
                     class="input w-36 text-xs"
@@ -1269,7 +1269,7 @@
                   <input
                     v-model.number="createForm.video_model_prices[family.key][resolution.key]"
                     type="number"
-                    step="0.001"
+                    step="any"
                     min="0"
                     class="input"
                     :data-testid="`create-grok-video-price-${family.key}-${resolution.key}`"
@@ -2945,7 +2945,7 @@
                     <input
                       v-model.number="editRunwayAccountCredits"
                       type="number"
-                      step="100"
+                      step="1"
                       min="1"
                       data-testid="edit-runway-account-credits"
                       class="input text-xs"
@@ -2958,7 +2958,7 @@
                     <input
                       v-model.number="editRunwayTargetTotalUsd"
                       type="number"
-                      step="1"
+                      step="any"
                       min="0"
                       data-testid="edit-runway-target-total"
                       class="input text-xs"
@@ -2971,7 +2971,7 @@
                     <input
                       v-model.number="editRunwayOpsPerSec"
                       type="number"
-                      step="0.01"
+                      step="any"
                       min="0"
                       data-testid="edit-runway-ops-per-sec"
                       class="input text-xs"
@@ -3007,7 +3007,7 @@
                   <input
                     v-model.number="editRunwayUsdPer100Credits"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     :placeholder="runwayPricingUiText.usdPer100Placeholder"
                     class="input w-36 text-xs"
@@ -3046,7 +3046,7 @@
                   <input
                     v-model.number="editForm.video_model_prices[family.key][resolution.key]"
                     type="number"
-                    step="0.001"
+                    step="any"
                     min="0"
                     class="input"
                     :data-testid="`edit-grok-video-price-${family.key}-${resolution.key}`"
