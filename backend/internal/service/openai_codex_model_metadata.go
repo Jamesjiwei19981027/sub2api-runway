@@ -293,8 +293,12 @@ func accountCodexModelSupportsAudioInput(account *Account, modelID string, modal
 	if len(modalities) > 0 {
 		return stringSliceContains(modalities, "audio")
 	}
-	// The bundled Codex subscription manifest declares audio for Sol. The
-	// public API model with the same slug has different input capabilities.
+	// The bundled Codex subscription manifest declares audio for Sol; newer
+	// GPT-6.3 Astra models also accept native input_audio via Responses API.
+	normalized := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.HasPrefix(normalized, "gpt-6.3") {
+		return true
+	}
 	return account.IsOpenAIOAuthLike() && openai.GPT62ModelID(modelID) == "gpt-6.2-sol"
 }
 

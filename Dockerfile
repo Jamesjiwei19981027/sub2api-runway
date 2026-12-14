@@ -117,6 +117,7 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata \
     su-exec \
+    ffmpeg \
     libpq \
     zstd-libs \
     lz4-libs \

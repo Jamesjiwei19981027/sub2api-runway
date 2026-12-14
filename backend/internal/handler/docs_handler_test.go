@@ -1,0 +1,69 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDocsHandlers_LLMsTxtAndCatalog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/llms.txt", ServeLLMsTxt)
+	r.GET("/api/v1/docs/agent.md", ServeAgentDocsMarkdown)
+	r.GET("/api/v1/docs/catalog", ServeDocsCatalog)
+
+	// 1. GET /llms.txt reflects X-Forwarded-Host / X-Forwarded-Proto
+	req := httptest.NewRequest(http.MethodGet, "/llms.txt", nil)
+	req.Host = "internal:8080"
+	req.Header.Set("X-Forwarded-Host", "dumisy.cn")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Header().Get("Content-Type"), "text/markdown")
+	body := w.Body.String()
+	require.Contains(t, body, "https://dumisy.cn/v1/responses")
+	require.Contains(t, body, "https://dumisy.cn/api/v1/services/aigc/video-generation/video-synthesis")
+	require.Contains(t, body, "https://dumisy.cn/api/v3/contents/generations/tasks")
+	require.Contains(t, body, "https://dumisy.cn/v1/videos/text2video")
+	require.Contains(t, body, "https://dumisy.cn/v1/video_generation")
+	require.Contains(t, body, "veo-3.1-generate-preview:predictLongRunning")
+	require.Contains(t, body, "gpt-6.3-astra")
+	require.Contains(t, body, "seedance-2-5")
+	require.Contains(t, body, "happywan")
+
+	// 2. GET /api/v1/docs/agent.md?download=1 sets Content-Disposition
+	dlReq := httptest.NewRequest(http.MethodGet, "/api/v1/docs/agent.md?download=1", nil)
+	dlReq.Host = "127.0.0.1:18088"
+	dlW := httptest.NewRecorder()
+	r.ServeHTTP(dlW, dlReq)
+	require.Equal(t, http.StatusOK, dlW.Code)
+	require.Contains(t, dlW.Header().Get("Content-Disposition"), "api-agent-guide.md")
+	require.Contains(t, dlW.Body.String(), "http://127.0.0.1:18088/v1/models")
+
+	// 3. GET /api/v1/docs/catalog returns full model list and 7 protocols
+	catReq := httptest.NewRequest(http.MethodGet, "/api/v1/docs/catalog", nil)
+	catReq.Host = "dumisy.cn"
+	catReq.Header.Set("X-Forwarded-Proto", "https")
+	catW := httptest.NewRecorder()
+	r.ServeHTTP(catW, catReq)
+	require.Equal(t, http.StatusOK, catW.Code)
+
+	var envelope struct {
+		Code int                 `json:"code"`
+		Data DocsCatalogResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(catW.Body.Bytes(), &envelope))
+	require.Equal(t, 0, envelope.Code)
+	require.Equal(t, "https://dumisy.cn", envelope.Data.BaseURL)
+	require.Equal(t, len(service.AllRunwayModelSpecs()), envelope.Data.VideoModelCount)
+	require.Len(t, envelope.Data.VideoModels, len(service.AllRunwayModelSpecs()))
+	require.Len(t, envelope.Data.VideoProtocols, 7)
+}

@@ -1,6 +1,7 @@
 package apicompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -455,12 +456,21 @@ func convertChatContentPartsToResponses(parts []ChatContentPart) []ResponsesCont
 					Text:                  p.Text,
 				})
 			}
-		case "image_url":
+		case "image_url", "input_image":
 			if p.ImageURL != nil && p.ImageURL.URL != "" && !isEmptyBase64DataURI(p.ImageURL.URL) {
 				responseParts = append(responseParts, ResponsesContentPart{
 					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
 					Type:                  "input_image",
 					ImageURL:              p.ImageURL.URL,
+				})
+			}
+		case "input_audio", "audio_url":
+			audioURL := extractChatAudioPartURL(p)
+			if audioURL != "" && !isEmptyBase64DataURI(audioURL) {
+				responseParts = append(responseParts, ResponsesContentPart{
+					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
+					Type:                  "input_audio",
+					AudioURL:              audioURL,
 				})
 			}
 		case "file":
@@ -492,6 +502,179 @@ func isEmptyBase64DataURI(raw string) bool {
 		return false
 	}
 	return strings.TrimSpace(strings.TrimPrefix(rest, "base64,")) == ""
+}
+
+// NormalizeAudioDataURI converts raw base64 + format or audio URLs into the
+// canonical data URI / URL accepted by OpenAI Responses input_audio.audio_url
+// (notably mapping mp3 -> audio/mpeg, which upstream Responses requires).
+func NormalizeAudioDataURI(data, format, rawURL string) string {
+	if u := strings.TrimSpace(rawURL); u != "" {
+		return normalizeAudioDataURIMIME(u)
+	}
+	d := strings.TrimSpace(data)
+	if d == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(d), "data:") {
+		return normalizeAudioDataURIMIME(d)
+	}
+	if strings.HasPrefix(strings.ToLower(d), "http://") || strings.HasPrefix(strings.ToLower(d), "https://") {
+		return d
+	}
+	mimeType := AudioFormatToMIME(format, d)
+	return "data:" + mimeType + ";base64," + d
+}
+
+// ParseAudioDataURI extracts raw base64 payload and short format name (e.g. "mp3", "wav")
+// from an audio data URI. Returns ok=false if input is not a base64 data URI.
+func ParseAudioDataURI(dataURI string) (b64Data, format string, ok bool) {
+	trimmed := strings.TrimSpace(dataURI)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return "", "", false
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma <= 5 {
+		return "", "", false
+	}
+	header := trimmed[5:comma]
+	payload := strings.TrimSpace(trimmed[comma+1:])
+	if payload == "" {
+		return "", "", false
+	}
+	semi := strings.IndexByte(header, ';')
+	mimePart := header
+	if semi >= 0 {
+		mimePart = header[:semi]
+	}
+	return payload, AudioMIMEToFormat(mimePart), true
+}
+
+// AudioFormatToMIME maps an audio format token (mp3, wav, ...) or sniffed base64
+// header bytes to a MIME type accepted by OpenAI Responses audio_url.
+func AudioFormatToMIME(format, b64Data string) string {
+	f := strings.ToLower(strings.TrimSpace(format))
+	f = strings.TrimPrefix(f, ".")
+	switch f {
+	case "mp3", "mpeg", "audio/mp3", "audio/mpeg", "audio/x-mpeg":
+		return "audio/mpeg"
+	case "wav", "wave", "audio/wav", "audio/x-wav", "audio/wave":
+		return "audio/wav"
+	case "ogg", "opus", "audio/ogg", "audio/opus":
+		return "audio/ogg"
+	case "flac", "audio/flac":
+		return "audio/flac"
+	case "m4a", "mp4", "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return "audio/mp4"
+	case "webm", "audio/webm":
+		return "audio/webm"
+	case "aac", "audio/aac":
+		return "audio/aac"
+	}
+	if sniffed := sniffAudioMIMEFromBase64(b64Data); sniffed != "" {
+		return sniffed
+	}
+	return "audio/mpeg"
+}
+
+// AudioMIMEToFormat maps a MIME type to OpenAI Chat Completions input_audio.format.
+func AudioMIMEToFormat(mimeType string) string {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "audio/wav", "audio/x-wav", "audio/wave", "wav":
+		return "wav"
+	case "audio/ogg", "audio/opus", "ogg":
+		return "ogg"
+	case "audio/flac", "flac":
+		return "flac"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a", "m4a":
+		return "m4a"
+	case "audio/webm", "webm":
+		return "webm"
+	case "audio/aac", "aac":
+		return "aac"
+	default:
+		return "mp3"
+	}
+}
+
+func normalizeAudioDataURIMIME(raw string) string {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "data:") {
+		return raw
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma <= 5 {
+		return raw
+	}
+	header := raw[5:comma]
+	payload := raw[comma+1:]
+	semi := strings.IndexByte(header, ';')
+	mimePart := header
+	rest := ""
+	if semi >= 0 {
+		mimePart = header[:semi]
+		rest = header[semi:]
+	}
+	normMIME := AudioFormatToMIME(mimePart, payload)
+	return "data:" + normMIME + rest + "," + payload
+}
+
+func sniffAudioMIMEFromBase64(b64 string) string {
+	cleaned := strings.TrimSpace(b64)
+	if len(cleaned) < 16 {
+		return ""
+	}
+	sample := cleaned
+	if len(sample) > 32 {
+		sample = sample[:32]
+	}
+	sample = sample[:(len(sample)/4)*4]
+	if len(sample) < 8 {
+		return ""
+	}
+	raw, err := base64.StdEncoding.DecodeString(sample)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(sample)
+		if err != nil {
+			return ""
+		}
+	}
+	if len(raw) >= 12 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WAVE" {
+		return "audio/wav"
+	}
+	if len(raw) >= 3 && string(raw[0:3]) == "ID3" {
+		return "audio/mpeg"
+	}
+	if len(raw) >= 2 && raw[0] == 0xFF && (raw[1]&0xE0) == 0xE0 {
+		return "audio/mpeg"
+	}
+	if len(raw) >= 4 && string(raw[0:4]) == "OggS" {
+		return "audio/ogg"
+	}
+	if len(raw) >= 4 && string(raw[0:4]) == "fLaC" {
+		return "audio/flac"
+	}
+	return ""
+}
+
+func extractChatAudioPartURL(p ChatContentPart) string {
+	if p.InputAudio != nil {
+		if u := NormalizeAudioDataURI(p.InputAudio.Data, p.InputAudio.Format, p.InputAudio.AudioURL); u != "" {
+			return u
+		}
+	}
+	if len(p.AudioURL) > 0 {
+		var s string
+		if err := json.Unmarshal(p.AudioURL, &s); err == nil && strings.TrimSpace(s) != "" {
+			return NormalizeAudioDataURI("", "", s)
+		}
+		var obj struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(p.AudioURL, &obj); err == nil && strings.TrimSpace(obj.URL) != "" {
+			return NormalizeAudioDataURI("", "", obj.URL)
+		}
+	}
+	return ""
 }
 
 func flattenChatContentParts(parts []ChatContentPart) string {

@@ -107,8 +107,17 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 	// 3. Rewrite model in body (no protocol conversion)
 	upstreamBody := body
+	if normalizedMediaBody, mediaChanged, mediaErr := NormalizeOpenAIMultimodalMediaRequest(ctx, upstreamBody, APIProtocolChatCompletions); mediaErr != nil {
+		var mmErr *MultimodalMediaError
+		if errors.As(mediaErr, &mmErr) {
+			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", mmErr.Message)
+		}
+		return nil, mediaErr
+	} else if mediaChanged {
+		upstreamBody = normalizedMediaBody
+	}
 	if upstreamModel != originalModel {
-		upstreamBody = ReplaceModelInBody(body, upstreamModel)
+		upstreamBody = ReplaceModelInBody(upstreamBody, upstreamModel)
 	}
 	if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(upstreamBody, upstreamModel); normalized {
 		upstreamBody = normalizedBody

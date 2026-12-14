@@ -17,6 +17,11 @@ func RegisterCommonRoutes(r *gin.Engine) {
 	// Runway 官方页登录自动同步油猴脚本（.user.js 公开托管，免鉴权以便 Tampermonkey/Violentmonkey 一键拦截安装）
 	r.GET("/api/v1/runway/helper.user.js", handler.ServeRunwayHelperUserScript)
 
+	// 开发者文档与 AI Agent 直读接口（公开免鉴权）
+	r.GET("/llms.txt", handler.ServeLLMsTxt)
+	r.GET("/api/v1/docs/agent.md", handler.ServeAgentDocsMarkdown)
+	r.GET("/api/v1/docs/catalog", handler.ServeDocsCatalog)
+
 	// Claude Code 遥测日志（忽略，直接返回200）
 	r.POST("/api/event_logging/batch", func(c *gin.Context) {
 		c.Status(http.StatusOK)

@@ -151,6 +151,22 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		setOpenAIResponsesClientToolMapping(c, mapping)
 	}
 
+	if normalizedMediaBody, mediaChanged, mediaErr := NormalizeOpenAIMultimodalMediaRequest(ctx, body, APIProtocolResponses); mediaErr != nil {
+		var mmErr *MultimodalMediaError
+		if errors.As(mediaErr, &mmErr) {
+			if c != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+					"type":    "invalid_request_error",
+					"message": mmErr.Message,
+					"param":   "input",
+				}})
+			}
+			return nil, mediaErr
+		}
+		return nil, mediaErr
+	} else if mediaChanged {
+		body = normalizedMediaBody
+	}
 	originalBody := body
 	rememberOpenCodeInboundBody(c, originalBody)
 	requestView := newOpenAIRequestView(body)

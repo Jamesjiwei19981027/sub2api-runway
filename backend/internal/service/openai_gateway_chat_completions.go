@@ -188,6 +188,21 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	startTime := time.Now()
 
+	// 1. Normalize multimodal audio/video inputs (e.g. video_url frame extraction,
+	// audio_url -> input_audio) before parsing ChatCompletionsRequest so both
+	// audio understanding and video frame understanding reach Responses intact.
+	if !isResponsesShape {
+		if normalizedMediaBody, mediaChanged, mediaErr := NormalizeOpenAIMultimodalMediaRequest(ctx, body, APIProtocolChatCompletions); mediaErr != nil {
+			var mmErr *MultimodalMediaError
+			if errors.As(mediaErr, &mmErr) {
+				writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", mmErr.Message)
+			}
+			return nil, mediaErr
+		} else if mediaChanged {
+			body = normalizedMediaBody
+		}
+	}
+
 	// 1. Parse Chat Completions request
 	var chatReq apicompat.ChatCompletionsRequest
 	if err := parseChatRequestForBridge(body, account.Platform, &chatReq); err != nil {
@@ -237,6 +252,15 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		err           error
 	)
 	if isResponsesShape {
+		if normalizedMediaBody, mediaChanged, mediaErr := NormalizeOpenAIMultimodalMediaRequest(ctx, body, APIProtocolResponses); mediaErr != nil {
+			var mmErr *MultimodalMediaError
+			if errors.As(mediaErr, &mmErr) {
+				writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", mmErr.Message)
+			}
+			return nil, mediaErr
+		} else if mediaChanged {
+			body = normalizedMediaBody
+		}
 		responsesBody, err = sjson.SetBytes(body, "model", upstreamModel)
 		if err != nil {
 			return nil, fmt.Errorf("rewrite model in responses-shape body: %w", err)

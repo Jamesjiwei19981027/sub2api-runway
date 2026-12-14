@@ -601,7 +601,7 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 			pendingReasoning = ""
 			lastTurnReasoning = ""
 			continue
-		case "input_image":
+		case "input_image", "input_audio", "audio_url":
 			content, err := chatContentFromSingleResponsesPart(itemType, item)
 			if err != nil {
 				return nil, nil, err
@@ -1055,6 +1055,11 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 				Type:     "image_url",
 				ImageURL: &ChatImageURL{URL: imageURL},
 			})
+		case "input_audio", "audio_url":
+			if audioPart, ok := responsesAudioPartToChatPart(part); ok {
+				hasNonText = true
+				chatParts = append(chatParts, audioPart)
+			}
 		}
 	}
 
@@ -1084,9 +1089,61 @@ func chatContentFromSingleResponsesPart(partType string, part map[string]json.Ra
 			Type:     "image_url",
 			ImageURL: &ChatImageURL{URL: imageURL},
 		}})
+	case "input_audio", "audio_url":
+		if audioPart, ok := responsesAudioPartToChatPart(part); ok {
+			return json.Marshal([]ChatContentPart{audioPart})
+		}
+		return json.Marshal("")
 	default:
 		return json.Marshal(rawString(part["text"]))
 	}
+}
+
+func responsesAudioPartToChatPart(part map[string]json.RawMessage) (ChatContentPart, bool) {
+	audioURL := rawString(part["audio_url"])
+	if audioURL == "" {
+		audioURL = rawNestedString(part["audio_url"], "url")
+	}
+	if audioURL == "" {
+		audioURL = rawNestedString(part["input_audio"], "audio_url")
+	}
+	data := rawString(part["data"])
+	format := rawString(part["format"])
+	if format == "" {
+		format = rawNestedString(part["format"], "type")
+	}
+	if data == "" {
+		data = rawNestedString(part["input_audio"], "data")
+	}
+	if format == "" {
+		format = rawNestedString(part["input_audio"], "format")
+	}
+	if data != "" {
+		if b64, parsedFmt, ok := ParseAudioDataURI(data); ok {
+			return ChatContentPart{
+				Type:       "input_audio",
+				InputAudio: &ChatInputAudio{Data: b64, Format: parsedFmt},
+			}, true
+		}
+		return ChatContentPart{
+			Type:       "input_audio",
+			InputAudio: &ChatInputAudio{Data: data, Format: AudioMIMEToFormat(AudioFormatToMIME(format, data))},
+		}, true
+	}
+	if audioURL != "" {
+		if b64, parsedFmt, ok := ParseAudioDataURI(audioURL); ok {
+			return ChatContentPart{
+				Type:       "input_audio",
+				InputAudio: &ChatInputAudio{Data: b64, Format: parsedFmt},
+			}, true
+		}
+		rawURLJSON, _ := json.Marshal(map[string]string{"url": audioURL})
+		return ChatContentPart{
+			Type:     "audio_url",
+			AudioURL: rawURLJSON,
+		}, true
+	}
+	return ChatContentPart{}, false
 }
 
 // customToolInputSchema 是 custom/freeform 工具降级为 function 工具时的参数 schema。

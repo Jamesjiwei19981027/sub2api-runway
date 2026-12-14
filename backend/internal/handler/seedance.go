@@ -4,6 +4,7 @@ import (
 	"context"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -21,8 +22,27 @@ func (h *OpenAIGatewayHandler) SeedanceTasks(c *gin.Context) {
 		}
 	}
 	key, ok := middleware.GetAPIKeyFromContext(c)
+	// When a Runway or composite-Runway key calls Ark's native Seedance routes,
+	// route directly to the durable Runway video service with Ark wire format.
+	if key != nil && key.Group != nil {
+		if key.Group.Platform == service.PlatformRunway {
+			h.ArkSeedanceRunwayTasks(c)
+			return
+		}
+		if key.Group.Platform == service.PlatformComposite {
+			if c.Request.Method != http.MethodPost {
+				if strings.HasPrefix(strings.TrimSpace(c.Param("task_id")), "runway:") {
+					h.ArkSeedanceRunwayTasks(c)
+					return
+				}
+			} else if resolved, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok && resolved == service.PlatformRunway {
+				h.ArkSeedanceRunwayTasks(c)
+				return
+			}
+		}
+	}
 	if !ok || key.Group == nil || (key.Group.Platform != service.PlatformOpenAI && key.Group.Platform != service.PlatformComposite) {
-		h.errorResponse(c, http.StatusForbidden, "permission_error", "Seedance requires an OpenAI or composite group")
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Seedance requires an OpenAI, Runway, or composite group")
 		return
 	}
 	endpoint := service.SeedanceEndpointCreate

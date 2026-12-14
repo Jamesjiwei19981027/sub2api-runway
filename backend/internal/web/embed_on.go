@@ -373,11 +373,13 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		trimmed == "/.well-known/oauth-protected-resource/api/v1/mcp" ||
 		trimmed == "/.well-known/oauth-authorization-server" ||
 		strings.HasPrefix(trimmed, "/v1/") ||
+		strings.HasPrefix(trimmed, "/v2/") ||
 		strings.HasPrefix(trimmed, "/v1beta/") ||
 		strings.HasPrefix(trimmed, "/backend-api/") ||
 		strings.HasPrefix(trimmed, "/antigravity/") ||
 		strings.HasPrefix(trimmed, "/setup/") ||
 		trimmed == "/health" ||
+		trimmed == "/llms.txt" ||
 		trimmed == "/models" ||
 		strings.HasPrefix(trimmed, "/models/") ||
 		trimmed == "/responses" ||
@@ -399,7 +401,14 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/v3/contents/generations/tasks/") ||
 		strings.HasPrefix(trimmed, "/images/") ||
 		trimmed == "/videos" ||
-		strings.HasPrefix(trimmed, "/videos/")
+		strings.HasPrefix(trimmed, "/videos/") ||
+		trimmed == "/text-to-video" ||
+		strings.HasPrefix(trimmed, "/text-to-video/") ||
+		trimmed == "/image-to-video" ||
+		strings.HasPrefix(trimmed, "/image-to-video/") ||
+		trimmed == "/video_generation" ||
+		trimmed == "/query/video_generation" ||
+		trimmed == "/files/retrieve"
 }
 
 func serveIndexHTML(c *gin.Context, fsys fs.FS) {

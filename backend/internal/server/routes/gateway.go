@@ -353,6 +353,27 @@ func RegisterGatewayRoutes(
 		gateway.GET("/videos/:request_id", videoStatusHandler)
 		gateway.GET("/videos/:request_id/content", videoContentHandler)
 
+		// Kling AI official video APIs (/v1/videos/text2video, image2video, multi-image2video, omni-video)
+		gateway.POST("/videos/text2video", h.OpenAIGateway.KlingVideoTasks)
+		gateway.GET("/videos/text2video/:task_id", h.OpenAIGateway.KlingVideoTasks)
+		gateway.POST("/videos/image2video", h.OpenAIGateway.KlingVideoTasks)
+		gateway.GET("/videos/image2video/:task_id", h.OpenAIGateway.KlingVideoTasks)
+		gateway.POST("/videos/multi-image2video", h.OpenAIGateway.KlingVideoTasks)
+		gateway.GET("/videos/multi-image2video/:task_id", h.OpenAIGateway.KlingVideoTasks)
+		gateway.POST("/videos/omni-video", h.OpenAIGateway.KlingVideoTasks)
+		gateway.GET("/videos/omni-video/:task_id", h.OpenAIGateway.KlingVideoTasks)
+
+		// MiniMax Hailuo official video APIs (/v1/video_generation, /v1/query/video_generation, /v1/files/retrieve)
+		gateway.POST("/video_generation", h.OpenAIGateway.MiniMaxVideoTasks)
+		gateway.GET("/query/video_generation", h.OpenAIGateway.MiniMaxVideoTasks)
+		gateway.GET("/files/retrieve", h.OpenAIGateway.MiniMaxFileRetrieve)
+
+		// Lightricks LTX official video APIs (/v1/text-to-video, /v1/image-to-video)
+		gateway.POST("/text-to-video", h.OpenAIGateway.LTXVideoTasks)
+		gateway.GET("/text-to-video/:task_id", h.OpenAIGateway.LTXVideoTasks)
+		gateway.POST("/image-to-video", h.OpenAIGateway.LTXVideoTasks)
+		gateway.GET("/image-to-video/:task_id", h.OpenAIGateway.LTXVideoTasks)
+
 		// xAI Voice APIs (Grok platform only): HTTP TTS/STT + Realtime WS.
 		// Not part of the creation-center product surface — gateway relay only.
 		voiceHandler := func(endpoint string) gin.HandlerFunc {
@@ -422,7 +443,23 @@ func RegisterGatewayRoutes(
 		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
 		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
-		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
+		gemini.POST("/models/*modelAction", func(c *gin.Context) {
+			if veoModel, ok := handler.IsVeoPredictLongRunningRequest(c.Param("modelAction")); ok {
+				platform := getGroupPlatform(c)
+				if platform == service.PlatformRunway {
+					h.OpenAIGateway.GoogleVeoVideoTasks(c, veoModel)
+					return
+				}
+			}
+			h.Gateway.GeminiV1BetaModels(c)
+		})
+		// Google Veo Long-Running Operation polling endpoints.
+		gemini.GET("/operations/*operation_id", func(c *gin.Context) {
+			h.OpenAIGateway.GoogleVeoVideoTasks(c, "")
+		})
+		gemini.GET("/models/:model/operations/*operation_id", func(c *gin.Context) {
+			h.OpenAIGateway.GoogleVeoVideoTasks(c, c.Param("model"))
+		})
 		// 显式上下文缓存：网关自管资源 ID 与账号绑定，list/get 只读本地记录。
 		gemini.POST("/cachedContents", h.Gateway.GeminiCachedContentsCreate)
 		gemini.GET("/cachedContents", h.Gateway.GeminiCachedContentsList)
@@ -455,6 +492,35 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
 	rootRoute(http.MethodGet, "/v1/tasks/:task_id/content", bodyLimit, h.OpenAIGateway.RunwayTaskContent)
 	rootRoute(http.MethodDelete, "/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.RunwayTasks)
+
+	// Alibaba Cloud DashScope / HappyWan / Wan official video endpoints.
+	rootRoute(http.MethodPost, "/api/v1/services/aigc/video-generation/video-synthesis", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+	rootRoute(http.MethodPost, "/api/v1/videos/tasks", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+	rootRoute(http.MethodGet, "/api/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+	rootRoute(http.MethodGet, "/api/v1/videos/tasks/:task_id", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+	rootRoute(http.MethodDelete, "/api/v1/tasks/:task_id", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+	rootRoute(http.MethodDelete, "/api/v1/videos/tasks/:task_id", bodyLimit, h.OpenAIGateway.DashScopeVideoTasks)
+
+	// Lightricks LTX v2 & root official video endpoints.
+	for _, prefix := range []string{"/v2", ""} {
+		rootRoute(http.MethodPost, prefix+"/text-to-video", bodyLimit, h.OpenAIGateway.LTXVideoTasks)
+		rootRoute(http.MethodGet, prefix+"/text-to-video/:task_id", bodyLimit, h.OpenAIGateway.LTXVideoTasks)
+		rootRoute(http.MethodPost, prefix+"/image-to-video", bodyLimit, h.OpenAIGateway.LTXVideoTasks)
+		rootRoute(http.MethodGet, prefix+"/image-to-video/:task_id", bodyLimit, h.OpenAIGateway.LTXVideoTasks)
+	}
+
+	// Kling & MiniMax root-path aliases (without /v1 prefix).
+	rootRoute(http.MethodPost, "/videos/text2video", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodGet, "/videos/text2video/:task_id", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodPost, "/videos/image2video", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodGet, "/videos/image2video/:task_id", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodPost, "/videos/multi-image2video", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodGet, "/videos/multi-image2video/:task_id", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodPost, "/videos/omni-video", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodGet, "/videos/omni-video/:task_id", bodyLimit, h.OpenAIGateway.KlingVideoTasks)
+	rootRoute(http.MethodPost, "/video_generation", bodyLimit, h.OpenAIGateway.MiniMaxVideoTasks)
+	rootRoute(http.MethodGet, "/query/video_generation", bodyLimit, h.OpenAIGateway.MiniMaxVideoTasks)
+	rootRoute(http.MethodGet, "/files/retrieve", bodyLimit, h.OpenAIGateway.MiniMaxFileRetrieve)
 	// Runway 签名媒体代理直链（免 API Key Header，严格通过 HMAC-SHA256 + 过期时间鉴权，支持 Range 秒开与服务端预缓存）。
 	r.GET("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)
 	r.HEAD("/v1/runway/media/:task_id", h.OpenAIGateway.RunwaySignedMedia)

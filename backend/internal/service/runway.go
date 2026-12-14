@@ -520,7 +520,10 @@ func extractRunwayImageValue(val gjson.Result) (string, bool) {
 	}
 	if val.Type == gjson.String {
 		s := strings.TrimSpace(val.String())
-		return s, s != ""
+		if s == "" {
+			return "", false
+		}
+		return normalizePossibleRawBase64Image(s), true
 	}
 	if val.IsObject() {
 		for _, key := range []string{"url", "data_url", "image_url", "image", "prompt_image"} {
@@ -759,6 +762,10 @@ func parseRunwaySizeHint(raw string) (resolution, ratio string) {
 	sep := "x"
 	if strings.Contains(s, ":") {
 		return "", s
+	}
+	// Support both OpenAI/LTX "1280x720" and Alibaba DashScope "1280*720" separators.
+	if strings.Contains(s, "*") {
+		sep = "*"
 	}
 	if !strings.Contains(s, sep) {
 		return "", ""

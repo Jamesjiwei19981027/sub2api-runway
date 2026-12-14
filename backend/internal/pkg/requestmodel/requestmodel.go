@@ -34,6 +34,23 @@ var liveRequestRoutes = map[string]bool{
 	"/backend-api/codex/realtime/calls": true,
 }
 
+// klingVideoRoutes 是 Kling 官方接口使用顶层 `model_name` 的路由。
+var klingVideoRoutes = map[string]bool{
+	"/v1/videos/text2video":        true,
+	"/v1/videos/image2video":       true,
+	"/v1/videos/multi-image2video": true,
+	"/v1/videos/omni-video":        true,
+	"/videos/text2video":           true,
+	"/videos/image2video":          true,
+	"/videos/multi-image2video":    true,
+	"/videos/omni-video":           true,
+}
+
+// IsKlingVideoRoute 报告该路由是否为 Kling 官方视频生成接口（模型字段为 model_name）。
+func IsKlingVideoRoute(routePath string) bool {
+	return klingVideoRoutes[strings.TrimSpace(routePath)]
+}
+
 // IsLiveRequestRoute 报告该路由模板的 handler 是否只读取 session.model。
 func IsLiveRequestRoute(routePath string) bool {
 	return liveRequestRoutes[strings.TrimSpace(routePath)]
@@ -48,6 +65,9 @@ func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 		// 按内容识别 JSON，不看 Content-Type：JSON handler 不校验请求头，且宽容
 		// 读取会剥掉 BOM，两者都不能成为绕过准入的手段。gjson 只读首个顶层值。
 		topLevel = jsonModelCandidates(doc)
+		if IsKlingVideoRoute(routePath) {
+			topLevel = append(topLevel, jsonNamedFieldCandidates(doc, "model_name")...)
+		}
 		session = jsonSessionModelCandidates(doc)
 	}
 	if isMultipartContentType(contentType) {
@@ -106,6 +126,9 @@ func JSONModelPathForRoute(routePath string, body []byte) (string, string) {
 	if IsLiveRequestRoute(routePath) {
 		return jsonModelWithPaths(body, []string{"session.model", "model"})
 	}
+	if IsKlingVideoRoute(routePath) {
+		return jsonModelWithPaths(body, []string{"model_name", "model"})
+	}
 	return jsonModelWithPaths(body, []string{"model", "session.model"})
 }
 
@@ -125,9 +148,13 @@ func jsonModelWithPaths(body []byte, paths []string) (string, string) {
 // jsonModelCandidates 返回顶层所有键名大小写不敏感等于 "model" 的字符串值，
 // 按出现顺序保留重复（覆盖 gjson 首 matches 与 encoding/json 末值绑定两类解析器）。
 func jsonModelCandidates(body []byte) []string {
+	return jsonNamedFieldCandidates(body, "model")
+}
+
+func jsonNamedFieldCandidates(body []byte, fieldName string) []string {
 	var out []string
 	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
-		if value.Type == gjson.String && strings.EqualFold(key.String(), "model") {
+		if value.Type == gjson.String && strings.EqualFold(key.String(), fieldName) {
 			if trimmed := strings.TrimSpace(value.String()); trimmed != "" {
 				out = append(out, trimmed)
 			}

@@ -71,10 +71,19 @@ func GroupModelAllowlist() gin.HandlerFunc {
 
 		blocked := ""
 		for _, candidate := range models {
-			if !allowlist.Allows(candidate) {
-				blocked = candidate
-				break
+			if allowlist.Allows(candidate) {
+				continue
 			}
+			// Runway 视频分组支持各厂商官方别名（如 kling-v4 -> kling_4、
+			// doubao-seedance-2-5 -> seedance-2-5、veo-3.1-generate-preview -> veo3_1）：
+			// 若白名单已放行该模型的规范 ID，则其官方别名一并放行。
+			if apiKey.Group.Platform == service.PlatformRunway {
+				if canonical := service.CanonicalRunwayModelID(candidate); canonical != "" && allowlist.Allows(canonical) {
+					continue
+				}
+			}
+			blocked = candidate
+			break
 		}
 		if blocked == "" {
 			c.Next()

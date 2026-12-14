@@ -777,6 +777,7 @@ func isOpenAICodexReasoningGPTModel(modelID string) bool {
 func isOpenAICodexImageInputModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
 	return isOpenAIGPT6Model(normalized) ||
+		strings.HasPrefix(normalized, "gpt-6.") ||
 		strings.HasPrefix(normalized, "gpt-5") ||
 		strings.HasPrefix(normalized, "gpt-4o") ||
 		strings.HasPrefix(normalized, "gpt-4.1") ||

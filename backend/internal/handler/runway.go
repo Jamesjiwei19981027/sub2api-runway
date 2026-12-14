@@ -73,6 +73,15 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", msg)
 			return
 		}
+		normalized, normErr := service.NormalizeOfficialVideoRequest(body, service.OfficialVideoRequestOptions{
+			Protocol:       service.RunwayProtocolNative,
+			IsImageToVideo: isImageToVideo,
+		})
+		if normErr != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", normErr.Error())
+			return
+		}
+		body = normalized.Body
 		parsed, parseErr := service.ParseRunwayRequest(body)
 		if parseErr != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", parseErr.Error())
@@ -120,7 +129,17 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, decorateRunwayPublicPayload(c, h.runwayVideo, job))
+	payload := decorateRunwayPublicPayload(c, h.runwayVideo, job)
+	if strings.Contains(c.Request.URL.Path, "/videos") {
+		payload["request_id"] = job.ID
+		if videoURL, ok := payload["video_url"].(string); ok && videoURL != "" {
+			payload["video"] = map[string]any{
+				"url":      videoURL,
+				"duration": job.Duration,
+			}
+		}
+	}
+	c.JSON(http.StatusOK, payload)
 }
 
 func buildRunwayExternalBaseURL(c *gin.Context) string {

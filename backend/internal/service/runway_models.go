@@ -130,7 +130,11 @@ var (
 var runwayModelCatalog = []RunwayModelSpec{
 	// ── ByteDance Seedance ───────────────────────────────────────────────────
 	{
-		ID: RunwayModelSeedance25, Aliases: []string{"seedance_2_5", "seedance-2.5", "sd2.5"},
+		ID: RunwayModelSeedance25, Aliases: []string{
+			"seedance_2_5", "seedance-2.5", "sd2.5",
+			"doubao-seedance-2-5", "doubao-seedance-2.5", "dreamina-seedance-2-5",
+			"doubao-seedance-2-5-260628", "dreamina-seedance-2-5-260628",
+		},
 		TaskType: "seedance_2_5", DisplayName: "Seedance 2.5", TaskNamePrefix: "Seedance 2_5",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance25, Style: RunwayStyleSeedance25,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -145,7 +149,10 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 20, "720p": 30, "1080p": 68, "4k": 110},
 	},
 	{
-		ID: RunwayModelSeedance25Flash, Aliases: []string{"seedance_2_5_flash", "seedance-2.5-flash"},
+		ID: RunwayModelSeedance25Flash, Aliases: []string{
+			"seedance_2_5_flash", "seedance-2.5-flash",
+			"doubao-seedance-2-5-flash", "dreamina-seedance-2-5-flash",
+		},
 		TaskType: "seedance_2_5_flash", DisplayName: "Seedance 2.5 Flash", TaskNamePrefix: "Seedance 2_5 Flash",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance25Flash, Style: RunwayStyleSeedance25,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -160,7 +167,10 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 13, "720p": 20},
 	},
 	{
-		ID: RunwayModelSeedance2, Aliases: []string{"seedance_2", "seedance-2.0", "seedance-2-0"},
+		ID: RunwayModelSeedance2, Aliases: []string{
+			"seedance_2", "seedance-2.0", "seedance-2-0",
+			"doubao-seedance-2-0", "doubao-seedance-2", "dreamina-seedance-2-0", "doubao-seedance-2-0-260128",
+		},
 		TaskType: "seedance_2", DisplayName: "Seedance 2.0", TaskNamePrefix: "Seedance 2_0",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2, Style: RunwayStyleSeedance2,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -173,7 +183,10 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 14, "720p": 30, "1080p": 40, "4k": 150},
 	},
 	{
-		ID: RunwayModelSeedance2Fast, Aliases: []string{"seedance_2_fast", "seedance-2.0-fast"},
+		ID: RunwayModelSeedance2Fast, Aliases: []string{
+			"seedance_2_fast", "seedance-2.0-fast",
+			"doubao-seedance-2-0-fast", "dreamina-seedance-2-0-fast",
+		},
 		TaskType: "seedance_2_fast", DisplayName: "Seedance 2.0 Fast", TaskNamePrefix: "Seedance 2_0 Fast",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2Fast, Style: RunwayStyleSeedance2,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -186,7 +199,10 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 11, "720p": 24},
 	},
 	{
-		ID: RunwayModelSeedance2Mini, Aliases: []string{"seedance_2_mini", "seedance-2.0-mini"},
+		ID: RunwayModelSeedance2Mini, Aliases: []string{
+			"seedance_2_mini", "seedance-2.0-mini",
+			"doubao-seedance-2-0-mini", "doubao-seedance-2-0-lite", "dreamina-seedance-2-0-mini",
+		},
 		TaskType: "seedance_2_mini", DisplayName: "Seedance 2.0 Mini", TaskNamePrefix: "Seedance 2_0 Mini",
 		Provider: "ByteDance", PriceFamily: VideoPriceFamilyRunwaySeedance2Mini, Style: RunwayStyleSeedance2,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -201,7 +217,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── Kling ────────────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelKling4, Aliases: []string{"kling-4", "kling-4.0", "kling_4_0", RunwayModelKling},
+		ID: RunwayModelKling4, Aliases: []string{"kling-4", "kling-4.0", "kling_4_0", "kling-v4", "kling-v4-0", "kling-v4-pro", RunwayModelKling},
 		TaskType: "kling_4", DisplayName: "Kling 4.0", TaskNamePrefix: "Kling 4_0",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling4, Style: RunwayStyleKling4,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -214,7 +230,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 15.8, "1080p": 23.6, "4k": 55},
 	},
 	{
-		ID: RunwayModelKling4Flash, Aliases: []string{"kling-4-flash", "kling-4.0-flash"},
+		ID: RunwayModelKling4Flash, Aliases: []string{"kling-4-flash", "kling-4.0-flash", "kling-v4-flash"},
 		TaskType: "kling_4_flash", DisplayName: "Kling 4.0 Flash", TaskNamePrefix: "Kling 4_0 Flash",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling4Flash, Style: RunwayStyleKling4Flash,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -226,7 +242,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 9.4},
 	},
 	{
-		ID: RunwayModelKling30Turbo, Aliases: []string{"kling-3.0-turbo", "kling-3-0-turbo"},
+		ID: RunwayModelKling30Turbo, Aliases: []string{"kling-3.0-turbo", "kling-3-0-turbo", "kling-v3-turbo", "kling-v3-0-turbo"},
 		TaskType: "kling_3_0_turbo", DisplayName: "Kling 3.0 Turbo", TaskNamePrefix: "Kling 3_0 Turbo",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling30Turbo, Style: RunwayStyleKling3Turbo,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -236,7 +252,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 14, "1080p": 16},
 	},
 	{
-		ID: RunwayModelKling30Standard, Aliases: []string{"kling-3.0-standard", "kling-3-0-standard"},
+		ID: RunwayModelKling30Standard, Aliases: []string{"kling-3.0-standard", "kling-3-0-standard", "kling-v3", "kling-v3-0", "kling-v3-std", "kling-v3-standard"},
 		TaskType: "kling_3_0_standard", DisplayName: "Kling 3.0 Standard", TaskNamePrefix: "Kling 3_0 Standard",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling30Standard, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -246,7 +262,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 13},
 	},
 	{
-		ID: RunwayModelKling30Pro, Aliases: []string{"kling-3.0-pro", "kling-3-0-pro"},
+		ID: RunwayModelKling30Pro, Aliases: []string{"kling-3.0-pro", "kling-3-0-pro", "kling-v3-pro", "kling-v3-0-pro"},
 		TaskType: "kling_3_0_pro", DisplayName: "Kling 3.0 Pro", TaskNamePrefix: "Kling 3_0 Pro",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling30Pro, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -256,7 +272,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"1080p": 17},
 	},
 	{
-		ID: RunwayModelKling304K, Aliases: []string{"kling-3.0-4k", "kling-3-0-4k"},
+		ID: RunwayModelKling304K, Aliases: []string{"kling-3.0-4k", "kling-3-0-4k", "kling-v3-4k"},
 		TaskType: "kling_3_0_4k", DisplayName: "Kling 3.0 4K", TaskNamePrefix: "Kling 3_0 4K",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling304K, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -266,7 +282,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"4k": 43},
 	},
 	{
-		ID: RunwayModelKlingO3Standard, Aliases: []string{"kling-o3-standard"},
+		ID: RunwayModelKlingO3Standard, Aliases: []string{"kling-o3-standard", "kling-v3-omni", "kling-o3", "kling-video-o1"},
 		TaskType: "kling_o3_standard", DisplayName: "Kling O3 Standard", TaskNamePrefix: "Kling O3 Standard",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKlingO3Standard, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -276,7 +292,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 13},
 	},
 	{
-		ID: RunwayModelKlingO3Pro, Aliases: []string{"kling-o3-pro"},
+		ID: RunwayModelKlingO3Pro, Aliases: []string{"kling-o3-pro", "kling-v3-omni-pro"},
 		TaskType: "kling_o3_pro", DisplayName: "Kling O3 Pro", TaskNamePrefix: "Kling O3 Pro",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKlingO3Pro, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -286,7 +302,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"1080p": 17},
 	},
 	{
-		ID: RunwayModelKlingO34K, Aliases: []string{"kling-o3-4k"},
+		ID: RunwayModelKlingO34K, Aliases: []string{"kling-o3-4k", "kling-v3-omni-4k"},
 		TaskType: "kling_o3_4k", DisplayName: "Kling O3 4K", TaskNamePrefix: "Kling O3 4K",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKlingO34K, Style: RunwayStyleKling3Pixel,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -296,7 +312,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"4k": 43},
 	},
 	{
-		ID: RunwayModelKling26Pro, Aliases: []string{"kling-2.6-pro", "kling-2-6-pro", "kling_2_6_image_to_video"},
+		ID: RunwayModelKling26Pro, Aliases: []string{"kling-2.6-pro", "kling-2-6-pro", "kling-v2-6", "kling-v2-6-pro", "kling-2.6", "kling_2_6_image_to_video"},
 		TaskType: "kling_2_6_pro", I2VTaskType: "kling_2_6_image_to_video",
 		DisplayName: "Kling 2.6 Pro", TaskNamePrefix: "Kling 2_6 Pro",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling26Pro, Style: RunwayStyleKling26Pro,
@@ -308,7 +324,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"1080p": 25},
 	},
 	{
-		ID: RunwayModelKling25TurboPro, Aliases: []string{"kling-2.5-turbo-pro", "kling-2-5-turbo-pro"},
+		ID: RunwayModelKling25TurboPro, Aliases: []string{"kling-2.5-turbo-pro", "kling-2-5-turbo-pro", "kling-v2-5-turbo", "kling-v2-5-turbo-pro"},
 		TaskType: "kling_2_5_turbo_pro", DisplayName: "Kling 2.5 Turbo Pro", TaskNamePrefix: "Kling 2_5 Turbo Pro",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling25TurboPro, Style: RunwayStyleKling25Turbo,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -318,7 +334,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 12},
 	},
 	{
-		ID: RunwayModelKling25TurboStandard, Aliases: []string{"kling-2.5-turbo", "kling-2-5-turbo-standard"},
+		ID: RunwayModelKling25TurboStandard, Aliases: []string{"kling-2.5-turbo", "kling-2-5-turbo-standard", "kling-v2-5-turbo-std"},
 		TaskType: "kling_2_5_turbo_standard", DisplayName: "Kling 2.5 Turbo (I2V)", TaskNamePrefix: "Kling 2_5 Turbo",
 		Provider: "Kling", PriceFamily: VideoPriceFamilyRunwayKling25TurboStandard, Style: RunwayStyleKling25Turbo,
 		SupportsTextToVideo: false, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -330,7 +346,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── Runway Native ────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelGen45, Aliases: []string{"gen-4.5", "gen-4-5", "gen4_5"},
+		ID: RunwayModelGen45, Aliases: []string{"gen-4.5", "gen-4-5", "gen4_5", "runway-gen4.5"},
 		TaskType: "gen4.5", DisplayName: "Gen-4.5", TaskNamePrefix: "Gen-4_5",
 		Provider: "Runway", PriceFamily: VideoPriceFamilyRunwayGen45, Style: RunwayStyleGen45,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 5000,
@@ -342,7 +358,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 12, "1080p": 12},
 	},
 	{
-		ID: RunwayModelGen4, Aliases: []string{"gen-4"},
+		ID: RunwayModelGen4, Aliases: []string{"gen-4", "runway-gen4"},
 		TaskType: "gen4", DisplayName: "Gen-4 (I2V)", TaskNamePrefix: "Gen-4",
 		Provider: "Runway", PriceFamily: VideoPriceFamilyRunwayGen4, Style: RunwayStyleGen4I2V,
 		SupportsTextToVideo: false, SupportsImageToVideo: true, MaxPromptLength: 1000,
@@ -353,7 +369,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 12, "1080p": 12},
 	},
 	{
-		ID: RunwayModelGen4Turbo, Aliases: []string{"gen-4-turbo", "gen4-turbo"},
+		ID: RunwayModelGen4Turbo, Aliases: []string{"gen-4-turbo", "gen4-turbo", "runway-gen4-turbo"},
 		TaskType: "gen4_turbo", DisplayName: "Gen-4 Turbo (I2V)", TaskNamePrefix: "Gen-4 Turbo",
 		Provider: "Runway", PriceFamily: VideoPriceFamilyRunwayGen4Turbo, Style: RunwayStyleGen4I2V,
 		SupportsTextToVideo: false, SupportsImageToVideo: true, MaxPromptLength: 1000,
@@ -366,7 +382,12 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── Google ───────────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelVeo31, Aliases: []string{"veo-3.1", "veo-3-1", "veo3.1", RunwayModelVeo},
+		ID: RunwayModelVeo31, Aliases: []string{
+			"veo-3.1", "veo-3-1", "veo3.1",
+			"veo-3.1-generate-preview", "veo-3.1-fast-generate-preview", "veo-3.1-generate-001",
+			"veo-3.0-generate-001", "veo-3.0-generate-preview",
+			RunwayModelVeo,
+		},
 		TaskType: "veo3_1", DisplayName: "Veo 3.1", TaskNamePrefix: "Veo 3_1",
 		Provider: "Google", PriceFamily: VideoPriceFamilyRunwayVeo31, Style: RunwayStyleVeo31,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -418,7 +439,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── Alibaba ──────────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelHappyWan, Aliases: []string{"happy-wan"},
+		ID: RunwayModelHappyWan, Aliases: []string{"happy-wan", "happywan-t2v", "happywan-i2v", "happywan-video"},
 		TaskType: "happywan", DisplayName: "HappyWan", TaskNamePrefix: "HappyWan",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayHappyWan, Style: RunwayStyleAlibabaRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -431,7 +452,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 5, "720p": 10, "1080p": 20},
 	},
 	{
-		ID: RunwayModelHappyWanPrime, Aliases: []string{"happywan-prime", "happy-wan-prime"},
+		ID: RunwayModelHappyWanPrime, Aliases: []string{"happywan-prime", "happy-wan-prime", "happywan-prime-t2v", "happywan-prime-i2v"},
 		TaskType: "happywan_prime", DisplayName: "HappyWan Prime", TaskNamePrefix: "HappyWan Prime",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayHappyWanPrime, Style: RunwayStyleAlibabaRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -444,7 +465,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 6.8, "720p": 14, "1080p": 28},
 	},
 	{
-		ID: RunwayModelWan30, Aliases: []string{"wan-3.0", "wan-3-0"},
+		ID: RunwayModelWan30, Aliases: []string{"wan-3.0", "wan-3-0", "wan3.0", "wan3.0-t2v", "wan3.0-i2v", "wan3.0-video", "wanx3.0-t2v", "wanx3.0-i2v"},
 		TaskType: "wan_3_0", DisplayName: "Wan 3.0", TaskNamePrefix: "Wan 3_0",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan30, Style: RunwayStyleAlibabaRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -457,7 +478,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 5, "720p": 10, "1080p": 20},
 	},
 	{
-		ID: RunwayModelWan30Prime, Aliases: []string{"wan-3.0-prime", "wan-3-0-prime"},
+		ID: RunwayModelWan30Prime, Aliases: []string{"wan-3.0-prime", "wan-3-0-prime", "wan3.0-prime", "wan3.0-pro"},
 		TaskType: "wan_3_0_prime", DisplayName: "Wan 3.0 Prime", TaskNamePrefix: "Wan 3_0 Prime",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan30Prime, Style: RunwayStyleAlibabaRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -470,7 +491,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 6.8, "720p": 14, "1080p": 28},
 	},
 	{
-		ID: RunwayModelHappyHorse10, Aliases: []string{"happyhorse-1.0", "happyhorse-1-0"},
+		ID: RunwayModelHappyHorse10, Aliases: []string{"happyhorse-1.0", "happyhorse-1-0", "happyhorse"},
 		TaskType: "happyhorse_1_0", DisplayName: "HappyHorse 1.0", TaskNamePrefix: "HappyHorse 1_0",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayHappyHorse10, Style: RunwayStyleHappyHorse,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -480,7 +501,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 15, "1080p": 30},
 	},
 	{
-		ID: RunwayModelWan26, Aliases: []string{"wan-2.6", "wan-2-6"},
+		ID: RunwayModelWan26, Aliases: []string{"wan-2.6", "wan-2-6", "wan2.6", "wan2.6-t2v", "wan2.6-i2v", "wan2.6-t2v-plus", "wan2.6-i2v-plus", "wanx2.6-t2v", "wanx2.6-i2v"},
 		TaskType: "wan_2_6", DisplayName: "Wan 2.6", TaskNamePrefix: "Wan 2_6",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan26, Style: RunwayStyleWan26,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 1500,
@@ -491,7 +512,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 10, "1080p": 15},
 	},
 	{
-		ID: RunwayModelWan26Flash, Aliases: []string{"wan-2.6-flash", "wan-2-6-flash"},
+		ID: RunwayModelWan26Flash, Aliases: []string{"wan-2.6-flash", "wan-2-6-flash", "wan2.6-flash", "wan2.6-i2v-flash", "wan2.6-i2v-turbo"},
 		TaskType: "wan_2_6_flash", DisplayName: "Wan 2.6 Flash (I2V)", TaskNamePrefix: "Wan 2_6 Flash",
 		Provider: "Alibaba", PriceFamily: VideoPriceFamilyRunwayWan26Flash, Style: RunwayStyleWan26,
 		SupportsTextToVideo: false, SupportsImageToVideo: true, MaxPromptLength: 1500,
@@ -504,7 +525,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── xAI ──────────────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelXAIVideo15, Aliases: []string{"xai-video-1.5", "runway-grok-imagine-1.5"},
+		ID: RunwayModelXAIVideo15, Aliases: []string{"xai-video-1.5", "runway-grok-imagine-1.5", "grok-imagine-video-1.5"},
 		TaskType: "xai_video_generation_1_5", DisplayName: "Grok Imagine 1.5", TaskNamePrefix: "Grok Imagine 1_5",
 		Provider: "xAI", PriceFamily: VideoPriceFamilyRunwayXAIVideo15, Style: RunwayStyleXAIVideo,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxImageReferences: 7,
@@ -515,7 +536,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 10, "720p": 16, "1080p": 29},
 	},
 	{
-		ID: RunwayModelXAIVideo15Lite, Aliases: []string{"xai-video-1.5-lite", "runway-grok-imagine-1.5-lite"},
+		ID: RunwayModelXAIVideo15Lite, Aliases: []string{"xai-video-1.5-lite", "runway-grok-imagine-1.5-lite", "grok-imagine-video-1.5-lite"},
 		TaskType: "xai_video_generation_1_5_lite", DisplayName: "Grok Imagine 1.5 Lite", TaskNamePrefix: "Grok Imagine 1_5 Lite",
 		Provider: "xAI", PriceFamily: VideoPriceFamilyRunwayXAIVideo15Lite, Style: RunwayStyleXAIVideo15Lite,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -525,7 +546,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 2, "720p": 3, "1080p": 14},
 	},
 	{
-		ID: RunwayModelXAIVideo, Aliases: []string{"xai-video", "runway-grok-imagine"},
+		ID: RunwayModelXAIVideo, Aliases: []string{"xai-video", "runway-grok-imagine", "grok-imagine-video", "grok-2-video"},
 		TaskType: "xai_video_generation", DisplayName: "Grok Imagine", TaskNamePrefix: "Grok Imagine",
 		Provider: "xAI", PriceFamily: VideoPriceFamilyRunwayXAIVideo, Style: RunwayStyleXAIVideo,
 		SupportsTextToVideo: true, SupportsImageToVideo: true, MaxPromptLength: 2500,
@@ -537,7 +558,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── MiniMax ──────────────────────────────────────────────────────────────
 	{
-		ID: RunwayModelMinimaxH3, Aliases: []string{"minimax-h3", "minimax-hailuo-3-0"},
+		ID: RunwayModelMinimaxH3, Aliases: []string{"minimax-h3", "minimax-hailuo-3-0", "minimax-hailuo-3.0", "minimax-hailuo-2.3", "minimax-hailuo-02", "hailuo-3.0", "t2v-01", "i2v-01"},
 		TaskType: "minimax_hailuo_3_0", DisplayName: "MiniMax H3", TaskNamePrefix: "MiniMax H3",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3, Style: RunwayStyleMinimaxRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -549,7 +570,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"768p": 10, "2k": 15},
 	},
 	{
-		ID: RunwayModelMinimaxH3Highspeed, Aliases: []string{"minimax-h3-highspeed"},
+		ID: RunwayModelMinimaxH3Highspeed, Aliases: []string{"minimax-h3-highspeed", "minimax-hailuo-2.3-fast", "minimax-hailuo-3.0-fast"},
 		TaskType: "minimax_h3_highspeed", DisplayName: "MiniMax H3 Highspeed", TaskNamePrefix: "MiniMax H3 Highspeed",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Highspeed, Style: RunwayStyleMinimaxRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -561,7 +582,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 4, "768p": 6},
 	},
 	{
-		ID: RunwayModelMinimaxH3Lite, Aliases: []string{"minimax-h3-lite"},
+		ID: RunwayModelMinimaxH3Lite, Aliases: []string{"minimax-h3-lite", "minimax-hailuo-3.0-lite"},
 		TaskType: "minimax_h3_lite", DisplayName: "MiniMax H3 Lite", TaskNamePrefix: "MiniMax H3 Lite",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Lite, Style: RunwayStyleMinimaxRatio,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -573,7 +594,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"480p": 3, "768p": 4},
 	},
 	{
-		ID: RunwayModelMinimaxH3Max, Aliases: []string{"minimax-h3-max"},
+		ID: RunwayModelMinimaxH3Max, Aliases: []string{"minimax-h3-max", "minimax-hailuo-3.0-max"},
 		TaskType: "minimax_h3_max", DisplayName: "MiniMax H3 Max", TaskNamePrefix: "MiniMax H3 Max",
 		Provider: "MiniMax", PriceFamily: VideoPriceFamilyRunwayMinimaxH3Max, Style: RunwayStyleMinimaxMax,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -588,7 +609,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 
 	// ── Lightricks LTX ───────────────────────────────────────────────────────
 	{
-		ID: RunwayModelLTX25Pro, Aliases: []string{"ltx-2.5-pro", "ltx-2-5-pro"},
+		ID: RunwayModelLTX25Pro, Aliases: []string{"ltx-2.5-pro", "ltx-2-5-pro", "ltx-video-2.5-pro", "ltx-2.5", "ltx-2-pro"},
 		TaskType: "ltx_2_5_pro", DisplayName: "LTX-2.5 Pro", TaskNamePrefix: "LTX-2_5 Pro",
 		Provider: "Lightricks", PriceFamily: VideoPriceFamilyRunwayLTX25Pro, Style: RunwayStyleLTX25,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -602,7 +623,7 @@ var runwayModelCatalog = []RunwayModelSpec{
 		CreditsPerSecond: map[string]float64{"720p": 12, "1080p": 17},
 	},
 	{
-		ID: RunwayModelLTX25Fast, Aliases: []string{"ltx-2.5-fast", "ltx-2-5-fast"},
+		ID: RunwayModelLTX25Fast, Aliases: []string{"ltx-2.5-fast", "ltx-2-5-fast", "ltx-video-2.5-fast", "ltx-2-fast"},
 		TaskType: "ltx_2_5_fast", DisplayName: "LTX-2.5 Fast", TaskNamePrefix: "LTX-2_5 Fast",
 		Provider: "Lightricks", PriceFamily: VideoPriceFamilyRunwayLTX25Fast, Style: RunwayStyleLTX25,
 		SupportsTextToVideo: true, SupportsImageToVideo: true,
@@ -670,13 +691,38 @@ func DefaultRunwayModelIDs() []string {
 }
 
 // LookupRunwayModelSpec resolves a model ID, alias, upstream taskType, or price family.
+// Also strips optional "models/" prefix (Google Veo style) and Ark date suffixes (e.g. -260628).
 func LookupRunwayModelSpec(model string) (RunwayModelSpec, bool) {
 	key := strings.ToLower(strings.TrimSpace(model))
+	key = strings.TrimPrefix(key, "models/")
 	if key == "" {
 		return RunwayModelSpec{}, false
 	}
-	spec, ok := runwayModelByLookup[key]
-	return spec, ok
+	if spec, ok := runwayModelByLookup[key]; ok {
+		return spec, true
+	}
+	// Strip trailing 6-digit or 8-digit version date suffix (e.g. doubao-seedance-2-5-260628).
+	if idx := strings.LastIndexByte(key, '-'); idx > 0 {
+		suffix := key[idx+1:]
+		if (len(suffix) == 6 || len(suffix) == 8) && isAllASCIIUintDigits(suffix) {
+			if spec, ok := runwayModelByLookup[key[:idx]]; ok {
+				return spec, true
+			}
+		}
+	}
+	return RunwayModelSpec{}, false
+}
+
+func isAllASCIIUintDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // LookupRunwayModelByTaskType resolves an upstream Runway taskType string to its model spec.
