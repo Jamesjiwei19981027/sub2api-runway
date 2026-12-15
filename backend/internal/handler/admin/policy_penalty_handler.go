@@ -41,6 +41,10 @@ func (h *ContentModerationHandler) UpdatePolicyPenaltyConfig(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	if err := service.ValidatePolicyPenaltyConfig(req); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 	updated, err := svc.UpdateConfig(c.Request.Context(), req)
 	if err != nil {
 		response.ErrorFrom(c, err)

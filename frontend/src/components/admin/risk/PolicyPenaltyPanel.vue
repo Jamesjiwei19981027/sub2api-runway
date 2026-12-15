@@ -502,6 +502,23 @@
         @update:page="loadEvents"
       />
     </div>
+
+    <ConfirmDialog
+      :show="pendingResetUser !== null"
+      :title="t('admin.riskControl.penalty.resetTitle')"
+      :message="
+        pendingResetUser
+          ? t('admin.riskControl.penalty.resetConfirm', {
+              user: pendingResetUser.user_email || `UID ${pendingResetUser.user_id}`,
+              count: pendingResetUser.violation_count,
+            })
+          : ''
+      "
+      :confirm-text="t('admin.riskControl.penalty.resetCount')"
+      :danger="true"
+      @confirm="confirmResetUser"
+      @cancel="pendingResetUser = null"
+    />
   </div>
 </template>
 
@@ -511,6 +528,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { policyPenaltyAPI } from '@/api/admin/policyPenalty'
 import type {
   PolicyPenaltyConfig,
@@ -552,6 +570,7 @@ const usersPageSize = 15
 const usersTotal = ref(0)
 const usersSearch = ref('')
 const resettingUserId = ref<number | null>(null)
+const pendingResetUser = ref<PolicyPenaltyUserState | null>(null)
 
 const events = ref<PolicyPenaltyEvent[]>([])
 const eventsLoading = ref(false)
@@ -582,7 +601,7 @@ function formatUSD(v: number): string {
 function formatMultiplier(v: number): string {
   const num = Number(v || 1)
   if (!Number.isFinite(num)) return '1x'
-  return Number.isInteger(num) ? `${num}x` : `${num.toFixed(1)}x`
+  return Number.isInteger(num) ? `${num}x` : `${Number(num.toFixed(2))}x`
 }
 
 function violationBadgeClass(count: number): string {
@@ -624,18 +643,29 @@ async function loadConfig() {
 }
 
 async function saveConfig() {
+  const warningThreshold = Math.round(Number(form.warning_threshold) || 0)
+  const tier1 = Number(form.tier1_multiplier)
+  const tier2 = Number(form.tier2_multiplier)
+  if (!Number.isFinite(tier1) || !Number.isFinite(tier2) || tier1 < 1 || tier2 < tier1) {
+    appStore.showError(t('admin.riskControl.penalty.tier2MustExceedTier1'))
+    return
+  }
+  const terms = customTermsText.value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (terms.length > 500) {
+    appStore.showError(t('admin.riskControl.penalty.customTermsTooMany'))
+    return
+  }
   savingConfig.value = true
   try {
-    const terms = customTermsText.value
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean)
     const updated = await policyPenaltyAPI.updateConfig({
       enabled: form.enabled,
       builtin_guard_enabled: form.builtin_guard_enabled,
-      warning_threshold: Math.max(1, Math.round(Number(form.warning_threshold) || 3)),
-      tier1_multiplier: Math.max(1, Number(form.tier1_multiplier) || 2),
-      tier2_multiplier: Math.max(1, Number(form.tier2_multiplier) || 4),
+      warning_threshold: Math.min(100, Math.max(1, warningThreshold || 3)),
+      tier1_multiplier: Math.min(20, Math.max(1, tier1)),
+      tier2_multiplier: Math.min(50, Math.max(tier1, tier2)),
       text_base_penalty_usd: Math.max(0, Number(form.text_base_penalty_usd) || 0),
       image_base_penalty_usd: Math.max(0, Number(form.image_base_penalty_usd) || 0),
       video_base_penalty_usd: Math.max(0, Number(form.video_base_penalty_usd) || 0),
@@ -690,10 +720,10 @@ async function loadEvents(page = 1) {
 
 function switchTab(tab: PanelTab) {
   activeTab.value = tab
-  if (tab === 'users' && users.value.length === 0) {
-    void loadUsers(1)
-  } else if (tab === 'events' && events.value.length === 0) {
-    void loadEvents(1)
+  if (tab === 'users') {
+    void loadUsers(usersPage.value)
+  } else if (tab === 'events') {
+    void loadEvents(eventsPage.value)
   }
 }
 
@@ -718,14 +748,14 @@ function clearEventUserFilter() {
   void loadEvents(1)
 }
 
-async function handleResetUser(row: PolicyPenaltyUserState) {
-  const confirmed = window.confirm(
-    t('admin.riskControl.penalty.resetConfirm', {
-      user: row.user_email || `UID ${row.user_id}`,
-      count: row.violation_count,
-    })
-  )
-  if (!confirmed) return
+function handleResetUser(row: PolicyPenaltyUserState) {
+  pendingResetUser.value = row
+}
+
+async function confirmResetUser() {
+  const row = pendingResetUser.value
+  if (!row) return
+  pendingResetUser.value = null
   resettingUserId.value = row.user_id
   try {
     await policyPenaltyAPI.resetUser(row.user_id)

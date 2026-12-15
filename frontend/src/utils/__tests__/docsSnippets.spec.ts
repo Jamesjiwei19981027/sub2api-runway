@@ -45,15 +45,45 @@ describe('docsSnippets', () => {
     }
   })
 
-  it('generates agent onboarding prompt pointing to /llms.txt and /v1/models', () => {
-    const zh = buildAgentOnboardingPrompt('https://dumisy.cn', 'sk-test', true)
+  it('generates agent onboarding prompt pointing to /llms.txt, /v1/models, and safety policy', () => {
+    const zh = buildAgentOnboardingPrompt('https://dumisy.cn', 'sk-test', true, {
+      enabled: true,
+      warningThreshold: 3,
+      tier1Multiplier: 2,
+      tier2Multiplier: 4,
+    })
     expect(zh).toContain('https://dumisy.cn/llms.txt')
     expect(zh).toContain('/v1/models')
     expect(zh).toContain('sk-test')
+    expect(zh).toContain('2 倍率')
+    expect(zh).toContain('4 倍率')
 
-    const en = buildAgentOnboardingPrompt('https://dumisy.cn', '', false)
+    const en = buildAgentOnboardingPrompt('https://dumisy.cn', '', false, {
+      enabled: true,
+      warningThreshold: 3,
+      tier1Multiplier: 1.5,
+      tier2Multiplier: 3.5,
+    })
     expect(en).toContain('https://dumisy.cn/llms.txt')
     expect(en).toContain('YOUR_API_KEY')
+    expect(en).toContain('1.5x')
+    expect(en).toContain('3.5x')
+  })
+
+  it('uses portable base64 and handles lowercase succeeded, cancelled, and Veo errors cleanly', () => {
+    const curlAudio = buildMultimodalSnippet('responses_audio', 'curl', 'https://dumisy.cn', '')
+    expect(curlAudio).not.toContain('base64 -w 0')
+    expect(curlAudio).toContain("tr -d '\\r\\n'")
+
+    const ltxPy = buildVideoProtocolSnippet('ltx', 'python', 'https://dumisy.cn', '')
+    expect(ltxPy).toContain('"succeeded"')
+    expect(ltxPy).toContain('"cancelled"')
+
+    const arkPy = buildVideoProtocolSnippet('ark', 'python', 'https://dumisy.cn', '')
+    expect(arkPy).toContain('"cancelled"')
+
+    const veoPy = buildVideoProtocolSnippet('veo', 'python', 'https://dumisy.cn', '')
+    expect(veoPy).toContain('st.get("error")')
   })
 
   it('generates text and image snippets', () => {

@@ -582,6 +582,14 @@ func (s *RunwayVideoService) advance(ctx context.Context, job *RunwayVideoJob) e
 		return nil
 	}
 	if job.Status == "failed" || job.Status == "cancelled" {
+		if job.Status == "failed" && (job.Failure == "content_policy_violation" || IsUpstreamContentPolicyRejection(job.Failure)) {
+			if s.settleRunwayPolicyViolation(ctx, job, "Runway 上游内容安全审核拒绝："+strings.TrimSpace(job.Failure)) {
+				return nil
+			}
+			if p := s.penaltyService(); p != nil && p.GetConfig(ctx).Enabled {
+				return fmt.Errorf("policy violation settlement retry pending for task %s", job.ID)
+			}
+		}
 		if _, err := s.gateway.usageBillingRepo.ReleaseBatchImageBalance(ctx, s.holdCommand(job, "release")); err != nil {
 			return err
 		}
@@ -606,6 +614,10 @@ func (s *RunwayVideoService) advance(ctx context.Context, job *RunwayVideoJob) e
 			if task.Status == "failed" && IsUpstreamContentPolicyRejection(task.FailureReason) {
 				if s.settleRunwayPolicyViolation(ctx, job, "Runway 上游内容安全审核拒绝："+strings.TrimSpace(task.FailureReason)) {
 					return nil
+				}
+				job.Failure = strings.TrimSpace(task.FailureReason)
+				if p := s.penaltyService(); p != nil && p.GetConfig(ctx).Enabled {
+					return fmt.Errorf("policy violation settlement retry pending for task %s", job.ID)
 				}
 			}
 			if strings.TrimSpace(task.FailureReason) != "" {

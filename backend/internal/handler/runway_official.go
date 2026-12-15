@@ -216,7 +216,7 @@ func (h *OpenAIGatewayHandler) runwayTasksWithProtocol(c *gin.Context, opts serv
 		moderationBody := service.GrokMediaRequestInfo{Model: parsed.Model, Prompt: parsed.Prompt}.ModerationBody()
 		decision := h.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, parsed.Model, moderationBody)
 		if decision != nil && !decision.AllowNextStage {
-			h.openAISecurityAuditError(c, decision)
+			h.writeOfficialVideoError(c, opts.Protocol, securityAuditStatus(decision), securityAuditErrorCode(decision), securityAuditMessage(decision))
 			return
 		}
 		streamStarted := false

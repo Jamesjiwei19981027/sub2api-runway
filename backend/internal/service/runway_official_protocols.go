@@ -731,6 +731,9 @@ func extractGoogleVeoImage(val gjson.Result) (string, bool) {
 			if mimeType == "" {
 				mimeType = sniffImageMIMETypeFromBase64(b64)
 			}
+			if mimeType == "" {
+				mimeType = "image/jpeg"
+			}
 			if strings.HasPrefix(strings.ToLower(b64), "data:") {
 				return b64, true
 			}

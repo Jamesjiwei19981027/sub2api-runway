@@ -24,21 +24,47 @@ function cleanKey(apiKey: string): string {
   return trimmed || 'YOUR_API_KEY'
 }
 
-export function buildAgentOnboardingPrompt(baseUrl: string, apiKey: string, isZh: boolean): string {
+export interface AgentPromptPolicyHints {
+  enabled?: boolean
+  warningThreshold?: number
+  tier1Multiplier?: number
+  tier2Multiplier?: number
+}
+
+function fmtMult(v: number): string {
+  return Number.isInteger(v) ? `${v}` : `${Number(v.toFixed(2))}`
+}
+
+export function buildAgentOnboardingPrompt(
+  baseUrl: string,
+  apiKey: string,
+  isZh: boolean,
+  policy?: AgentPromptPolicyHints
+): string {
   const base = cleanBase(baseUrl)
   const key = cleanKey(apiKey)
+  const policyEnabled = policy?.enabled ?? true
+  const threshold = policy?.warningThreshold ?? 3
+  const t1 = fmtMult(policy?.tier1Multiplier ?? 2)
+  const t2 = fmtMult(policy?.tier2Multiplier ?? 4)
   if (isZh) {
-    return [
+    const lines = [
       `请先阅读本平台的完整开发者与 Agent 接入文档：${base}/llms.txt`,
       `网关 Base URL：${base}`,
       `API Key：${key}`,
       `调用规则：`,
       `1. 先调用 GET ${base}/v1/models 确认当前 Key 实际可用的模型 ID；`,
       `2. 视频生成直接使用对应厂商官方原生接口（HappyWan/Wan 走 /api/v1/services/aigc/video-generation/video-synthesis 或 /api/v1/videos/tasks；Seedance 走 /api/v3/contents/generations/tasks；Kling 走 /v1/videos/text2video 或 image2video；MiniMax 走 /v1/video_generation；Veo 走 /v1beta/models/{model}:predictLongRunning；LTX 走 /v1/text-to-video；统一接口走 /v1/videos），轮询完成后下载 MP4；`,
-      `3. 音频理解（MP3/WAV）与视频抽帧理解推荐优先使用模型 gpt-6.3-astra，支持 /v1/responses 与 /v1/chat/completions（流式/非流式均支持）。`,
-    ].join('\n')
+      `3. 音频理解（MP3/WAV）与视频抽帧理解推荐优先使用模型 gpt-6.3-astra，支持 /v1/responses 与 /v1/chat/completions（流式/非流式均支持）；`,
+    ]
+    if (policyEnabled) {
+      lines.push(
+        `4. 内容安全红线（务必遵守）：严禁提交露骨色情/NSFW、越狱破限或违法内容。第 1~${threshold} 次违规按 ${t1} 倍率扣费且不退款（第 ${threshold} 次发邮箱警告），第 ${threshold + 1} 次及以上按 ${t2} 倍率扣费且不退款；正常合规请求因上游故障失败照常全额退款。`
+      )
+    }
+    return lines.join('\n')
   }
-  return [
+  const lines = [
     `Read the full gateway API specification first: ${base}/llms.txt`,
     `Gateway Base URL: ${base}`,
     `API Key: ${key}`,
@@ -46,7 +72,13 @@ export function buildAgentOnboardingPrompt(baseUrl: string, apiKey: string, isZh
     `1. Always call GET ${base}/v1/models first to confirm the exact model IDs bound to this key.`,
     `2. For video generation, call the vendor's native official endpoint directly (DashScope/HappyWan: /api/v1/services/aigc/video-generation/video-synthesis or /api/v1/videos/tasks; Volcengine Ark/Seedance: /api/v3/contents/generations/tasks; Kling: /v1/videos/text2video or image2video; MiniMax: /v1/video_generation; Google Veo: /v1beta/models/{model}:predictLongRunning; LTX: /v1/text-to-video; Unified: /v1/videos), then poll and download the MP4.`,
     `3. For audio (MP3/WAV) and video frame understanding, use gpt-6.3-astra on /v1/responses or /v1/chat/completions (streaming and non-streaming).`,
-  ].join('\n')
+  ]
+  if (policyEnabled) {
+    lines.push(
+      `4. Content Safety Policy (MUST FOLLOW): Do NOT submit explicit NSFW/pornography, jailbreak prompts, or illegal content. Strikes 1-${threshold} are billed at ${t1}x (non-refundable, warning email on #${threshold}); strike #${threshold + 1}+ is billed at ${t2}x (non-refundable). Compliant requests failing due to upstream outages remain 100% refunded.`
+    )
+  }
+  return lines.join('\n')
 }
 
 export function buildModelsDiscoverySnippet(baseUrl: string, apiKey: string): string {
@@ -219,7 +251,7 @@ while True:
     if st.get("status") == "succeeded":
         print("完成:", st["content"]["video_url"])
         break
-    if st.get("status") in ("failed", "canceled"):
+    if st.get("status") in ("failed", "canceled", "cancelled"):
         raise RuntimeError(st)
     time.sleep(6)`
       }
@@ -244,7 +276,7 @@ for (;;) {
     console.log("video_url:", st.content.video_url);
     break;
   }
-  if (["failed", "canceled"].includes(st.status)) throw new Error(JSON.stringify(st));
+  if (["failed", "canceled", "cancelled"].includes(st.status)) throw new Error(JSON.stringify(st));
   await new Promise((r) => setTimeout(r, 6000));
 }`
 
@@ -451,6 +483,8 @@ op_name = r.json()["name"]  # operations/<task_id>
 while True:
     st = requests.get(f"{BASE}/v1beta/{op_name}", headers=HEADERS, timeout=30).json()
     if st.get("done"):
+        if st.get("error"):
+            raise RuntimeError(st["error"])
         samples = st["response"]["generateVideoResponse"]["generatedSamples"]
         print("完成:", samples[0]["video"]["uri"])
         break
@@ -471,6 +505,7 @@ const op = await fetch(\`\${BASE}/v1beta/models/veo-3.1-generate-preview:predict
 for (;;) {
   const st = await fetch(\`\${BASE}/v1beta/\${op.name}\`, { headers }).then((r) => r.json());
   if (st.done) {
+    if (st.error) throw new Error(JSON.stringify(st.error));
     console.log("uri:", st.response.generateVideoResponse.generatedSamples[0].video.uri);
     break;
   }
@@ -520,10 +555,11 @@ task_id = r.json()["id"]
 
 while True:
     st = requests.get(f"{BASE}/v1/tasks/{task_id}", headers=HEADERS, timeout=30).json()
-    if st.get("status") in ("completed", "SUCCEEDED"):
+    status = str(st.get("status", "")).lower()
+    if status in ("completed", "succeeded"):
         print("完成:", st.get("video_url") or st["outputs"][0]["url"])
         break
-    if st.get("status") in ("failed", "FAILED"):
+    if status in ("failed", "canceled", "cancelled"):
         raise RuntimeError(st)
     time.sleep(6)`
       }
@@ -545,11 +581,12 @@ const task = await fetch(\`\${BASE}/v1/text-to-video\`, {
 
 for (;;) {
   const st = await fetch(\`\${BASE}/v1/tasks/\${task.id}\`, { headers }).then((r) => r.json());
-  if (["completed", "SUCCEEDED"].includes(st.status)) {
+  const status = String(st.status || "").toLowerCase();
+  if (["completed", "succeeded"].includes(status)) {
     console.log("video_url:", st.video_url || st.outputs?.[0]?.url);
     break;
   }
-  if (["failed", "FAILED"].includes(st.status)) throw new Error(JSON.stringify(st));
+  if (["failed", "canceled", "cancelled"].includes(status)) throw new Error(JSON.stringify(st));
   await new Promise((r) => setTimeout(r, 6000));
 }`
 
@@ -610,7 +647,7 @@ while True:
             f.write(mp4.content)
         print("已下载 output.mp4")
         break
-    if st.get("status") in ("failed", "canceled"):
+    if st.get("status") in ("failed", "canceled", "cancelled"):
         raise RuntimeError(st)
     time.sleep(6)`
       }
@@ -640,7 +677,7 @@ for (;;) {
     console.log("Saved output.mp4");
     break;
   }
-  if (["failed", "canceled"].includes(st.status)) throw new Error(JSON.stringify(st));
+  if (["failed", "canceled", "cancelled"].includes(st.status)) throw new Error(JSON.stringify(st));
   await new Promise((r) => setTimeout(r, 6000));
 }`
   }
@@ -659,7 +696,7 @@ export function buildMultimodalSnippet(
     case 'responses_audio':
       if (lang === 'curl') {
         return `# Responses 音频理解（MP3 / WAV，支持 stream: true 流式输出）
-AUDIO_B64=$(base64 -w 0 sample.mp3)
+AUDIO_B64=$(base64 < sample.mp3 | tr -d '\\r\\n')
 curl -N -X POST "${base}/v1/responses" \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
@@ -705,7 +742,7 @@ for line in resp.iter_lines(decode_unicode=True):
     case 'chat_audio':
       if (lang === 'curl') {
         return `# Chat Completions 音频理解（标准 OpenAI input_audio 格式，自动兼容流式与非流式）
-AUDIO_B64=$(base64 -w 0 sample.mp3)
+AUDIO_B64=$(base64 < sample.mp3 | tr -d '\\r\\n')
 curl -N -X POST "${base}/v1/chat/completions" \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
@@ -751,7 +788,7 @@ for line in resp.iter_lines(decode_unicode=True):
     case 'responses_video':
       if (lang === 'curl') {
         return `# Responses 视频抽帧理解（直接传 video_url，网关自动均匀抽帧；也支持客户端自行预抽帧传多张 input_image）
-VIDEO_B64=$(base64 -w 0 demo.mp4)
+VIDEO_B64=$(base64 < demo.mp4 | tr -d '\\r\\n')
 curl -N -X POST "${base}/v1/responses" \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\

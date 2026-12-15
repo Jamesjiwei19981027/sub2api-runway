@@ -34,6 +34,8 @@ const (
 	multimodalMaxVideoFrames      = 12
 	multimodalFFmpegTimeout       = 25 * time.Second
 	multimodalMaxExtractedFramePX = 1024
+	multimodalMaxGIFPixels        = 16_000_000 // 16 MP cap to prevent GIF decompression OOM bombs
+	multimodalMaxGIFFrames        = 2000
 )
 
 // MultimodalMediaError represents a client-facing validation or processing error
@@ -420,7 +422,7 @@ func extractVideoKeyframesJPEG(ctx context.Context, videoBytes []byte, contentTy
 
 	durationSec := probeVideoDurationSeconds(execCtx, inPath)
 	fps := reqFPS
-	if fps <= 0 {
+	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps <= 0 {
 		if durationSec > 0.2 {
 			fps = float64(maxFrames) / durationSec
 			if fps > 2.0 {
@@ -432,6 +434,13 @@ func extractVideoKeyframesJPEG(ctx context.Context, videoBytes []byte, contentTy
 		} else {
 			fps = 1.0
 		}
+	} else {
+		if fps > 4.0 {
+			fps = 4.0
+		}
+		if fps < 0.05 {
+			fps = 0.05
+		}
 	}
 
 	outPattern := filepath.Join(tmpDir, "frame_%03d.jpg")
@@ -439,8 +448,10 @@ func extractVideoKeyframesJPEG(ctx context.Context, videoBytes []byte, contentTy
 	cmd := exec.CommandContext(
 		execCtx,
 		ffmpegPath,
+		"-nostdin",
 		"-hide_banner",
 		"-loglevel", "error",
+		"-protocol_whitelist", "file",
 		"-y",
 		"-i", inPath,
 		"-vf", vf,
@@ -455,8 +466,10 @@ func extractVideoKeyframesJPEG(ctx context.Context, videoBytes []byte, contentTy
 		fallbackCmd := exec.CommandContext(
 			execCtx,
 			ffmpegPath,
+			"-nostdin",
 			"-hide_banner",
 			"-loglevel", "error",
+			"-protocol_whitelist", "file",
 			"-y",
 			"-i", inPath,
 			"-vf", fmt.Sprintf("scale='min(%d,iw)':-2", multimodalMaxExtractedFramePX),
@@ -530,6 +543,9 @@ func extractGIFFramesJPEG(data []byte, maxFrames int) ([][]byte, float64, error)
 	if total == 0 {
 		return nil, 0, &MultimodalMediaError{Message: "GIF contains no frames"}
 	}
+	if total > multimodalMaxGIFFrames {
+		return nil, 0, &MultimodalMediaError{Message: fmt.Sprintf("GIF frame count exceeds %d limit", multimodalMaxGIFFrames)}
+	}
 	var totalDelayCentis int
 	for _, d := range decoded.Delay {
 		totalDelayCentis += d
@@ -545,6 +561,9 @@ func extractGIFFramesJPEG(data []byte, maxFrames int) ([][]byte, float64, error)
 	bounds := decoded.Image[0].Bounds()
 	if decoded.Config.Width > 0 && decoded.Config.Height > 0 {
 		bounds = image.Rect(0, 0, decoded.Config.Width, decoded.Config.Height)
+	}
+	if bounds.Dx() <= 0 || bounds.Dy() <= 0 || int64(bounds.Dx())*int64(bounds.Dy()) > multimodalMaxGIFPixels {
+		return nil, 0, &MultimodalMediaError{Message: "GIF dimensions exceed maximum safe pixel limit"}
 	}
 	canvas := image.NewRGBA(bounds)
 	frames := make([][]byte, 0, len(indices))
@@ -660,6 +679,7 @@ func fetchPublicMultimodalMedia(ctx context.Context, rawURL string, maxBytes int
 			return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0].IP.String(), p))
 		},
 	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   multimodalMediaFetchTimeout,
 		Transport: transport,
@@ -695,9 +715,20 @@ func fetchPublicMultimodalMedia(ctx context.Context, rawURL string, maxBytes int
 	return data, resp.Header.Get("Content-Type"), nil
 }
 
+var cgnatMultimodalCIDR = func() *net.IPNet {
+	_, cidr, _ := net.ParseCIDR("100.64.0.0/10")
+	return cidr
+}()
+
 func isBlockedMultimodalIP(ip net.IP) bool {
 	if ip == nil {
 		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		if cgnatMultimodalCIDR != nil && cgnatMultimodalCIDR.Contains(ip) {
+			return true
+		}
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }

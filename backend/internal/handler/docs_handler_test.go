@@ -69,4 +69,32 @@ func TestDocsHandlers_LLMsTxtAndCatalog(t *testing.T) {
 	require.Equal(t, len(service.AllRunwayModelSpecs()), envelope.Data.VideoModelCount)
 	require.Len(t, envelope.Data.VideoModels, len(service.AllRunwayModelSpecs()))
 	require.Len(t, envelope.Data.VideoProtocols, 7)
+	require.True(t, envelope.Data.ContentPolicy.Enabled)
+	require.Equal(t, 3, envelope.Data.ContentPolicy.WarningThreshold)
+	require.InDelta(t, 2.0, envelope.Data.ContentPolicy.Tier1Multiplier, 1e-9)
+	require.InDelta(t, 4.0, envelope.Data.ContentPolicy.Tier2Multiplier, 1e-9)
+
+	// 4. Fractional multipliers & disabled state reflect accurately in /llms.txt (no %.0f rounding)
+	penaltySvc := service.NewPolicyPenaltyService(nil, nil, nil, nil, nil, nil)
+	prev := service.DefaultPolicyPenaltyService()
+	service.SetDefaultPolicyPenaltyService(penaltySvc)
+	defer service.SetDefaultPolicyPenaltyService(prev)
+
+	_, err := penaltySvc.UpdateConfig(req.Context(), service.PolicyPenaltyConfig{
+		Enabled:             true,
+		BuiltinGuardEnabled: true,
+		WarningThreshold:    4,
+		Tier1Multiplier:     1.5,
+		Tier2Multiplier:     3.5,
+		TextBasePenaltyUSD:  0.15,
+		ImageBasePenaltyUSD: 0.25,
+		VideoBasePenaltyUSD: 0.50,
+		SendWarningEmail:    true,
+	})
+	require.NoError(t, err)
+	mdCustom := BuildAgentDocsMarkdown("https://dumisy.cn")
+	require.Contains(t, mdCustom, "1.5x")
+	require.Contains(t, mdCustom, "3.5x")
+	require.Contains(t, mdCustom, "Violation #4")
+	require.Contains(t, mdCustom, "Violation #5")
 }

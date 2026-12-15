@@ -37,6 +37,10 @@ CREATE INDEX IF NOT EXISTS idx_policy_penalty_events_user_created
 CREATE INDEX IF NOT EXISTS idx_policy_penalty_events_created
     ON user_policy_penalty_events (created_at DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_penalty_events_dedupe
+    ON user_policy_penalty_events (user_id, source, request_id)
+    WHERE request_id <> '';
+
 -- 幂等初始化平台内容安全边界与违规破限阶梯扣费公告（全站用户可见）
 INSERT INTO announcements (title, content, status, notify_mode, targeting, created_at, updated_at)
 SELECT
@@ -50,7 +54,8 @@ SELECT
     E'平台前置内容审计拦截，以及上游模型（如 Runway / OpenAI / Anthropic / Gemini）因安全审核拒绝的任务，**将合并累计至您的账号违规次数**：\n' ||
     E'- **第 1 ~ 3 次触发破限/违规**：当次请求按 **2 倍率** 扣费，且 **不予退款**；\n' ||
     E'- **累计达到第 3 次**：系统将自动向您的 **账号绑定邮箱发送正式警告邮件**；\n' ||
-    E'- **超过 3 次（第 4 次及以上）**：后续每次触发破限/违规均按 **4 倍率** 扣费，且 **不予退款**。\n\n' ||
+    E'- **超过 3 次（第 4 次及以上）**：后续每次触发破限/违规均按 **4 倍率** 扣费，且 **不予退款**；\n' ||
+    E'- 计费基准：视频请求按当前视频请求真实预估费用计费；文本/生图前置拦截基准分别为 **$0.10 / $0.20**（再乘以 2 倍或 4 倍）。\n\n' ||
     E'> 说明：正常合规请求若因上游网络抖动、超时或系统故障导致失败，系统仍将照常**全额自动退款**，绝不计入违规次数。请规范使用 API，共同维护稳定环境。',
     'active',
     'popup',

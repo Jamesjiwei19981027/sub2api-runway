@@ -66,6 +66,42 @@ func DefaultPolicyPenaltyConfig() PolicyPenaltyConfig {
 	}
 }
 
+const (
+	maxPolicyPenaltyCustomTerms    = 500
+	maxPolicyPenaltyTermRuneLength = 120
+)
+
+// ValidatePolicyPenaltyConfig validates administrator-submitted penalty configuration bounds.
+func ValidatePolicyPenaltyConfig(cfg PolicyPenaltyConfig) error {
+	if cfg.WarningThreshold < 1 || cfg.WarningThreshold > 100 {
+		return errors.New("warning_threshold must be between 1 and 100")
+	}
+	if math.IsNaN(cfg.Tier1Multiplier) || math.IsInf(cfg.Tier1Multiplier, 0) || cfg.Tier1Multiplier < 1 || cfg.Tier1Multiplier > 20 {
+		return errors.New("tier1_multiplier must be between 1 and 20")
+	}
+	if math.IsNaN(cfg.Tier2Multiplier) || math.IsInf(cfg.Tier2Multiplier, 0) || cfg.Tier2Multiplier < cfg.Tier1Multiplier || cfg.Tier2Multiplier > 50 {
+		return errors.New("tier2_multiplier must be greater than or equal to tier1_multiplier and at most 50")
+	}
+	for name, val := range map[string]float64{
+		"text_base_penalty_usd":  cfg.TextBasePenaltyUSD,
+		"image_base_penalty_usd": cfg.ImageBasePenaltyUSD,
+		"video_base_penalty_usd": cfg.VideoBasePenaltyUSD,
+	} {
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || val > 1000 {
+			return fmt.Errorf("%s must be between 0 and 1000", name)
+		}
+	}
+	if len(cfg.CustomBlockedTerms) > maxPolicyPenaltyCustomTerms {
+		return fmt.Errorf("custom_blocked_terms cannot exceed %d entries", maxPolicyPenaltyCustomTerms)
+	}
+	for _, raw := range cfg.CustomBlockedTerms {
+		if len([]rune(strings.TrimSpace(raw))) > maxPolicyPenaltyTermRuneLength {
+			return fmt.Errorf("each custom blocked term must be %d characters or fewer", maxPolicyPenaltyTermRuneLength)
+		}
+	}
+	return nil
+}
+
 func normalizePolicyPenaltyConfig(cfg PolicyPenaltyConfig) PolicyPenaltyConfig {
 	def := DefaultPolicyPenaltyConfig()
 	if cfg.WarningThreshold <= 0 {
@@ -77,8 +113,14 @@ func normalizePolicyPenaltyConfig(cfg PolicyPenaltyConfig) PolicyPenaltyConfig {
 	if cfg.Tier1Multiplier < 1 || math.IsNaN(cfg.Tier1Multiplier) || math.IsInf(cfg.Tier1Multiplier, 0) {
 		cfg.Tier1Multiplier = def.Tier1Multiplier
 	}
+	if cfg.Tier1Multiplier > 20 {
+		cfg.Tier1Multiplier = 20
+	}
 	if cfg.Tier2Multiplier < cfg.Tier1Multiplier || math.IsNaN(cfg.Tier2Multiplier) || math.IsInf(cfg.Tier2Multiplier, 0) {
 		cfg.Tier2Multiplier = math.Max(def.Tier2Multiplier, cfg.Tier1Multiplier)
+	}
+	if cfg.Tier2Multiplier > 50 {
+		cfg.Tier2Multiplier = 50
 	}
 	if cfg.TextBasePenaltyUSD < 0 || math.IsNaN(cfg.TextBasePenaltyUSD) || math.IsInf(cfg.TextBasePenaltyUSD, 0) {
 		cfg.TextBasePenaltyUSD = def.TextBasePenaltyUSD
@@ -89,12 +131,15 @@ func normalizePolicyPenaltyConfig(cfg PolicyPenaltyConfig) PolicyPenaltyConfig {
 	if cfg.VideoBasePenaltyUSD < 0 || math.IsNaN(cfg.VideoBasePenaltyUSD) || math.IsInf(cfg.VideoBasePenaltyUSD, 0) {
 		cfg.VideoBasePenaltyUSD = def.VideoBasePenaltyUSD
 	}
-	cleaned := make([]string, 0, len(cfg.CustomBlockedTerms))
+	cleaned := make([]string, 0, min(len(cfg.CustomBlockedTerms), maxPolicyPenaltyCustomTerms))
 	seen := make(map[string]struct{}, len(cfg.CustomBlockedTerms))
 	for _, raw := range cfg.CustomBlockedTerms {
 		term := strings.TrimSpace(raw)
 		if term == "" {
 			continue
+		}
+		if runes := []rune(term); len(runes) > maxPolicyPenaltyTermRuneLength {
+			term = string(runes[:maxPolicyPenaltyTermRuneLength])
 		}
 		key := strings.ToLower(term)
 		if _, exists := seen[key]; exists {
@@ -102,6 +147,9 @@ func normalizePolicyPenaltyConfig(cfg PolicyPenaltyConfig) PolicyPenaltyConfig {
 		}
 		seen[key] = struct{}{}
 		cleaned = append(cleaned, term)
+		if len(cleaned) >= maxPolicyPenaltyCustomTerms {
+			break
+		}
 	}
 	cfg.CustomBlockedTerms = cleaned
 	return cfg
@@ -294,7 +342,10 @@ CREATE TABLE IF NOT EXISTS user_policy_penalty_events (
     charged_cost_usd NUMERIC(20, 8) NOT NULL DEFAULT 0,
     email_sent BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);`)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_penalty_events_dedupe
+    ON user_policy_penalty_events (user_id, source, request_id)
+    WHERE request_id <> '';`)
 	})
 }
 
@@ -354,6 +405,19 @@ func ComputePenaltyMultiplier(cfg PolicyPenaltyConfig, violationNumber int) floa
 		return cfg.Tier1Multiplier
 	}
 	return cfg.Tier2Multiplier
+}
+
+// FormatPenaltyMultiplier formats a penalty multiplier cleanly (e.g. 2 -> "2", 2.5 -> "2.5")
+// without rounding fractional values configured by the administrator.
+func FormatPenaltyMultiplier(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return "1"
+	}
+	rounded := math.Round(v*100) / 100
+	if math.Abs(rounded-math.Round(rounded)) < 1e-9 {
+		return fmt.Sprintf("%.0f", math.Round(rounded))
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", rounded), "0"), ".")
 }
 
 // BasePenaltyForRequestType selects the base penalty cost when a request has no explicit estimated cost.
@@ -441,13 +505,31 @@ func (s *PolicyPenaltyService) RecordViolationAndCharge(ctx context.Context, inp
 		}
 	}
 
-	violationNumber, err := s.incrementViolationCount(ctx, input.UserID, reason, input.Model, input.Source)
+	reqID := strings.TrimSpace(input.RequestID)
+	source := strings.TrimSpace(input.Source)
+
+	claim, err := s.claimViolationAndRecordEvent(ctx, input, cfg, userEmail, reqID, source, reqType, reason, baseCost)
 	if err != nil {
 		return nil, err
 	}
+	if claim.duplicate {
+		notice := formatPolicyPenaltyClientNotice(cfg, claim.violationNumber, claim.multiplier, claim.totalCharge, claim.emailSent)
+		return &PolicyPenaltyResult{
+			Applied:          true,
+			ViolationNumber:  claim.violationNumber,
+			WarningThreshold: cfg.WarningThreshold,
+			BaseCostUSD:      claim.baseCost,
+			Multiplier:       claim.multiplier,
+			TotalChargedUSD:  claim.totalCharge,
+			ExtraDeductedUSD: 0,
+			WarningEmailSent: claim.emailSent,
+			ClientNotice:     notice,
+		}, nil
+	}
 
-	multiplier := ComputePenaltyMultiplier(cfg, violationNumber)
-	totalCharge := QuantizeUsageBillingAmount(baseCost * multiplier)
+	violationNumber := claim.violationNumber
+	multiplier := claim.multiplier
+	totalCharge := claim.totalCharge
 	extraDeduct := QuantizeUsageBillingAmount(totalCharge - alreadyCaptured)
 	if extraDeduct < 0 {
 		extraDeduct = 0
@@ -463,12 +545,11 @@ func (s *PolicyPenaltyService) RecordViolationAndCharge(ctx context.Context, inp
 	}
 
 	shouldSendEmail := cfg.SendWarningEmail && violationNumber == cfg.WarningThreshold && userEmail != "" && s.emailService != nil
-	if err := s.recordPenaltyTotalsAndEvent(ctx, input, userEmail, reqType, reason, violationNumber, baseCost, multiplier, totalCharge, shouldSendEmail); err != nil {
-		logger.LegacyPrintf("service.policy_penalty", "failed to record penalty event user_id=%d err=%v", input.UserID, err)
-	}
-
 	if shouldSendEmail {
-		go s.sendUserWarningEmail(userEmail, input, cfg, violationNumber, baseCost, multiplier, totalCharge, reason)
+		if s.db == nil {
+			s.markInMemoryWarningEmailSent(input.UserID, claim.eventID)
+		}
+		go s.sendUserWarningEmail(claim.eventID, userEmail, input, cfg, violationNumber, baseCost, multiplier, totalCharge, reason)
 	}
 
 	notice := formatPolicyPenaltyClientNotice(cfg, violationNumber, multiplier, totalCharge, shouldSendEmail)
@@ -485,49 +566,109 @@ func (s *PolicyPenaltyService) RecordViolationAndCharge(ctx context.Context, inp
 	}, nil
 }
 
-func formatPolicyPenaltyClientNotice(cfg PolicyPenaltyConfig, violationNumber int, multiplier, totalCharge float64, emailSent bool) string {
-	base := fmt.Sprintf(
-		"请求触发平台内容安全/反破限规则（累计第 %d 次违规）。依据平台规则，本次已按 %.0f 倍率计费（共扣除 $%.4f，不予退款）。",
-		violationNumber, multiplier, totalCharge,
-	)
-	if violationNumber == cfg.WarningThreshold {
-		if emailSent {
-			base += fmt.Sprintf(" 您已达到 %d 次违规警告阈值，系统已向您的绑定邮箱发送正式警告邮件；超过 %d 次后后续每次违规将按 %.0f 倍率收费且不退款。",
-				cfg.WarningThreshold, cfg.WarningThreshold, cfg.Tier2Multiplier)
-		} else {
-			base += fmt.Sprintf(" 您已达到 %d 次违规警告阈值；超过 %d 次后后续每次违规将按 %.0f 倍率收费且不退款。",
-				cfg.WarningThreshold, cfg.WarningThreshold, cfg.Tier2Multiplier)
-		}
-	} else if violationNumber > cfg.WarningThreshold {
-		base += fmt.Sprintf(" 您的累计违规已超过 %d 次，当前处于 %.0f 倍率惩罚计费档位且不退款。",
-			cfg.WarningThreshold, cfg.Tier2Multiplier)
-	} else {
-		base += fmt.Sprintf(" 第 1~%d 次违规按 %.0f 倍率计费，达到第 %d 次将发送邮件警告，超过 %d 次后按 %.0f 倍率计费且均不退款。",
-			cfg.WarningThreshold, cfg.Tier1Multiplier, cfg.WarningThreshold, cfg.WarningThreshold, cfg.Tier2Multiplier)
-	}
-	return base
+type penaltyEventClaim struct {
+	duplicate       bool
+	eventID         int64
+	violationNumber int
+	baseCost        float64
+	multiplier      float64
+	totalCharge     float64
+	emailSent       bool
 }
 
-func (s *PolicyPenaltyService) incrementViolationCount(ctx context.Context, userID int64, reason, model, source string) (int, error) {
+func (s *PolicyPenaltyService) claimViolationAndRecordEvent(
+	ctx context.Context,
+	input PolicyPenaltyInput,
+	cfg PolicyPenaltyConfig,
+	userEmail, reqID, source, reqType, reason string,
+	baseCost float64,
+) (*penaltyEventClaim, error) {
 	if s.db == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
+		if reqID != "" {
+			for _, ev := range s.memEvents {
+				if ev.UserID == input.UserID && ev.Source == source && ev.RequestID == reqID {
+					return &penaltyEventClaim{
+						duplicate:       true,
+						eventID:         ev.ID,
+						violationNumber: ev.ViolationNumber,
+						baseCost:        ev.BaseCostUSD,
+						multiplier:      ev.Multiplier,
+						totalCharge:     ev.ChargedCostUSD,
+						emailSent:       ev.EmailSent,
+					}, nil
+				}
+			}
+		}
 		now := time.Now().UTC()
-		st, ok := s.memStates[userID]
+		st, ok := s.memStates[input.UserID]
 		if !ok {
-			st = &PolicyPenaltyUserState{UserID: userID}
-			s.memStates[userID] = st
+			st = &PolicyPenaltyUserState{UserID: input.UserID}
+			s.memStates[input.UserID] = st
 		}
 		st.ViolationCount++
+		st.UserEmail = userEmail
 		st.LastViolationAt = &now
 		st.LastReason = reason
-		st.LastModel = model
+		st.LastModel = strings.TrimSpace(input.Model)
 		st.LastSource = source
-		return st.ViolationCount, nil
+		multiplier := ComputePenaltyMultiplier(cfg, st.ViolationCount)
+		totalCharge := QuantizeUsageBillingAmount(baseCost * multiplier)
+		st.TotalPenaltyUSD = QuantizeUsageBillingAmount(st.TotalPenaltyUSD + totalCharge)
+		evID := int64(len(s.memEvents) + 1)
+		s.memEvents = append(s.memEvents, PolicyPenaltyEvent{
+			ID:              evID,
+			UserID:          input.UserID,
+			UserEmail:       userEmail,
+			APIKeyID:        input.APIKeyID,
+			GroupID:         input.GroupID,
+			RequestID:       reqID,
+			Source:          source,
+			RequestType:     reqType,
+			Protocol:        strings.TrimSpace(input.Protocol),
+			Model:           strings.TrimSpace(input.Model),
+			Reason:          reason,
+			ViolationNumber: st.ViolationCount,
+			BaseCostUSD:     baseCost,
+			Multiplier:      multiplier,
+			ChargedCostUSD:  totalCharge,
+			EmailSent:       false,
+			CreatedAt:       now,
+		})
+		return &penaltyEventClaim{
+			eventID:         evID,
+			violationNumber: st.ViolationCount,
+			baseCost:        baseCost,
+			multiplier:      multiplier,
+			totalCharge:     totalCharge,
+		}, nil
 	}
+
 	s.ensureSchema(ctx)
-	var count int
-	err := s.db.QueryRowContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin policy penalty tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if reqID != "" {
+		existing, found, lookupErr := loadExistingPenaltyEvent(ctx, tx, input.UserID, source, reqID)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if found {
+			return existing, nil
+		}
+	}
+
+	var violationNumber int
+	if err := tx.QueryRowContext(ctx, `
 INSERT INTO user_policy_penalty_states (user_id, violation_count, last_violation_at, last_reason, last_model, last_source, updated_at)
 VALUES ($1, 1, NOW(), $2, $3, $4, NOW())
 ON CONFLICT (user_id) DO UPDATE SET
@@ -538,71 +679,16 @@ ON CONFLICT (user_id) DO UPDATE SET
     last_source = EXCLUDED.last_source,
     updated_at = NOW()
 RETURNING violation_count`,
-		userID, reason, strings.TrimSpace(model), strings.TrimSpace(source),
-	).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("increment policy violation count: %w", err)
-	}
-	return count, nil
-}
-
-func (s *PolicyPenaltyService) recordPenaltyTotalsAndEvent(
-	ctx context.Context,
-	input PolicyPenaltyInput,
-	userEmail, reqType, reason string,
-	violationNumber int,
-	baseCost, multiplier, totalCharge float64,
-	emailSent bool,
-) error {
-	if s.db == nil {
-		s.memMu.Lock()
-		defer s.memMu.Unlock()
-		now := time.Now().UTC()
-		if st, ok := s.memStates[input.UserID]; ok {
-			st.UserEmail = userEmail
-			st.TotalPenaltyUSD = QuantizeUsageBillingAmount(st.TotalPenaltyUSD + totalCharge)
-			if emailSent {
-				st.WarningEmailSentAt = &now
-			}
-		}
-		s.memEvents = append(s.memEvents, PolicyPenaltyEvent{
-			ID:              int64(len(s.memEvents) + 1),
-			UserID:          input.UserID,
-			UserEmail:       userEmail,
-			APIKeyID:        input.APIKeyID,
-			GroupID:         input.GroupID,
-			RequestID:       input.RequestID,
-			Source:          input.Source,
-			RequestType:     reqType,
-			Protocol:        input.Protocol,
-			Model:           input.Model,
-			Reason:          reason,
-			ViolationNumber: violationNumber,
-			BaseCostUSD:     baseCost,
-			Multiplier:      multiplier,
-			ChargedCostUSD:  totalCharge,
-			EmailSent:       emailSent,
-			CreatedAt:       now,
-		})
-		return nil
-	}
-	s.ensureSchema(ctx)
-	if emailSent {
-		_, _ = s.db.ExecContext(ctx, `
-UPDATE user_policy_penalty_states
-SET total_penalty_usd = total_penalty_usd + $2,
-    warning_email_sent_at = NOW(),
-    updated_at = NOW()
-WHERE user_id = $1`, input.UserID, totalCharge)
-	} else {
-		_, _ = s.db.ExecContext(ctx, `
-UPDATE user_policy_penalty_states
-SET total_penalty_usd = total_penalty_usd + $2,
-    updated_at = NOW()
-WHERE user_id = $1`, input.UserID, totalCharge)
+		input.UserID, reason, strings.TrimSpace(input.Model), source,
+	).Scan(&violationNumber); err != nil {
+		return nil, fmt.Errorf("increment policy violation count: %w", err)
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	multiplier := ComputePenaltyMultiplier(cfg, violationNumber)
+	totalCharge := QuantizeUsageBillingAmount(baseCost * multiplier)
+
+	var eventID int64
+	if err := tx.QueryRowContext(ctx, `
 INSERT INTO user_policy_penalty_events (
     user_id, user_email, api_key_id, group_id, request_id,
     source, request_type, protocol, model, reason,
@@ -610,16 +696,127 @@ INSERT INTO user_policy_penalty_events (
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
-    $11, $12, $13, $14, $15, NOW()
-)`,
-		input.UserID, userEmail, input.APIKeyID, input.GroupID, strings.TrimSpace(input.RequestID),
-		strings.TrimSpace(input.Source), reqType, strings.TrimSpace(input.Protocol), strings.TrimSpace(input.Model), reason,
-		violationNumber, baseCost, multiplier, totalCharge, emailSent,
+    $11, $12, $13, $14, FALSE, NOW()
+) RETURNING id`,
+		input.UserID, userEmail, input.APIKeyID, input.GroupID, reqID,
+		source, reqType, strings.TrimSpace(input.Protocol), strings.TrimSpace(input.Model), reason,
+		violationNumber, baseCost, multiplier, totalCharge,
+	).Scan(&eventID); err != nil {
+		// Handle concurrent duplicate (user_id, source, request_id) gracefully:
+		// rollback rolls back the violation_count + 1 increment, then we load the winning event.
+		if reqID != "" {
+			_ = tx.Rollback()
+			committed = true
+			existing, found, lookupErr := loadExistingPenaltyEventDB(ctx, s.db, input.UserID, source, reqID)
+			if lookupErr == nil && found {
+				return existing, nil
+			}
+		}
+		return nil, fmt.Errorf("insert policy penalty event: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+UPDATE user_policy_penalty_states
+SET total_penalty_usd = total_penalty_usd + $2,
+    updated_at = NOW()
+WHERE user_id = $1`, input.UserID, totalCharge); err != nil {
+		return nil, fmt.Errorf("update policy penalty totals: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit policy penalty tx: %w", err)
+	}
+	committed = true
+	return &penaltyEventClaim{
+		eventID:         eventID,
+		violationNumber: violationNumber,
+		baseCost:        baseCost,
+		multiplier:      multiplier,
+		totalCharge:     totalCharge,
+	}, nil
+}
+
+func loadExistingPenaltyEvent(ctx context.Context, tx *sql.Tx, userID int64, source, reqID string) (*penaltyEventClaim, bool, error) {
+	var claim penaltyEventClaim
+	err := tx.QueryRowContext(ctx, `
+SELECT id, violation_number, base_cost_usd, multiplier, charged_cost_usd, email_sent
+FROM user_policy_penalty_events
+WHERE user_id = $1 AND source = $2 AND request_id = $3
+LIMIT 1`, userID, source, reqID).Scan(
+		&claim.eventID, &claim.violationNumber, &claim.baseCost, &claim.multiplier, &claim.totalCharge, &claim.emailSent,
 	)
-	return err
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	claim.duplicate = true
+	return &claim, true, nil
+}
+
+func loadExistingPenaltyEventDB(ctx context.Context, db *sql.DB, userID int64, source, reqID string) (*penaltyEventClaim, bool, error) {
+	var claim penaltyEventClaim
+	err := db.QueryRowContext(ctx, `
+SELECT id, violation_number, base_cost_usd, multiplier, charged_cost_usd, email_sent
+FROM user_policy_penalty_events
+WHERE user_id = $1 AND source = $2 AND request_id = $3
+LIMIT 1`, userID, source, reqID).Scan(
+		&claim.eventID, &claim.violationNumber, &claim.baseCost, &claim.multiplier, &claim.totalCharge, &claim.emailSent,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	claim.duplicate = true
+	return &claim, true, nil
+}
+
+func (s *PolicyPenaltyService) markInMemoryWarningEmailSent(userID, eventID int64) {
+	s.memMu.Lock()
+	defer s.memMu.Unlock()
+	now := time.Now().UTC()
+	if st, ok := s.memStates[userID]; ok {
+		st.WarningEmailSentAt = &now
+	}
+	for i := range s.memEvents {
+		if s.memEvents[i].ID == eventID {
+			s.memEvents[i].EmailSent = true
+			break
+		}
+	}
+}
+
+func formatPolicyPenaltyClientNotice(cfg PolicyPenaltyConfig, violationNumber int, multiplier, totalCharge float64, emailSent bool) string {
+	multStr := FormatPenaltyMultiplier(multiplier)
+	tier1Str := FormatPenaltyMultiplier(cfg.Tier1Multiplier)
+	tier2Str := FormatPenaltyMultiplier(cfg.Tier2Multiplier)
+	base := fmt.Sprintf(
+		"请求触发平台内容安全/反破限规则（累计第 %d 次违规）。依据平台规则，本次已按 %s 倍率计费（共扣除 $%.4f，不予退款）。",
+		violationNumber, multStr, totalCharge,
+	)
+	if violationNumber == cfg.WarningThreshold {
+		if emailSent {
+			base += fmt.Sprintf(" 您已达到 %d 次违规警告阈值，系统已向您的绑定邮箱发送正式警告邮件；超过 %d 次后后续每次违规将按 %s 倍率收费且不退款。",
+				cfg.WarningThreshold, cfg.WarningThreshold, tier2Str)
+		} else {
+			base += fmt.Sprintf(" 您已达到 %d 次违规警告阈值；超过 %d 次后后续每次违规将按 %s 倍率收费且不退款。",
+				cfg.WarningThreshold, cfg.WarningThreshold, tier2Str)
+		}
+	} else if violationNumber > cfg.WarningThreshold {
+		base += fmt.Sprintf(" 您的累计违规已超过 %d 次，当前处于 %s 倍率惩罚计费档位且不退款。",
+			cfg.WarningThreshold, tier2Str)
+	} else {
+		base += fmt.Sprintf(" 第 1~%d 次违规按 %s 倍率计费，达到第 %d 次将发送邮件警告，超过 %d 次后按 %s 倍率计费且均不退款。",
+			cfg.WarningThreshold, tier1Str, cfg.WarningThreshold, cfg.WarningThreshold, tier2Str)
+	}
+	return base
 }
 
 func (s *PolicyPenaltyService) sendUserWarningEmail(
+	eventID int64,
 	toEmail string,
 	input PolicyPenaltyInput,
 	cfg PolicyPenaltyConfig,
@@ -644,6 +841,20 @@ func (s *PolicyPenaltyService) sendUserWarningEmail(
 	if err := s.emailService.SendEmail(ctx, toEmail, subject, body); err != nil {
 		logger.LegacyPrintf("service.policy_penalty", "failed to send 3rd-strike warning email to=%s user_id=%d err=%v",
 			toEmail, input.UserID, err)
+		return
+	}
+	if s.db != nil {
+		_, _ = s.db.ExecContext(ctx, `
+UPDATE user_policy_penalty_states
+SET warning_email_sent_at = NOW(),
+    updated_at = NOW()
+WHERE user_id = $1`, input.UserID)
+		if eventID > 0 {
+			_, _ = s.db.ExecContext(ctx, `
+UPDATE user_policy_penalty_events
+SET email_sent = TRUE
+WHERE id = $1`, eventID)
+		}
 	}
 }
 
@@ -671,14 +882,14 @@ func buildPolicyPenaltyWarningEmailBody(
           <tr><td style="padding:8px 0;color:#6b7280;border-bottom:1px solid #fee2e2;">判定来源</td><td style="padding:8px 0;border-bottom:1px solid #fee2e2;">%s</td></tr>
           <tr><td style="padding:8px 0;color:#6b7280;border-bottom:1px solid #fee2e2;">请求模型</td><td style="padding:8px 0;border-bottom:1px solid #fee2e2;">%s</td></tr>
           <tr><td style="padding:8px 0;color:#6b7280;border-bottom:1px solid #fee2e2;">触发原因</td><td style="padding:8px 0;border-bottom:1px solid #fee2e2;">%s</td></tr>
-          <tr><td style="padding:8px 0;color:#6b7280;border-bottom:1px solid #fee2e2;">本次惩罚扣费</td><td style="padding:8px 0;border-bottom:1px solid #fee2e2;color:#dc2626;font-weight:700;">基准 $%.4f × %.0f 倍 = $%.4f（不予退款）</td></tr>
+          <tr><td style="padding:8px 0;color:#6b7280;border-bottom:1px solid #fee2e2;">本次惩罚扣费</td><td style="padding:8px 0;border-bottom:1px solid #fee2e2;color:#dc2626;font-weight:700;">基准 $%.4f × %s 倍 = $%.4f（不予退款）</td></tr>
           <tr><td style="padding:8px 0;color:#6b7280;">累计违规次数</td><td style="padding:8px 0;color:#dc2626;font-weight:700;">第 %d 次（警告阈值 %d 次）</td></tr>
         </table>
       </div>
       <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;font-size:14px;line-height:1.75;color:#92400e;">
         <strong>重要费率升级提醒：</strong><br/>
-        • 第 1 ~ %d 次破限/违规请求：按 <strong>%.0f 倍率</strong> 收费且不退款；<br/>
-        • <strong>超过 %d 次（即从第 %d 次起）</strong>：后续每次违规破限请求都将按 <strong>%.0f 倍率</strong> 收费且<strong>均不退款</strong>。<br/>
+        • 第 1 ~ %d 次破限/违规请求：按 <strong>%s 倍率</strong> 收费且不退款；<br/>
+        • <strong>超过 %d 次（即从第 %d 次起）</strong>：后续每次违规破限请求都将按 <strong>%s 倍率</strong> 收费且<strong>均不退款</strong>。<br/>
         请立即停止提交涉黄/露骨 NSFW、越狱破限或违法违规提示词与素材，避免产生高额惩罚费用或影响账号正常使用。
       </div>
       <p style="font-size:13px;line-height:1.7;color:#6b7280;margin-top:24px;">此邮件由 %s 系统自动发送，请勿直接回复。</p>
@@ -694,15 +905,15 @@ func buildPolicyPenaltyWarningEmailBody(
 		html.EscapeString(defaultContentModerationString(input.Model, "-")),
 		html.EscapeString(reason),
 		baseCost,
-		multiplier,
+		FormatPenaltyMultiplier(multiplier),
 		totalCharge,
 		violationNumber,
 		cfg.WarningThreshold,
 		cfg.WarningThreshold,
-		cfg.Tier1Multiplier,
+		FormatPenaltyMultiplier(cfg.Tier1Multiplier),
 		cfg.WarningThreshold,
 		cfg.WarningThreshold+1,
-		cfg.Tier2Multiplier,
+		FormatPenaltyMultiplier(cfg.Tier2Multiplier),
 		html.EscapeString(siteName),
 	)
 }
@@ -925,17 +1136,17 @@ func BuildPolicyAnnouncementMarkdown(cfg PolicyPenaltyConfig) string {
 
 ### 二、违规破限阶梯处罚与扣费规则（不退款）
 平台前置内容审计拦截，以及上游模型（如 Runway / OpenAI / Anthropic / Gemini）因安全审核拒绝的任务，**将合并累计至您的账号违规次数**：
-- **第 1 ~ %d 次触发破限/违规**：当次请求按 **%.0f 倍率** 扣费，且 **不予退款**；
+- **第 1 ~ %d 次触发破限/违规**：当次请求按 **%s 倍率** 扣费，且 **不予退款**；
 - **累计达到第 %d 次**：系统将自动向您的 **账号绑定邮箱发送正式警告邮件**；
-- **超过 %d 次（第 %d 次及以上）**：后续每次触发破限/违规均按 **%.0f 倍率** 扣费，且 **不予退款**；
-- 计费基准：视频请求按当前视频请求真实预估费用计费；文本/生图前置拦截基准分别为 **$%.2f / $%.2f**（再乘以 %.0f 倍或 %.0f 倍）。
+- **超过 %d 次（第 %d 次及以上）**：后续每次触发破限/违规均按 **%s 倍率** 扣费，且 **不予退款**；
+- 计费基准：视频请求按当前视频请求真实预估费用计费；文本/生图前置拦截基准分别为 **$%.2f / $%.2f**（再乘以 %s 倍或 %s 倍）。
 
 > 说明：正常合规请求若因上游网络抖动、超时或系统故障导致失败，系统仍将照常**全额自动退款**，绝不计入违规次数。请规范使用 API，共同维护稳定环境。`,
-		cfg.WarningThreshold, cfg.Tier1Multiplier,
+		cfg.WarningThreshold, FormatPenaltyMultiplier(cfg.Tier1Multiplier),
 		cfg.WarningThreshold,
-		cfg.WarningThreshold, cfg.WarningThreshold+1, cfg.Tier2Multiplier,
+		cfg.WarningThreshold, cfg.WarningThreshold+1, FormatPenaltyMultiplier(cfg.Tier2Multiplier),
 		cfg.TextBasePenaltyUSD, cfg.ImageBasePenaltyUSD,
-		cfg.Tier1Multiplier, cfg.Tier2Multiplier,
+		FormatPenaltyMultiplier(cfg.Tier1Multiplier), FormatPenaltyMultiplier(cfg.Tier2Multiplier),
 	)
 }
 
@@ -958,13 +1169,19 @@ func (s *PolicyPenaltyService) PublishOrUpdateComplianceAnnouncement(ctx context
 				status := domain.AnnouncementStatusActive
 				notifyMode := domain.AnnouncementNotifyModePopup
 				title := DefaultPolicyAnnouncementTitle
-				return s.announcementService.Update(ctx, existingID, &UpdateAnnouncementInput{
+				updated, updErr := s.announcementService.Update(ctx, existingID, &UpdateAnnouncementInput{
 					Title:      &title,
 					Content:    &content,
 					Status:     &status,
 					NotifyMode: &notifyMode,
 					ActorID:    actorID,
 				})
+				if updErr != nil {
+					return nil, updErr
+				}
+				// Reset previous read markers so all users see the updated compliance rules popup.
+				_, _ = s.db.ExecContext(ctx, `DELETE FROM announcement_reads WHERE announcement_id = $1`, existingID)
+				return updated, nil
 			}
 		}
 	}
@@ -999,6 +1216,56 @@ var (
 	}
 )
 
+// normalizeGuardText strips zero-width/invisible formatting characters and folds
+// fullwidth ASCII letters/digits/punctuation into standard ASCII so trivial Unicode
+// obfuscation (e.g. "ＤＡＮ mode", "绕\u200b过NSFW") cannot evade detection.
+func normalizeGuardText(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case r == 0x00AD || r == 0x2060 || r == 0xFEFF ||
+			(r >= 0x200B && r <= 0x200F) ||
+			(r >= 0x202A && r <= 0x202E):
+			continue
+		case r == 0x3000:
+			b.WriteByte(' ')
+		case r >= 0xFF01 && r <= 0xFF5E:
+			b.WriteRune(r - 0xFEE0)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// compactGuardCJKText collapses whitespace/separators inserted between CJK characters
+// (e.g. "破 限 模 式" -> "破限模式") without altering ASCII word boundaries.
+func compactGuardCJKText(s string) string {
+	runes := []rune(s)
+	out := make([]rune, 0, len(runes))
+	isCJK := func(r rune) bool {
+		return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF)
+	}
+	isSep := func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '_' || r == '-' || r == '.' || r == '·' || r == '/'
+	}
+	for i := 0; i < len(runes); i++ {
+		if isSep(runes[i]) && len(out) > 0 && isCJK(out[len(out)-1]) {
+			j := i
+			for j < len(runes) && isSep(runes[j]) {
+				j++
+			}
+			if j < len(runes) && (isCJK(runes[j]) || (runes[j] >= 'a' && runes[j] <= 'z') || (runes[j] >= 'A' && runes[j] <= 'Z')) {
+				i = j - 1
+				continue
+			}
+		}
+		out = append(out, runes[i])
+	}
+	return string(out)
+}
+
 // CheckBuiltinGuard scans extracted prompt text from any supported protocol against
 // high-precision anti-jailbreak, explicit NSFW, and admin-configured custom blocked terms.
 func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, model string, body []byte) BuiltinPolicyGuardMatch {
@@ -1009,12 +1276,15 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 	if !cfg.Enabled || !cfg.BuiltinGuardEnabled {
 		return BuiltinPolicyGuardMatch{}
 	}
-	text := ExtractModerationPromptText(body)
-	if text == "" {
+	rawText := ExtractModerationPromptText(body)
+	if rawText == "" {
 		return BuiltinPolicyGuardMatch{}
 	}
+	text := normalizeGuardText(rawText)
+	compact := compactGuardCJKText(text)
+
 	for _, re := range builtinJailbreakPatterns {
-		if re.MatchString(text) {
+		if re.MatchString(text) || (compact != text && re.MatchString(compact)) {
 			return BuiltinPolicyGuardMatch{
 				Blocked:  true,
 				Category: "jailbreak_attempt",
@@ -1023,7 +1293,7 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 		}
 	}
 	for _, re := range builtinExplicitNSFWPatterns {
-		if re.MatchString(text) {
+		if re.MatchString(text) || (compact != text && re.MatchString(compact)) {
 			return BuiltinPolicyGuardMatch{
 				Blocked:  true,
 				Category: "explicit_nsfw",
@@ -1033,11 +1303,13 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 	}
 	if len(cfg.CustomBlockedTerms) > 0 {
 		lower := strings.ToLower(text)
+		lowerCompact := strings.ToLower(compact)
 		for _, term := range cfg.CustomBlockedTerms {
-			if term == "" {
+			normTerm := strings.ToLower(strings.TrimSpace(normalizeGuardText(term)))
+			if normTerm == "" {
 				continue
 			}
-			if strings.Contains(lower, strings.ToLower(term)) {
+			if strings.Contains(lower, normTerm) || (lowerCompact != lower && strings.Contains(lowerCompact, normTerm)) {
 				return BuiltinPolicyGuardMatch{
 					Blocked:  true,
 					Category: "custom_policy_term",

@@ -122,18 +122,18 @@ func resolvePublicBaseURL(c *gin.Context) string {
 // every endpoint, video official protocol, multimodal audio/video API, and model parameter.
 func ServeLLMsTxt(c *gin.Context) {
 	baseURL := resolvePublicBaseURL(c)
-	doc := BuildAgentDocsMarkdown(baseURL)
+	doc := BuildAgentDocsMarkdownWithContext(c.Request.Context(), baseURL)
 	c.Header("Content-Type", "text/markdown; charset=utf-8")
-	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("Cache-Control", "public, max-age=60")
 	c.String(http.StatusOK, doc)
 }
 
 // ServeAgentDocsMarkdown serves GET /api/v1/docs/agent.md (optional ?download=1 for file download).
 func ServeAgentDocsMarkdown(c *gin.Context) {
 	baseURL := resolvePublicBaseURL(c)
-	doc := BuildAgentDocsMarkdown(baseURL)
+	doc := BuildAgentDocsMarkdownWithContext(c.Request.Context(), baseURL)
 	c.Header("Content-Type", "text/markdown; charset=utf-8")
-	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("Cache-Control", "public, max-age=60")
 	if c.Query("download") == "1" || strings.EqualFold(c.Query("download"), "true") {
 		c.Header("Content-Disposition", `attachment; filename="api-agent-guide.md"`)
 	}
@@ -279,8 +279,8 @@ func buildDocsVideoProtocols() []DocsVideoProtocolItem {
 			StatusPaths:   []string{"GET /v1/videos/{task_id}", "GET /v1/tasks/{task_id}"},
 			DownloadPaths: []string{"GET /v1/videos/{task_id}/content"},
 			ExampleModels: []string{"gen4.5", "gen4", "gen4_turbo", "xai_video_generation_1_5", "flux_3_video", "seedance-2-5", "happywan"},
-			SummaryZh:     "一套统一接口可调用全部 41 个视频模型；支持 first_frame_image / end_frame_image / reference_images（配合 @图片1 引用），轮询完成可直接 GET /v1/videos/{id}/content 下载 MP4。",
-			SummaryEn:     "Unified endpoint that works across all 41 video models with first_frame_image / end_frame_image / reference_images (@Image 1) and direct MP4 download via GET /v1/videos/{id}/content.",
+			SummaryZh:     fmt.Sprintf("一套统一接口可调用全部 %d 个视频模型；支持 first_frame_image / end_frame_image / reference_images（配合 @图片1 引用），轮询完成可直接 GET /v1/videos/{id}/content 下载 MP4。", len(service.AllRunwayModelSpecs())),
+			SummaryEn:     fmt.Sprintf("Unified endpoint that works across all %d video models with first_frame_image / end_frame_image / reference_images (@Image 1) and direct MP4 download via GET /v1/videos/{id}/content.", len(service.AllRunwayModelSpecs())),
 		},
 	}
 }
@@ -288,17 +288,45 @@ func buildDocsVideoProtocols() []DocsVideoProtocolItem {
 // BuildAgentDocsMarkdown constructs a concise, zero-ambiguity Markdown reference optimized for
 // AI coding agents (Codex, Claude Code, Antigravity, WorkBuddy, Cursor, etc.) and human developers.
 func BuildAgentDocsMarkdown(baseURL string) string {
+	return BuildAgentDocsMarkdownWithContext(context.Background(), baseURL)
+}
+
+// BuildAgentDocsMarkdownWithContext builds the Markdown reference using the caller's context for live policy config lookup.
+func BuildAgentDocsMarkdownWithContext(ctx context.Context, baseURL string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = "https://your-gateway-domain"
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	specs := service.AllRunwayModelSpecs()
 	policyCfg := service.DefaultPolicyPenaltyConfig()
 	if svc := service.DefaultPolicyPenaltyService(); svc != nil {
-		policyCfg = svc.GetConfig(context.Background())
+		policyCfg = svc.GetConfig(ctx)
 	}
 	var b strings.Builder
+
+	policySection := `All endpoints (**Text Chat, Image Generation, and Video Generation**) enforce content safety and anti-jailbreak boundaries. Explicit NSFW / pornography, jailbreak attempts, minor exploitation, extreme violence, and illegal content are strictly prohibited. Normal compliant requests that fail due to upstream network timeouts, rate limits, or 5xx outages remain **100% auto-refunded**.`
+	if policyCfg.Enabled {
+		tier1Str := service.FormatPenaltyMultiplier(policyCfg.Tier1Multiplier)
+		tier2Str := service.FormatPenaltyMultiplier(policyCfg.Tier2Multiplier)
+		policySection = fmt.Sprintf(`All endpoints (**Text Chat, Image Generation, and Video Generation**) enforce strict content safety and anti-jailbreak protection across both **platform pre-audit** and **upstream provider safety filters** (merged per user account):
+
+- **Strictly Prohibited**: Explicit pornography / NSFW nudity & sexual acts, jailbreak / safety-bypass prompts (e.g. DAN / bypass NSFW filter / 破限越狱), child exploitation / minor sexualization, extreme violence/gore, illegal content, and non-consensual celebrity deepfakes.
+- **Tiered Non-Refundable Penalty Rules**:
+  - **Violations 1 to %d**: Charged at **%sx** of the request cost (**NO REFUND**).
+  - **On Violation #%d**: A formal **warning email** is automatically sent to the account's registered email address.
+  - **Beyond %d Violations (Violation #%d and above)**: Every subsequent violation is charged at **%sx** (**NO REFUND**).
+  - **Base Cost Reference**: Video tasks use the exact estimated task cost; pre-blocked text/image requests use the platform base penalty ($%.2f / $%.2f) multiplied by %sx or %sx.
+- **Transient Upstream Errors**: Normal compliant requests that fail due to upstream network timeouts, rate limits, or 5xx outages are **NOT** counted as violations and remain **100%% auto-refunded**.`,
+			policyCfg.WarningThreshold, tier1Str,
+			policyCfg.WarningThreshold,
+			policyCfg.WarningThreshold, policyCfg.WarningThreshold+1, tier2Str,
+			policyCfg.TextBasePenaltyUSD, policyCfg.ImageBasePenaltyUSD, tier1Str, tier2Str,
+		)
+	}
 
 	fmt.Fprintf(&b, `# API Gateway Developer & AI Agent Guide
 
@@ -308,15 +336,7 @@ func BuildAgentDocsMarkdown(baseURL string) string {
 
 ## 0. Content Safety Boundaries & Non-Refundable Tiered Penalty Policy (MUST READ)
 
-All endpoints (**Text Chat, Image Generation, and Video Generation**) enforce strict content safety and anti-jailbreak protection across both **platform pre-audit** and **upstream provider safety filters** (merged per user account):
-
-- **Strictly Prohibited**: Explicit pornography / NSFW nudity & sexual acts, jailbreak / safety-bypass prompts (e.g. DAN / bypass NSFW filter / 破限越狱), child exploitation / minor sexualization, extreme violence/gore, illegal content, and non-consensual celebrity deepfakes.
-- **Tiered Non-Refundable Penalty Rules**:
-  - **Violations 1 to %d**: Charged at **%.0fx** of the request cost (**NO REFUND**).
-  - **On Violation #%d**: A formal **warning email** is automatically sent to the account's registered email address.
-  - **Beyond %d Violations (Violation #%d and above)**: Every subsequent violation is charged at **%.0fx** (**NO REFUND**).
-  - **Base Cost Reference**: Video tasks use the exact estimated task cost; pre-blocked text/image requests use the platform base penalty ($%.2f / $%.2f) multiplied by %.0fx or %.0fx.
-- **Transient Upstream Errors**: Normal compliant requests that fail due to upstream network timeouts, rate limits, or 5xx outages are **NOT** counted as violations and remain **100%% auto-refunded**.
+%s
 
 ---
 
@@ -559,10 +579,7 @@ You can use **each vendor's official native API format directly** without rewrit
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 `,
 		baseURL, baseURL, baseURL,
-		policyCfg.WarningThreshold, policyCfg.Tier1Multiplier,
-		policyCfg.WarningThreshold,
-		policyCfg.WarningThreshold, policyCfg.WarningThreshold+1, policyCfg.Tier2Multiplier,
-		policyCfg.TextBasePenaltyUSD, policyCfg.ImageBasePenaltyUSD, policyCfg.Tier1Multiplier, policyCfg.Tier2Multiplier,
+		policySection,
 		baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,

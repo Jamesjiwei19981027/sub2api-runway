@@ -198,4 +198,10 @@ func TestNormalizeOpenAIMultimodalMediaRequest_GuardsAndFastPath(t *testing.T) {
 	require.Error(t, err)
 	var mmErr *MultimodalMediaError
 	require.ErrorAs(t, err, &mmErr)
+
+	// SSRF protection on CGNAT (100.64.0.0/10) internal cloud IP
+	ssrfCGNAT := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"http://100.64.0.10/internal.mp3"}]}]}`)
+	_, _, err = NormalizeOpenAIMultimodalMediaRequest(context.Background(), ssrfCGNAT, APIProtocolResponses)
+	require.Error(t, err)
+	require.ErrorAs(t, err, &mmErr)
 }

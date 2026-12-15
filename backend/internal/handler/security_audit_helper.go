@@ -2,6 +2,7 @@ package handler
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -17,6 +18,13 @@ const securityAuditWSTurnContextKey = "sub2api.security_audit.ws_turn"
 const securityAuditWSDedupeContextKey = "sub2api.security_audit.ws_dedupe"
 const policyPenaltyBaseCostContextKey = "sub2api.policy_penalty.base_cost_usd"
 const policyPenaltyChargedContextKey = "sub2api.policy_penalty.charged"
+const policyPenaltyWSDedupeContextKey = "sub2api.policy_penalty.ws_dedupe"
+
+type policyPenaltyWSDedupeKey struct {
+	stage    string
+	turn     int
+	bodyHash [sha256.Size]byte
+}
 
 type securityAuditWSDedupeEntry struct {
 	stage    string
@@ -93,7 +101,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 		} else {
 			decision = securityaudit.Decision{Kind: securityaudit.DecisionAllow, HTTPStatus: http.StatusOK, AllowNextStage: true}
 		}
-		decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
+		decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, stage, decision)
 		if decision.AllowNextStage {
 			if cacheCompletion && legacyDecision != nil {
 				c.Set(securityAuditCompletedContextKey, true)
@@ -118,7 +126,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 			}
 			logSecurityAuditStart(reqLog, request, len(body), false)
 			decision := coordinator.Check(c.Request.Context(), request)
-			decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
+			decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, request.Stage, decision)
 			if decision.Kind == securityaudit.DecisionAllow {
 				c.Set(securityAuditWSDedupeContextKey, securityAuditWSDedupeEntry{
 					stage: request.Stage, turn: turnNo, bodyHash: bodyHash, decision: decision,
@@ -130,7 +138,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 	}
 	logSecurityAuditStart(reqLog, request, len(body), false)
 	decision := coordinator.Check(c.Request.Context(), request)
-	decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
+	decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, request.Stage, decision)
 	if decision.AllowNextStage && cacheCompletion {
 		c.Set(securityAuditCompletedContextKey, true)
 	}
@@ -156,6 +164,7 @@ func applyPolicyPenaltyGuardAndCharge(
 	subject middleware2.AuthSubject,
 	protocol, model string,
 	body []byte,
+	stage string,
 	decision securityaudit.Decision,
 ) securityaudit.Decision {
 	penaltySvc := resolvePolicyPenaltyService(legacy)
@@ -185,7 +194,21 @@ func applyPolicyPenaltyGuardAndCharge(
 	if decision.Kind != securityaudit.DecisionBlock {
 		return decision
 	}
-	if c.GetBool(policyPenaltyChargedContextKey) {
+	isWS := isSecurityAuditWebSocketStage(stage)
+	var wsDedupe policyPenaltyWSDedupeKey
+	if isWS {
+		turnNo, _ := securityAuditWSTurn(c)
+		wsDedupe = policyPenaltyWSDedupeKey{
+			stage:    strings.TrimSpace(stage),
+			turn:     turnNo,
+			bodyHash: sha256.Sum256(body),
+		}
+		if prev, exists := c.Get(policyPenaltyWSDedupeContextKey); exists {
+			if prevKey, ok := prev.(policyPenaltyWSDedupeKey); ok && prevKey == wsDedupe {
+				return decision
+			}
+		}
+	} else if c.GetBool(policyPenaltyChargedContextKey) {
 		return decision
 	}
 
@@ -231,12 +254,16 @@ func applyPolicyPenaltyGuardAndCharge(
 		reason = strings.TrimSpace(decision.ErrorCode)
 	}
 
+	reqID := firstNonEmptyString(c.GetString("request_id"), c.GetString("client_request_id"))
+	if isWS && reqID != "" {
+		reqID = fmt.Sprintf("%s:%s:turn:%d", reqID, wsDedupe.stage, wsDedupe.turn)
+	}
 	res, err := penaltySvc.RecordViolationAndCharge(c.Request.Context(), service.PolicyPenaltyInput{
 		UserID:      userID,
 		UserEmail:   userEmail,
 		APIKeyID:    apiKeyID,
 		GroupID:     groupID,
-		RequestID:   c.GetString("request_id"),
+		RequestID:   reqID,
 		Source:      source,
 		RequestType: reqType,
 		Protocol:    protocol,
@@ -245,7 +272,11 @@ func applyPolicyPenaltyGuardAndCharge(
 		BaseCostUSD: baseCost,
 	})
 	if err == nil && res != nil && res.Applied {
-		c.Set(policyPenaltyChargedContextKey, true)
+		if isWS {
+			c.Set(policyPenaltyWSDedupeContextKey, wsDedupe)
+		} else {
+			c.Set(policyPenaltyChargedContextKey, true)
+		}
 		if strings.TrimSpace(res.ClientNotice) != "" {
 			if strings.TrimSpace(decision.ClientMessage) != "" && !strings.Contains(decision.ClientMessage, res.ClientNotice) {
 				decision.ClientMessage = strings.TrimSpace(decision.ClientMessage) + "；" + res.ClientNotice
@@ -349,7 +380,7 @@ func maybeChargeUpstreamPolicyViolation(c *gin.Context, responseBody []byte) {
 		UserEmail:   userEmail,
 		APIKeyID:    apiKeyID,
 		GroupID:     groupID,
-		RequestID:   c.GetString("request_id"),
+		RequestID:   firstNonEmptyString(c.GetString("request_id"), c.GetString("client_request_id")),
 		Source:      service.PolicyPenaltySourceUpstreamModel,
 		RequestType: reqType,
 		Protocol:    path,

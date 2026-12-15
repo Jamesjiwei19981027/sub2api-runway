@@ -835,7 +835,7 @@ const policySummary = computed<DocsPolicySummary>(() => ({
 }))
 
 function formatPolicyMultiplier(v: number): string {
-  return Number.isInteger(v) ? `${v}x` : `${v.toFixed(1)}x`
+  return Number.isInteger(v) ? `${v}x` : `${Number(v.toFixed(2))}x`
 }
 
 function markCopied(id: string) {
@@ -862,7 +862,12 @@ async function copyFullAgentGuide() {
       md = await getAgentDocsMarkdown()
       cachedAgentMarkdown.value = md
     }
-    const header = buildAgentOnboardingPrompt(baseUrl.value, previewApiKey.value, isZh.value)
+    const header = buildAgentOnboardingPrompt(baseUrl.value, previewApiKey.value, isZh.value, {
+      enabled: policySummary.value.enabled,
+      warningThreshold: policySummary.value.warning_threshold,
+      tier1Multiplier: policySummary.value.tier1_multiplier,
+      tier2Multiplier: policySummary.value.tier2_multiplier,
+    })
     await navigator.clipboard.writeText(`${header}\n\n---\n\n${md}`)
     markCopied('agent-full')
   } catch {
@@ -1025,7 +1030,14 @@ const currentMultimodalCode = computed(() =>
 )
 
 const modelsDiscoverySnippet = computed(() => buildModelsDiscoverySnippet(baseUrl.value, previewApiKey.value))
-const agentPromptText = computed(() => buildAgentOnboardingPrompt(baseUrl.value, previewApiKey.value, isZh.value))
+const agentPromptText = computed(() =>
+  buildAgentOnboardingPrompt(baseUrl.value, previewApiKey.value, isZh.value, {
+    enabled: policySummary.value.enabled,
+    warningThreshold: policySummary.value.warning_threshold,
+    tier1Multiplier: policySummary.value.tier1_multiplier,
+    tier2Multiplier: policySummary.value.tier2_multiplier,
+  })
+)
 const codexConfigSnippet = computed(() => buildCodexConfigSnippet(baseUrl.value))
 const claudeCodeSnippet = computed(() => buildClaudeCodeSnippet(baseUrl.value, previewApiKey.value))
 const textImageSnippets = computed(() => buildTextAndImageSnippets(baseUrl.value, previewApiKey.value))
