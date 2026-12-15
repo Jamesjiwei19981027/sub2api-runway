@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,6 +73,7 @@ type RunwayVideoService struct {
 	mediaHTTPClient      *http.Client
 	mediaFallbackKeyOnce sync.Once
 	mediaFallbackKey     []byte
+	policyPenalty        *PolicyPenaltyService
 }
 
 func ProvideRunwayVideoService(db *sql.DB, gateway *OpenAIGatewayService, keys *APIKeyService) *RunwayVideoService {
@@ -104,6 +106,34 @@ func (s *RunwayVideoService) Stop() {
 		s.cancel()
 		s.wg.Wait()
 	}
+}
+
+// SetPolicyPenaltyService attaches the tiered policy violation penalty service.
+func (s *RunwayVideoService) SetPolicyPenaltyService(p *PolicyPenaltyService) {
+	if s == nil {
+		return
+	}
+	s.policyPenalty = p
+}
+
+func (s *RunwayVideoService) penaltyService() *PolicyPenaltyService {
+	if s != nil && s.policyPenalty != nil {
+		return s.policyPenalty
+	}
+	return DefaultPolicyPenaltyService()
+}
+
+// EstimateVideoCost computes the expected 1x USD price of a parsed Runway video request
+// so pre-audit policy rejections can charge the exact request base cost * multiplier.
+func (s *RunwayVideoService) EstimateVideoCost(ctx context.Context, key *APIKey, req RunwayCreateRequest) (float64, bool) {
+	if s == nil || s.gateway == nil || key == nil || key.Group == nil {
+		return 0, false
+	}
+	snap, err := runwayPrice(s.gateway, ctx, key, req)
+	if err != nil || snap.ActualCost <= 0 {
+		return 0, false
+	}
+	return snap.ActualCost, true
 }
 
 func ValidateRunwayAccount(platform, accountType string, credentials map[string]any) error {
@@ -394,6 +424,12 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	task, err := RunwayAdapter().CreateTask(work, s.session(account), req)
 	if err != nil {
 		job.recordSubmissionError(err)
+		var httpErr *RunwayHTTPError
+		if errors.As(err, &httpErr) && httpErr.PolicyViolation {
+			// Upstream explicitly rejected for NSFW / content policy violation:
+			// capture held 1x (no refund) + apply tiered 2x / 4x penalty + 3rd-strike email.
+			s.settleRunwayPolicyViolation(work, job, "Runway 上游内容安全审核拒绝（提交阶段）")
+		}
 		if detail := job.SubmissionError; detail != nil {
 			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d status=%s",
 				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, job.Status)
@@ -426,9 +462,70 @@ func (job *RunwayVideoJob) recordSubmissionError(err error) {
 		job.SubmissionError = &runwaySubmissionError{Stage: httpErr.Stage, HTTPStatus: httpErr.Status}
 		if !httpErr.Ambiguous {
 			job.Status = "failed"
-			job.Failure = "upstream_rejected"
+			if httpErr.PolicyViolation {
+				job.Failure = "content_policy_violation"
+			} else {
+				job.Failure = "upstream_rejected"
+			}
 		}
 	}
+}
+
+// settleRunwayPolicyViolation captures the held 1x video balance (non-refundable),
+// increments the user's policy violation counter, deducts the remaining 2x/4x delta,
+// and triggers the 3rd-strike user warning email when enabled.
+func (s *RunwayVideoService) settleRunwayPolicyViolation(ctx context.Context, job *RunwayVideoJob, reason string) bool {
+	if s == nil || job == nil {
+		return false
+	}
+	if job.Settled {
+		return true
+	}
+	penaltySvc := s.penaltyService()
+	if penaltySvc == nil || !penaltySvc.GetConfig(ctx).Enabled {
+		return false
+	}
+	alreadyCaptured := 0.0
+	if s.gateway != nil && s.gateway.usageBillingRepo != nil && job.Price.ActualCost > 0 {
+		if _, err := s.gateway.usageBillingRepo.CaptureBatchImageBalance(ctx, s.holdCommand(job, "capture")); err != nil {
+			logger.LegacyPrintf("service.runway", "policy violation capture failed id=%s err=%v", job.ID, err)
+		} else {
+			alreadyCaptured = job.Price.ActualCost
+			if s.gateway.billingCacheService != nil {
+				_ = s.gateway.billingCacheService.InvalidateUserBalance(ctx, job.UserID)
+			}
+		}
+	}
+	apiKeyID := job.APIKeyID
+	groupID := job.GroupID
+	userEmail := ""
+	if job.KeySnapshot.User != nil {
+		userEmail = job.KeySnapshot.User.Email
+	}
+	res, err := penaltySvc.RecordViolationAndCharge(ctx, PolicyPenaltyInput{
+		UserID:          job.UserID,
+		UserEmail:       userEmail,
+		APIKeyID:        &apiKeyID,
+		GroupID:         &groupID,
+		RequestID:       job.ID,
+		Source:          PolicyPenaltySourceUpstreamRunway,
+		RequestType:     PolicyPenaltyRequestTypeVideo,
+		Protocol:        "runway_video",
+		Model:           job.Model,
+		Reason:          reason,
+		BaseCostUSD:     job.Price.ActualCost,
+		AlreadyCaptured: alreadyCaptured,
+	})
+	if err != nil {
+		logger.LegacyPrintf("service.runway", "policy violation penalty charge failed id=%s err=%v", job.ID, err)
+	}
+	if res != nil && res.Applied {
+		job.Status = "failed"
+		job.Failure = res.ClientNotice
+		job.Settled = true
+		return true
+	}
+	return false
 }
 
 func (s *RunwayVideoService) processNext(parent context.Context) bool {
@@ -506,6 +603,14 @@ func (s *RunwayVideoService) advance(ctx context.Context, job *RunwayVideoJob) e
 		job.Status = task.Status
 		job.Failure = ""
 		if task.Status == "failed" || task.Status == "cancelled" {
+			if task.Status == "failed" && IsUpstreamContentPolicyRejection(task.FailureReason) {
+				if s.settleRunwayPolicyViolation(ctx, job, "Runway 上游内容安全审核拒绝："+strings.TrimSpace(task.FailureReason)) {
+					return nil
+				}
+			}
+			if strings.TrimSpace(task.FailureReason) != "" {
+				job.Failure = strings.TrimSpace(task.FailureReason)
+			}
 			return nil
 		}
 		if task.Status != "succeeded" || task.VideoURL == "" {

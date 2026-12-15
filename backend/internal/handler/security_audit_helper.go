@@ -15,6 +15,8 @@ import (
 const securityAuditCompletedContextKey = "sub2api.security_audit.completed"
 const securityAuditWSTurnContextKey = "sub2api.security_audit.ws_turn"
 const securityAuditWSDedupeContextKey = "sub2api.security_audit.ws_dedupe"
+const policyPenaltyBaseCostContextKey = "sub2api.policy_penalty.base_cost_usd"
+const policyPenaltyChargedContextKey = "sub2api.policy_penalty.charged"
 
 type securityAuditWSDedupeEntry struct {
 	stage    string
@@ -77,20 +79,28 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 	}
 	if coordinator == nil {
 		legacyDecision := runContentModeration(c, reqLog, legacy, apiKey, subject, protocol, model, body)
-		if legacyDecision == nil {
-			return nil
+		var decision securityaudit.Decision
+		if legacyDecision != nil {
+			decision = securityaudit.Decision{Kind: securityaudit.DecisionAllow, HTTPStatus: http.StatusOK, AllowNextStage: true}
+			decision.Legacy = &securityaudit.LegacyDecision{
+				Allowed: legacyDecision.Allowed, Blocked: legacyDecision.Blocked, Flagged: legacyDecision.Flagged,
+				Message: legacyDecision.Message, StatusCode: legacyDecision.StatusCode,
+				ErrorCode: "content_policy_violation", Action: legacyDecision.Action,
+			}
+			if legacyDecision.Blocked {
+				decision.Kind, decision.HTTPStatus, decision.ErrorCode, decision.ClientMessage, decision.AllowNextStage = securityaudit.DecisionBlock, contentModerationStatus(legacyDecision), "content_policy_violation", legacyDecision.Message, false
+			}
+		} else {
+			decision = securityaudit.Decision{Kind: securityaudit.DecisionAllow, HTTPStatus: http.StatusOK, AllowNextStage: true}
 		}
-		decision := securityaudit.Decision{Kind: securityaudit.DecisionAllow, HTTPStatus: http.StatusOK, AllowNextStage: true}
-		decision.Legacy = &securityaudit.LegacyDecision{
-			Allowed: legacyDecision.Allowed, Blocked: legacyDecision.Blocked, Flagged: legacyDecision.Flagged,
-			Message: legacyDecision.Message, StatusCode: legacyDecision.StatusCode,
-			ErrorCode: "content_policy_violation", Action: legacyDecision.Action,
-		}
-		if legacyDecision.Blocked {
-			decision.Kind, decision.HTTPStatus, decision.ErrorCode, decision.ClientMessage, decision.AllowNextStage = securityaudit.DecisionBlock, contentModerationStatus(legacyDecision), "content_policy_violation", legacyDecision.Message, false
-		}
-		if decision.AllowNextStage && cacheCompletion {
-			c.Set(securityAuditCompletedContextKey, true)
+		decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
+		if decision.AllowNextStage {
+			if cacheCompletion && legacyDecision != nil {
+				c.Set(securityAuditCompletedContextKey, true)
+			}
+			if legacyDecision == nil {
+				return nil
+			}
 		}
 		return &decision
 	}
@@ -108,6 +118,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 			}
 			logSecurityAuditStart(reqLog, request, len(body), false)
 			decision := coordinator.Check(c.Request.Context(), request)
+			decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
 			if decision.Kind == securityaudit.DecisionAllow {
 				c.Set(securityAuditWSDedupeContextKey, securityAuditWSDedupeEntry{
 					stage: request.Stage, turn: turnNo, bodyHash: bodyHash, decision: decision,
@@ -119,11 +130,235 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 	}
 	logSecurityAuditStart(reqLog, request, len(body), false)
 	decision := coordinator.Check(c.Request.Context(), request)
+	decision = applyPolicyPenaltyGuardAndCharge(c, legacy, apiKey, subject, protocol, model, body, decision)
 	if decision.AllowNextStage && cacheCompletion {
 		c.Set(securityAuditCompletedContextKey, true)
 	}
 	logSecurityAuditDone(reqLog, request, decision, false)
 	return &decision
+}
+
+func resolvePolicyPenaltyService(legacy *service.ContentModerationService) *service.PolicyPenaltyService {
+	if legacy != nil {
+		return legacy.PolicyPenalty()
+	}
+	return service.DefaultPolicyPenaltyService()
+}
+
+// applyPolicyPenaltyGuardAndCharge runs the built-in high-precision anti-jailbreak/NSFW guard
+// when existing audit stages allow the request, and records tiered non-refundable penalty
+// charges (2x for violations 1..3 + warning email on 3rd strike, 4x for >3) for any confirmed
+// policy block decision.
+func applyPolicyPenaltyGuardAndCharge(
+	c *gin.Context,
+	legacy *service.ContentModerationService,
+	apiKey *service.APIKey,
+	subject middleware2.AuthSubject,
+	protocol, model string,
+	body []byte,
+	decision securityaudit.Decision,
+) securityaudit.Decision {
+	penaltySvc := resolvePolicyPenaltyService(legacy)
+	if penaltySvc == nil || c == nil || c.Request == nil {
+		return decision
+	}
+
+	source := service.PolicyPenaltySourcePreAudit
+	if decision.AllowNextStage {
+		match := penaltySvc.CheckBuiltinGuard(c.Request.Context(), protocol, model, body)
+		if !match.Blocked {
+			return decision
+		}
+		source = service.PolicyPenaltySourceBuiltinGuard
+		decision = securityaudit.Decision{
+			Kind:           securityaudit.DecisionBlock,
+			HTTPStatus:     http.StatusForbidden,
+			ErrorCode:      "content_policy_violation",
+			ClientMessage:  match.Reason,
+			AllowNextStage: false,
+			Legacy:         decision.Legacy,
+			Prompt:         decision.Prompt,
+		}
+	}
+
+	// Only charge on explicit policy blocks (never on third-party audit service outages).
+	if decision.Kind != securityaudit.DecisionBlock {
+		return decision
+	}
+	if c.GetBool(policyPenaltyChargedContextKey) {
+		return decision
+	}
+
+	userID := subject.UserID
+	userEmail := ""
+	var apiKeyID, groupID *int64
+	if apiKey != nil {
+		if userID <= 0 {
+			userID = apiKey.UserID
+		}
+		if apiKey.ID > 0 {
+			id := apiKey.ID
+			apiKeyID = &id
+		}
+		if apiKey.GroupID != nil {
+			gid := *apiKey.GroupID
+			groupID = &gid
+		} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+			gid := apiKey.Group.ID
+			groupID = &gid
+		}
+		if apiKey.User != nil {
+			userEmail = apiKey.User.Email
+		}
+	}
+	if userID <= 0 {
+		return decision
+	}
+
+	baseCost := 0.0
+	if rawCost, exists := c.Get(policyPenaltyBaseCostContextKey); exists {
+		if f, ok := rawCost.(float64); ok && f > 0 {
+			baseCost = f
+		}
+	}
+	endpoint := ""
+	if c.Request.URL != nil {
+		endpoint = c.Request.URL.Path
+	}
+	reqType := service.ClassifyPolicyRequestType(protocol, model, endpoint)
+	reason := strings.TrimSpace(decision.ClientMessage)
+	if reason == "" {
+		reason = strings.TrimSpace(decision.ErrorCode)
+	}
+
+	res, err := penaltySvc.RecordViolationAndCharge(c.Request.Context(), service.PolicyPenaltyInput{
+		UserID:      userID,
+		UserEmail:   userEmail,
+		APIKeyID:    apiKeyID,
+		GroupID:     groupID,
+		RequestID:   c.GetString("request_id"),
+		Source:      source,
+		RequestType: reqType,
+		Protocol:    protocol,
+		Model:       model,
+		Reason:      reason,
+		BaseCostUSD: baseCost,
+	})
+	if err == nil && res != nil && res.Applied {
+		c.Set(policyPenaltyChargedContextKey, true)
+		if strings.TrimSpace(res.ClientNotice) != "" {
+			if strings.TrimSpace(decision.ClientMessage) != "" && !strings.Contains(decision.ClientMessage, res.ClientNotice) {
+				decision.ClientMessage = strings.TrimSpace(decision.ClientMessage) + "；" + res.ClientNotice
+			} else {
+				decision.ClientMessage = res.ClientNotice
+			}
+			if decision.Legacy != nil && decision.Legacy.Blocked {
+				decision.Legacy.Message = decision.ClientMessage
+			}
+		}
+	}
+	return decision
+}
+
+// maybeChargeUpstreamPolicyViolation catches upstream safety / NSFW / content-policy rejections
+// returned by non-Runway text & image providers (OpenAI / Anthropic / Gemini / Images) that
+// bypassed pre-audit, charging the same tiered non-refundable penalty (2x for 1..3, 4x for >3)
+// with per-request deduplication.
+func maybeChargeUpstreamPolicyViolation(c *gin.Context, responseBody []byte) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	if c.GetBool(policyPenaltyChargedContextKey) {
+		return
+	}
+	penaltySvc := service.DefaultPolicyPenaltyService()
+	if penaltySvc == nil {
+		return
+	}
+	status := c.Writer.Status()
+	upstreamStatus := c.GetInt(service.OpsUpstreamStatusCodeKey)
+	effectiveStatus := upstreamStatus
+	if effectiveStatus == 0 {
+		effectiveStatus = status
+	}
+	// Only penalize explicit client-side policy refusal statuses (never 401/429/5xx).
+	switch effectiveStatus {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusUnavailableForLegalReasons:
+	default:
+		return
+	}
+	// Runway video endpoints handle upstream rejection + hold capture inside RunwayVideoService.
+	path := ""
+	if c.Request.URL != nil {
+		path = strings.ToLower(c.Request.URL.Path)
+	}
+	if c.Request.Method != http.MethodPost {
+		return
+	}
+	if strings.Contains(path, "/text_to_video") || strings.Contains(path, "/image_to_video") ||
+		strings.Contains(path, "/text-to-video") || strings.Contains(path, "/image-to-video") ||
+		strings.Contains(path, "/video_generation") || strings.Contains(path, "/video-synthesis") ||
+		strings.Contains(path, "/videos/") || strings.HasSuffix(path, "/videos") ||
+		strings.Contains(path, "/contents/generations/tasks") || strings.Contains(path, ":predictlongrunning") {
+		return
+	}
+
+	upstreamMsg := strings.TrimSpace(c.GetString(service.OpsUpstreamErrorMessageKey))
+	upstreamDetail := strings.TrimSpace(c.GetString(service.OpsUpstreamErrorDetailKey))
+	combined := strings.TrimSpace(upstreamMsg + " " + upstreamDetail)
+	if combined == "" && len(responseBody) > 0 {
+		limit := len(responseBody)
+		if limit > 2048 {
+			limit = 2048
+		}
+		combined = string(responseBody[:limit])
+	}
+	if !service.IsUpstreamContentPolicyRejection(combined) {
+		return
+	}
+
+	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil || apiKey.UserID <= 0 {
+		return
+	}
+	var apiKeyID, groupID *int64
+	if apiKey.ID > 0 {
+		id := apiKey.ID
+		apiKeyID = &id
+	}
+	if apiKey.GroupID != nil {
+		gid := *apiKey.GroupID
+		groupID = &gid
+	} else if apiKey.Group != nil && apiKey.Group.ID > 0 {
+		gid := apiKey.Group.ID
+		groupID = &gid
+	}
+	userEmail := ""
+	if apiKey.User != nil {
+		userEmail = apiKey.User.Email
+	}
+	model := strings.TrimSpace(c.GetString("ops_model"))
+	reqType := service.ClassifyPolicyRequestType("", model, path)
+	reason := upstreamMsg
+	if reason == "" {
+		reason = "上游模型内容安全审核拒绝（content_policy_violation）"
+	}
+
+	res, err := penaltySvc.RecordViolationAndCharge(c.Request.Context(), service.PolicyPenaltyInput{
+		UserID:      apiKey.UserID,
+		UserEmail:   userEmail,
+		APIKeyID:    apiKeyID,
+		GroupID:     groupID,
+		RequestID:   c.GetString("request_id"),
+		Source:      service.PolicyPenaltySourceUpstreamModel,
+		RequestType: reqType,
+		Protocol:    path,
+		Model:       model,
+		Reason:      reason,
+	})
+	if err == nil && res != nil && res.Applied {
+		c.Set(policyPenaltyChargedContextKey, true)
+	}
 }
 
 func logSecurityAuditStart(reqLog *zap.Logger, request securityaudit.Request, bodyBytes int, cached bool) {

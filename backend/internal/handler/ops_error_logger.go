@@ -1094,6 +1094,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if _, rejected := middleware2.GetIngressRejectReason(c); rejected {
 			return
 		}
+		maybeChargeUpstreamPolicyViolation(c, w.capturedBytes())
 
 		if ops == nil {
 			return

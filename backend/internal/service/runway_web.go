@@ -162,7 +162,24 @@ func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID
 		return nil, &RunwayHTTPError{Stage: stage, Status: resp.StatusCode, Ambiguous: method == http.MethodPost && path == "/v1/tasks"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &RunwayHTTPError{Stage: stage, Status: resp.StatusCode, Ambiguous: method == http.MethodPost && path == "/v1/tasks" && resp.StatusCode >= 500}
+		policyViolation := false
+		failureCategory := ""
+		if resp.StatusCode == http.StatusBadRequest ||
+			resp.StatusCode == http.StatusForbidden ||
+			resp.StatusCode == http.StatusUnprocessableEntity ||
+			resp.StatusCode == http.StatusUnavailableForLegalReasons {
+			if IsUpstreamContentPolicyRejection(string(respBody)) {
+				policyViolation = true
+				failureCategory = "content_policy_violation"
+			}
+		}
+		return nil, &RunwayHTTPError{
+			Stage:           stage,
+			Status:          resp.StatusCode,
+			Ambiguous:       method == http.MethodPost && path == "/v1/tasks" && resp.StatusCode >= 500,
+			PolicyViolation: policyViolation,
+			FailureCategory: failureCategory,
+		}
 	}
 	return respBody, nil
 }
@@ -730,10 +747,24 @@ func (a *WebRunwayAdapter) GetTask(ctx context.Context, session RunwaySession, t
 		task.ThumbnailURL = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"artifacts.0.previewUrls.0").String())
 	}
 	if status == "failed" {
-		task.FailureReason = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"error").String())
-		if task.FailureReason == "" {
-			task.FailureReason = strings.TrimSpace(gjson.GetBytes(body, taskPrefix+"error.message").String())
+		reasons := make([]string, 0, 4)
+		seen := make(map[string]struct{}, 4)
+		for _, field := range []string{"failureCode", "failure", "failureReason", "moderationReason", "error", "error.code", "error.message"} {
+			res := gjson.GetBytes(body, taskPrefix+field)
+			if res.Type != gjson.String {
+				continue
+			}
+			v := strings.TrimSpace(res.String())
+			if v == "" {
+				continue
+			}
+			if _, dup := seen[v]; dup {
+				continue
+			}
+			seen[v] = struct{}{}
+			reasons = append(reasons, v)
 		}
+		task.FailureReason = strings.Join(reasons, " | ")
 	}
 	return task, nil
 }
@@ -771,9 +802,11 @@ func (a *WebRunwayAdapter) GetCredits(ctx context.Context, session RunwaySession
 
 // RunwayHTTPError never contains credentials, prompts or upstream response bodies.
 type RunwayHTTPError struct {
-	Stage     string
-	Status    int
-	Ambiguous bool
+	Stage           string
+	Status          int
+	Ambiguous       bool
+	PolicyViolation bool
+	FailureCategory string
 }
 
 func (e *RunwayHTTPError) Error() string {

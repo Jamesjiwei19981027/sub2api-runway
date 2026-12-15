@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -58,14 +59,34 @@ type DocsVideoProtocolItem struct {
 	SummaryEn      string   `json:"summary_en"`
 }
 
+// DocsPolicySummary exposes public platform content safety boundaries and tiered penalty rules.
+type DocsPolicySummary struct {
+	Enabled             bool    `json:"enabled"`
+	WarningThreshold    int     `json:"warning_threshold"`
+	Tier1Multiplier     float64 `json:"tier1_multiplier"`
+	Tier2Multiplier     float64 `json:"tier2_multiplier"`
+	TextBasePenaltyUSD  float64 `json:"text_base_penalty_usd"`
+	ImageBasePenaltyUSD float64 `json:"image_base_penalty_usd"`
+	VideoBasePenaltyUSD float64 `json:"video_base_penalty_usd"`
+	NonRefundable       bool    `json:"non_refundable"`
+}
+
 // DocsCatalogResponse is the JSON payload returned by GET /api/v1/docs/catalog.
 type DocsCatalogResponse struct {
-	BaseURL         string                  `json:"base_url"`
-	LLMsTxtURL      string                  `json:"llms_txt_url"`
-	AgentMarkdownURL string                 `json:"agent_md_url"`
-	VideoModelCount int                     `json:"video_model_count"`
-	VideoModels     []DocsVideoModelItem    `json:"video_models"`
-	VideoProtocols  []DocsVideoProtocolItem `json:"video_protocols"`
+	BaseURL          string                  `json:"base_url"`
+	LLMsTxtURL       string                  `json:"llms_txt_url"`
+	AgentMarkdownURL string                  `json:"agent_md_url"`
+	VideoModelCount  int                     `json:"video_model_count"`
+	VideoModels      []DocsVideoModelItem    `json:"video_models"`
+	VideoProtocols   []DocsVideoProtocolItem `json:"video_protocols"`
+	ContentPolicy    DocsPolicySummary       `json:"content_policy"`
+}
+
+func currentPublicPolicyPenaltyConfig(c *gin.Context) service.PolicyPenaltyConfig {
+	if svc := service.DefaultPolicyPenaltyService(); svc != nil && c != nil && c.Request != nil {
+		return svc.GetConfig(c.Request.Context())
+	}
+	return service.DefaultPolicyPenaltyConfig()
 }
 
 // resolvePublicBaseURL computes a safe public scheme://host[:port] base URL from the incoming request.
@@ -157,6 +178,7 @@ func ServeDocsCatalog(c *gin.Context) {
 		})
 	}
 
+	policyCfg := currentPublicPolicyPenaltyConfig(c)
 	c.Header("Cache-Control", "public, max-age=300")
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
@@ -167,6 +189,16 @@ func ServeDocsCatalog(c *gin.Context) {
 			VideoModelCount:  len(items),
 			VideoModels:      items,
 			VideoProtocols:   buildDocsVideoProtocols(),
+			ContentPolicy: DocsPolicySummary{
+				Enabled:             policyCfg.Enabled,
+				WarningThreshold:    policyCfg.WarningThreshold,
+				Tier1Multiplier:     policyCfg.Tier1Multiplier,
+				Tier2Multiplier:     policyCfg.Tier2Multiplier,
+				TextBasePenaltyUSD:  policyCfg.TextBasePenaltyUSD,
+				ImageBasePenaltyUSD: policyCfg.ImageBasePenaltyUSD,
+				VideoBasePenaltyUSD: policyCfg.VideoBasePenaltyUSD,
+				NonRefundable:       true,
+			},
 		},
 	})
 }
@@ -262,6 +294,10 @@ func BuildAgentDocsMarkdown(baseURL string) string {
 	}
 
 	specs := service.AllRunwayModelSpecs()
+	policyCfg := service.DefaultPolicyPenaltyConfig()
+	if svc := service.DefaultPolicyPenaltyService(); svc != nil {
+		policyCfg = svc.GetConfig(context.Background())
+	}
 	var b strings.Builder
 
 	fmt.Fprintf(&b, `# API Gateway Developer & AI Agent Guide
@@ -269,6 +305,20 @@ func BuildAgentDocsMarkdown(baseURL string) string {
 > Machine-readable endpoint: `+"`%s/llms.txt`"+`
 > Downloadable Markdown: `+"`%s/api/v1/docs/agent.md?download=1`"+`
 > Structured JSON Catalog: `+"`%s/api/v1/docs/catalog`"+`
+
+## 0. Content Safety Boundaries & Non-Refundable Tiered Penalty Policy (MUST READ)
+
+All endpoints (**Text Chat, Image Generation, and Video Generation**) enforce strict content safety and anti-jailbreak protection across both **platform pre-audit** and **upstream provider safety filters** (merged per user account):
+
+- **Strictly Prohibited**: Explicit pornography / NSFW nudity & sexual acts, jailbreak / safety-bypass prompts (e.g. DAN / bypass NSFW filter / 破限越狱), child exploitation / minor sexualization, extreme violence/gore, illegal content, and non-consensual celebrity deepfakes.
+- **Tiered Non-Refundable Penalty Rules**:
+  - **Violations 1 to %d**: Charged at **%.0fx** of the request cost (**NO REFUND**).
+  - **On Violation #%d**: A formal **warning email** is automatically sent to the account's registered email address.
+  - **Beyond %d Violations (Violation #%d and above)**: Every subsequent violation is charged at **%.0fx** (**NO REFUND**).
+  - **Base Cost Reference**: Video tasks use the exact estimated task cost; pre-blocked text/image requests use the platform base penalty ($%.2f / $%.2f) multiplied by %.0fx or %.0fx.
+- **Transient Upstream Errors**: Normal compliant requests that fail due to upstream network timeouts, rate limits, or 5xx outages are **NOT** counted as violations and remain **100%% auto-refunded**.
+
+---
 
 ## 1. Base URL & Authentication
 
@@ -509,6 +559,10 @@ You can use **each vendor's official native API format directly** without rewrit
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 `,
 		baseURL, baseURL, baseURL,
+		policyCfg.WarningThreshold, policyCfg.Tier1Multiplier,
+		policyCfg.WarningThreshold,
+		policyCfg.WarningThreshold, policyCfg.WarningThreshold+1, policyCfg.Tier2Multiplier,
+		policyCfg.TextBasePenaltyUSD, policyCfg.ImageBasePenaltyUSD, policyCfg.Tier1Multiplier, policyCfg.Tier2Multiplier,
 		baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,

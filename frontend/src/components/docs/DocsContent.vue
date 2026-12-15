@@ -113,6 +113,89 @@
       </div>
     </div>
 
+    <!-- 内容安全边界与违规破限阶梯扣费说明 -->
+    <div
+      v-if="policySummary.enabled"
+      class="rounded-2xl border border-amber-200/90 bg-amber-50/70 p-4 shadow-sm dark:border-amber-800/60 dark:bg-amber-950/25 sm:p-5"
+    >
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div class="flex items-start gap-2.5">
+          <div
+            class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+          >
+            <Icon name="exclamationTriangle" size="sm" />
+          </div>
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-amber-950 dark:text-amber-100 sm:text-base">
+              {{ t('docs.policy.title') }}
+            </h2>
+            <p class="mt-0.5 text-xs leading-relaxed text-amber-900/80 dark:text-amber-200/80">
+              {{ t('docs.policy.subtitle') }}
+            </p>
+          </div>
+        </div>
+        <span
+          class="inline-flex w-fit shrink-0 items-center rounded-full bg-rose-100 px-2.5 py-1 text-xs font-semibold text-rose-800 dark:bg-rose-900/40 dark:text-rose-200"
+        >
+          {{ t('docs.policy.nonRefundableBadge') }}
+        </span>
+      </div>
+
+      <div class="mt-3.5 grid gap-2.5 text-xs leading-relaxed md:grid-cols-2">
+        <div class="rounded-xl border border-amber-200/70 bg-white/80 p-3 dark:border-amber-900/50 dark:bg-dark-900/50">
+          <div class="font-semibold text-gray-900 dark:text-white">{{ t('docs.policy.prohibitedTitle') }}</div>
+          <p class="mt-1 text-gray-600 dark:text-dark-300">{{ t('docs.policy.prohibitedDesc') }}</p>
+        </div>
+
+        <div class="rounded-xl border border-amber-200/70 bg-white/80 p-3 dark:border-amber-900/50 dark:bg-dark-900/50">
+          <div class="font-semibold text-gray-900 dark:text-white">{{ t('docs.policy.tieredTitle') }}</div>
+          <ul class="mt-1 space-y-1 text-gray-600 dark:text-dark-300">
+            <li>
+              •
+              {{
+                t('docs.policy.tier1Item', {
+                  threshold: policySummary.warning_threshold,
+                  tier1: formatPolicyMultiplier(policySummary.tier1_multiplier),
+                })
+              }}
+            </li>
+            <li>
+              •
+              {{
+                t('docs.policy.warningItem', {
+                  threshold: policySummary.warning_threshold,
+                })
+              }}
+            </li>
+            <li>
+              •
+              {{
+                t('docs.policy.tier2Item', {
+                  threshold: policySummary.warning_threshold,
+                  nextCount: policySummary.warning_threshold + 1,
+                  tier2: formatPolicyMultiplier(policySummary.tier2_multiplier),
+                })
+              }}
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="mt-2.5 flex flex-col gap-1.5 text-xs text-amber-900/85 dark:text-amber-200/85 sm:flex-row sm:items-center sm:justify-between">
+        <span>
+          {{
+            t('docs.policy.baseCostNote', {
+              textBase: policySummary.text_base_penalty_usd.toFixed(2),
+              imageBase: policySummary.image_base_penalty_usd.toFixed(2),
+            })
+          }}
+        </span>
+        <span class="font-medium text-emerald-800 dark:text-emerald-300">
+          {{ t('docs.policy.normalRefundNote') }}
+        </span>
+      </div>
+    </div>
+
     <!-- 主分类 Tab -->
     <div class="flex flex-wrap gap-2 border-b border-gray-200 pb-3 dark:border-dark-700">
       <button
@@ -691,6 +774,7 @@ import { useAppStore } from '@/stores'
 import {
   getAgentDocsMarkdown,
   type DocsCatalogResponse,
+  type DocsPolicySummary,
   type DocsVideoModelItem,
   type DocsVideoProtocolItem,
 } from '@/api/docs'
@@ -738,6 +822,21 @@ const baseUrl = computed(() => {
 })
 const llmsTxtUrl = computed(() => `${baseUrl.value}/llms.txt`)
 const downloadMarkdownUrl = computed(() => `${baseUrl.value}/api/v1/docs/agent.md?download=1`)
+
+const policySummary = computed<DocsPolicySummary>(() => ({
+  enabled: props.catalog?.content_policy?.enabled ?? true,
+  warning_threshold: props.catalog?.content_policy?.warning_threshold ?? 3,
+  tier1_multiplier: props.catalog?.content_policy?.tier1_multiplier ?? 2,
+  tier2_multiplier: props.catalog?.content_policy?.tier2_multiplier ?? 4,
+  text_base_penalty_usd: props.catalog?.content_policy?.text_base_penalty_usd ?? 0.1,
+  image_base_penalty_usd: props.catalog?.content_policy?.image_base_penalty_usd ?? 0.2,
+  video_base_penalty_usd: props.catalog?.content_policy?.video_base_penalty_usd ?? 0.5,
+  non_refundable: props.catalog?.content_policy?.non_refundable ?? true,
+}))
+
+function formatPolicyMultiplier(v: number): string {
+  return Number.isInteger(v) ? `${v}x` : `${v.toFixed(1)}x`
+}
 
 function markCopied(id: string) {
   copiedId.value = id

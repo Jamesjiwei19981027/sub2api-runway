@@ -43,6 +43,17 @@ export interface DocsVideoProtocolItem {
   summary_en: string
 }
 
+export interface DocsPolicySummary {
+  enabled: boolean
+  warning_threshold: number
+  tier1_multiplier: number
+  tier2_multiplier: number
+  text_base_penalty_usd: number
+  image_base_penalty_usd: number
+  video_base_penalty_usd: number
+  non_refundable: boolean
+}
+
 export interface DocsCatalogResponse {
   base_url: string
   llms_txt_url: string
@@ -50,6 +61,7 @@ export interface DocsCatalogResponse {
   video_model_count: number
   video_models: DocsVideoModelItem[]
   video_protocols: DocsVideoProtocolItem[]
+  content_policy?: DocsPolicySummary
 }
 
 export async function getDocsCatalog(options?: { signal?: AbortSignal }): Promise<DocsCatalogResponse> {

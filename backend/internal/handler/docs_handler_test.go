@@ -38,6 +38,9 @@ func TestDocsHandlers_LLMsTxtAndCatalog(t *testing.T) {
 	require.Contains(t, body, "gpt-6.3-astra")
 	require.Contains(t, body, "seedance-2-5")
 	require.Contains(t, body, "happywan")
+	require.Contains(t, body, "Non-Refundable Tiered Penalty Policy")
+	require.Contains(t, body, "2x")
+	require.Contains(t, body, "4x")
 
 	// 2. GET /api/v1/docs/agent.md?download=1 sets Content-Disposition
 	dlReq := httptest.NewRequest(http.MethodGet, "/api/v1/docs/agent.md?download=1", nil)

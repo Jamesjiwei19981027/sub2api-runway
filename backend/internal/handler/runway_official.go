@@ -210,6 +210,9 @@ func (h *OpenAIGatewayHandler) runwayTasksWithProtocol(c *gin.Context, opts serv
 			h.writeOfficialVideoError(c, opts.Protocol, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 			return
 		}
+		if estCost, ok := h.runwayVideo.EstimateVideoCost(c.Request.Context(), key, parsed); ok {
+			c.Set(policyPenaltyBaseCostContextKey, estCost)
+		}
 		moderationBody := service.GrokMediaRequestInfo{Model: parsed.Model, Prompt: parsed.Prompt}.ModerationBody()
 		decision := h.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, parsed.Model, moderationBody)
 		if decision != nil && !decision.AllowNextStage {

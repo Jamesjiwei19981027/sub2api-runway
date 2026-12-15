@@ -544,6 +544,7 @@ type ContentModerationService struct {
 	runtimeRefreshRetryAt    atomic.Int64
 	keyHealthMu              sync.Mutex
 	keyHealth                map[string]*contentModerationKeyHealth
+	policyPenalty            *PolicyPenaltyService
 }
 
 type contentModerationRuntimeSnapshot struct {
@@ -615,6 +616,22 @@ func NewContentModerationService(
 		go svc.cleanupWorker()
 	}
 	return svc
+}
+
+// SetPolicyPenaltyService attaches the tiered policy violation penalty service.
+func (s *ContentModerationService) SetPolicyPenaltyService(p *PolicyPenaltyService) {
+	if s == nil {
+		return
+	}
+	s.policyPenalty = p
+}
+
+// PolicyPenalty returns the attached PolicyPenaltyService (or process default fallback).
+func (s *ContentModerationService) PolicyPenalty() *PolicyPenaltyService {
+	if s != nil && s.policyPenalty != nil {
+		return s.policyPenalty
+	}
+	return DefaultPolicyPenaltyService()
 }
 
 func (s *ContentModerationService) GetConfig(ctx context.Context) (*ContentModerationConfigView, error) {
