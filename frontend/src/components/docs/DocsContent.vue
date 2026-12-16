@@ -311,6 +311,42 @@
         </div>
       </div>
 
+      <!-- 免费提交前估价 & 实时费率接口 -->
+      <div class="space-y-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-5 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+        <div>
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('docs.video.pricingCardTitle') }}</h3>
+          <p class="mt-1 text-xs leading-relaxed text-gray-600 dark:text-dark-300">{{ t('docs.video.pricingCardDesc') }}</p>
+        </div>
+        <div class="grid gap-3 lg:grid-cols-2">
+          <div class="overflow-hidden rounded-xl border border-gray-200 bg-gray-950 text-gray-100 dark:border-dark-700">
+            <div class="flex items-center justify-between border-b border-gray-800 px-3.5 py-2 text-xs text-gray-400">
+              <span>{{ t('docs.video.estimateEndpointLabel') }} · POST /v1/videos/estimate</span>
+              <button
+                type="button"
+                class="rounded px-2 py-0.5 text-xs text-gray-200 hover:bg-gray-800"
+                @click="copyText(videoEstimateSnippet, 'vid-estimate')"
+              >
+                {{ copiedId === 'vid-estimate' ? t('docs.copied') : t('docs.copyCode') }}
+              </button>
+            </div>
+            <pre class="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed">{{ videoEstimateSnippet }}</pre>
+          </div>
+          <div class="overflow-hidden rounded-xl border border-gray-200 bg-gray-950 text-gray-100 dark:border-dark-700">
+            <div class="flex items-center justify-between border-b border-gray-800 px-3.5 py-2 text-xs text-gray-400">
+              <span>{{ t('docs.video.pricingListLabel') }} · GET /v1/videos/pricing</span>
+              <button
+                type="button"
+                class="rounded px-2 py-0.5 text-xs text-gray-200 hover:bg-gray-800"
+                @click="copyText(videoPricingSnippet, 'vid-pricing')"
+              >
+                {{ copiedId === 'vid-pricing' ? t('docs.copied') : t('docs.copyCode') }}
+              </button>
+            </div>
+            <pre class="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed">{{ videoPricingSnippet }}</pre>
+          </div>
+        </div>
+      </div>
+
       <div class="flex flex-wrap gap-2">
         <button
           v-for="proto in videoProtocols"
@@ -433,6 +469,10 @@
           </span>
         </div>
 
+        <div class="rounded-xl border border-emerald-200/70 bg-emerald-50/50 px-3.5 py-2 text-xs leading-relaxed text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-200">
+          {{ t('docs.models.pricingHintBanner') }}
+        </div>
+
         <div class="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -486,6 +526,7 @@
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colProvider') }}</th>
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colAliases') }}</th>
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colResolutions') }}</th>
+                <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colPricing') }}</th>
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colDuration') }}</th>
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colRatios') }}</th>
                 <th class="px-3 py-2.5 font-semibold text-gray-600 dark:text-dark-300">{{ t('docs.models.colCapabilities') }}</th>
@@ -516,6 +557,21 @@
                 </td>
                 <td class="whitespace-nowrap px-3 py-2.5 font-mono text-gray-700 dark:text-dark-200">
                   {{ item.resolutions.join(' / ') || item.default_resolution }}
+                </td>
+                <td class="px-3 py-2.5">
+                  <div v-if="formatVideoPricingTiers(item).length" class="flex flex-wrap gap-1">
+                    <span
+                      v-for="tier in formatVideoPricingTiers(item)"
+                      :key="tier.res"
+                      class="inline-flex items-center gap-1 whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200"
+                    >
+                      <span class="text-emerald-600/80 dark:text-emerald-300/80">{{ tier.res }}</span>
+                      <span>${{ tier.price }}/s</span>
+                    </span>
+                  </div>
+                  <span v-else class="whitespace-nowrap font-mono text-[11px] text-gray-400 dark:text-dark-500">
+                    {{ t('docs.models.priceByKeyHint') }}
+                  </span>
                 </td>
                 <td class="whitespace-nowrap px-3 py-2.5 text-gray-700 dark:text-dark-200">
                   {{ formatDuration(item) }}
@@ -598,7 +654,11 @@
       <div class="space-y-3 rounded-2xl border border-gray-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-800/90">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('docs.multimodal.exampleTitle') }}</h3>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="rounded-xl border border-emerald-200/70 bg-emerald-50/50 px-3.5 py-2 text-xs leading-relaxed text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-200">
+          {{ t('docs.models.pricingHintBanner') }}
+        </div>
+
+        <div class="flex flex-wrap gap-1.5">
             <button
               v-for="item in multimodalExamples"
               :key="item.id"
@@ -1016,6 +1076,31 @@ function formatCapabilities(m: DocsVideoModelItem): string {
   if (m.max_image_references > 0) parts.push(isZh.value ? `多图≤${m.max_image_references}` : `Refs≤${m.max_image_references}`)
   return parts.join(' · ')
 }
+
+function formatVideoPricingTiers(m: DocsVideoModelItem): { res: string; price: string }[] {
+  const prices = m.pricing_usd_per_second
+  if (!prices) return []
+  const order = m.resolutions?.length ? m.resolutions : Object.keys(prices)
+  const out: { res: string; price: string }[] = []
+  for (const res of order) {
+    const val = prices[res]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const formatted = val.toFixed(6).replace(/0+$/, '').replace(/\.$/, '.00')
+      const [intPart, decPart = ''] = formatted.split('.')
+      const padded = decPart.length < 2 ? `${intPart}.${decPart.padEnd(2, '0')}` : formatted
+      out.push({ res, price: padded })
+    }
+  }
+  return out
+}
+
+const effectiveKeyPlaceholder = computed(() => previewApiKey.value.trim() || 'YOUR_API_KEY')
+const videoEstimateSnippet = computed(() =>
+  `curl -sS -X POST "${baseUrl.value}/v1/videos/estimate" \\\n  -H "Authorization: Bearer ${effectiveKeyPlaceholder.value}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"seedance-2-5","resolution":"480p","duration":8,"ratio":"16:9"}'`
+)
+const videoPricingSnippet = computed(() =>
+  `curl -sS "${baseUrl.value}/v1/videos/pricing" \\\n  -H "Authorization: Bearer ${effectiveKeyPlaceholder.value}"`
+)
 
 const activeMultimodal = ref<MultimodalExampleKey>('responses_audio')
 const activeMultimodalLang = ref<'curl' | 'python'>('curl')

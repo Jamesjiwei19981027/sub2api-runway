@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // RunwayTasks exposes Runway text-to-video and image-to-video creation and
@@ -151,6 +153,172 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, payload)
+}
+
+// RunwayVideoPricing returns the live per-second USD rate card for all priced video models
+// available to the caller's API key (zero-charge, read-only).
+// GET /v1/videos/pricing
+func (h *OpenAIGatewayHandler) RunwayVideoPricing(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("CDN-Cache-Control", "no-store")
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || key == nil || key.Group == nil || (key.Group.Platform != service.PlatformRunway && key.Group.Platform != service.PlatformComposite) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Video pricing requires a Runway or composite group")
+		return
+	}
+	if h.runwayVideo == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "runway_unavailable", "Runway task service is unavailable")
+		return
+	}
+	catalog, err := h.runwayVideo.ListVideoPricingForKey(c.Request.Context(), key)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, catalog)
+}
+
+// RunwayVideoEstimate computes an exact, zero-charge pre-flight cost quote for a video
+// generation request (using the exact same billing formula as task submission) without
+// holding balance or calling upstream providers.
+// GET/POST /v1/videos/estimate, GET/POST /v1/videos/quote
+func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("CDN-Cache-Control", "no-store")
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	if !ok || key == nil || key.Group == nil || (key.Group.Platform != service.PlatformRunway && key.Group.Platform != service.PlatformComposite) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "Video estimation requires a Runway or composite group")
+		return
+	}
+	if h.runwayVideo == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "runway_unavailable", "Runway task service is unavailable")
+		return
+	}
+	if key.Group.IsSubscriptionType() {
+		h.errorResponse(c, http.StatusBadRequest, "RUNWAY_BALANCE_GROUP", "Runway requires a balance-billed group")
+		return
+	}
+
+	rawBody, err := buildVideoEstimateRawBody(c)
+	if err != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	normalized, normErr := service.NormalizeOfficialVideoRequest(rawBody, service.OfficialVideoRequestOptions{
+		Protocol: service.RunwayProtocolNative,
+	})
+	if normErr != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", normErr.Error())
+		return
+	}
+	parsed, parseErr := service.ParseRunwayRequest(normalized.Body)
+	if parseErr != nil {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", parseErr.Error())
+		return
+	}
+	if key.Group.ModelAllowlistEnabled() && !key.Group.ModelAllowlist.Allows(parsed.Model) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", fmt.Sprintf("Model %q is not allowed for this API key group", parsed.Model))
+		return
+	}
+
+	quote, err := h.runwayVideo.QuoteVideoRequest(c.Request.Context(), key, parsed)
+	if err != nil {
+		if errors.Is(err, service.ErrRunwayPricing) {
+			spec, _ := service.LookupRunwayModelSpec(parsed.Model)
+			effMult := h.runwayVideo.ResolveEffectiveVideoMultiplier(c.Request.Context(), key)
+			_, avail := service.ResolveRunwayModelPricingForGroup(spec, key.Group, effMult)
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": gin.H{
+					"type":                                "RUNWAY_PRICE_REQUIRED",
+					"code":                                "RUNWAY_PRICE_REQUIRED",
+					"message":                             fmt.Sprintf("No explicit video price configured for %s at resolution %s in this group", parsed.Model, parsed.Resolution),
+					"model":                               parsed.Model,
+					"resolution":                          parsed.Resolution,
+					"available_resolutions_usd_per_second": avail,
+				},
+			})
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, quote)
+}
+
+func buildVideoEstimateRawBody(c *gin.Context) ([]byte, error) {
+	if c.Request.Method == http.MethodGet {
+		model := firstNonEmptyString(strings.TrimSpace(c.Query("model")), strings.TrimSpace(c.Query("model_name")))
+		if model == "" {
+			return nil, fmt.Errorf("model query parameter is required (e.g. ?model=seedance-2-5&resolution=480p&duration=8)")
+		}
+		payload := map[string]any{
+			"model":  model,
+			"prompt": "dry-run estimate",
+		}
+		if res := strings.TrimSpace(c.Query("resolution")); res != "" {
+			payload["resolution"] = res
+		}
+		if size := strings.TrimSpace(c.Query("size")); size != "" {
+			payload["size"] = size
+		}
+		if ratio := firstNonEmptyString(strings.TrimSpace(c.Query("ratio")), strings.TrimSpace(c.Query("aspect_ratio"))); ratio != "" {
+			payload["ratio"] = ratio
+		}
+		if dur := firstNonEmptyString(strings.TrimSpace(c.Query("duration")), strings.TrimSpace(c.Query("duration_seconds")), strings.TrimSpace(c.Query("seconds"))); dur != "" {
+			payload["duration"] = dur
+		}
+		if fmtVal := strings.TrimSpace(c.Query("output_format")); fmtVal != "" {
+			payload["output_format"] = fmtVal
+		}
+		return json.Marshal(payload)
+	}
+
+	if ct := strings.TrimSpace(c.GetHeader("Content-Type")); ct != "" {
+		mediaType, _, parseErr := mime.ParseMediaType(ct)
+		if parseErr != nil || mediaType != "application/json" {
+			return nil, fmt.Errorf("estimate endpoint requires application/json")
+		}
+	}
+	const maxEstimateBody int64 = 4 << 20
+	raw, readErr := io.ReadAll(io.LimitReader(c.Request.Body, maxEstimateBody+1))
+	if readErr != nil || int64(len(raw)) > maxEstimateBody {
+		return nil, fmt.Errorf("estimate request body is too large")
+	}
+	if !gjson.ValidBytes(raw) || !gjson.ParseBytes(raw).IsObject() {
+		return nil, fmt.Errorf("request body must be a JSON object")
+	}
+	// Allow callers to omit prompt during dry-run estimation while preserving
+	// native Ark/DashScope/Veo inline flag prompts when provided.
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("request body must be a valid JSON object")
+	}
+	hasPrompt := strings.TrimSpace(gjson.GetBytes(raw, "prompt").String()) != "" ||
+		strings.TrimSpace(gjson.GetBytes(raw, "prompt_text").String()) != "" ||
+		strings.TrimSpace(gjson.GetBytes(raw, "input.prompt").String()) != "" ||
+		strings.TrimSpace(gjson.GetBytes(raw, "input.text").String()) != "" ||
+		strings.TrimSpace(gjson.GetBytes(raw, "instances.0.prompt").String()) != ""
+	if !hasPrompt && gjson.GetBytes(raw, "content").IsArray() {
+		for _, item := range gjson.GetBytes(raw, "content").Array() {
+			if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "text") && strings.TrimSpace(item.Get("text").String()) != "" {
+				hasPrompt = true
+				break
+			}
+		}
+	}
+	if !hasPrompt {
+		// If DashScope nested input/parameters payload is sent without input.prompt, populate input.prompt;
+		// otherwise populate top-level prompt.
+		if inputObj, ok := obj["input"].(map[string]any); ok {
+			inputObj["prompt"] = "dry-run estimate"
+		} else if _, hasParams := obj["parameters"].(map[string]any); hasParams && !gjson.GetBytes(raw, "instances").IsArray() {
+			obj["input"] = map[string]any{"prompt": "dry-run estimate"}
+		} else {
+			obj["prompt"] = "dry-run estimate"
+		}
+		return json.Marshal(obj)
+	}
+	return raw, nil
 }
 
 func buildRunwayExternalBaseURL(c *gin.Context) string {

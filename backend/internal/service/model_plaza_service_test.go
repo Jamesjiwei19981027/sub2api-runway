@@ -582,3 +582,53 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
 }
+
+func TestListGroups_RunwayVideoModelsAndPublicVideoPricing(t *testing.T) {
+	publicGroup := Group{
+		ID: 21, Name: "Runway Public", Platform: PlatformRunway,
+		RateMultiplier: 1.5, VideoRateIndependent: true, VideoRateMultiplier: 1.0,
+		VideoModelPrices: NormalizeVideoModelPrices(map[string]map[string]float64{
+			VideoPriceFamilyRunwaySeedance25: {"480p": 0.40, "720p": 0.60, "1080p": 1.36},
+		}),
+	}
+	exclusiveGroup := Group{
+		ID: 22, Name: "Runway VIP", Platform: PlatformRunway, IsExclusive: true,
+		RateMultiplier: 0.5,
+		VideoModelPrices: NormalizeVideoModelPrices(map[string]map[string]float64{
+			VideoPriceFamilyRunwaySeedance25: {"480p": 0.10, "4k": 0.90},
+		}),
+	}
+	svc := newPlazaService(nil, []Group{publicGroup, exclusiveGroup}, nil)
+
+	// 1. Model Plaza lists Runway video groups even with 0 channels, with BillingModeVideo & ordered resolution tiers.
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	var pubPlaza *PlazaGroup
+	for i := range out {
+		if out[i].ID == 21 {
+			pubPlaza = &out[i]
+		}
+	}
+	require.NotNil(t, pubPlaza)
+	require.Len(t, pubPlaza.Models, 1)
+	require.Equal(t, RunwayModelSeedance25, pubPlaza.Models[0].Name)
+	require.Equal(t, PlatformRunway, pubPlaza.Models[0].Platform)
+	require.NotNil(t, pubPlaza.Models[0].Pricing)
+	require.Equal(t, BillingModeVideo, pubPlaza.Models[0].Pricing.BillingMode)
+	require.Len(t, pubPlaza.Models[0].Pricing.Intervals, 3)
+	require.Equal(t, "480p", pubPlaza.Models[0].Pricing.Intervals[0].TierLabel)
+	require.InDelta(t, 0.40, *pubPlaza.Models[0].Pricing.Intervals[0].PerRequestPrice, 1e-9)
+	require.Equal(t, "720p", pubPlaza.Models[0].Pricing.Intervals[1].TierLabel)
+	require.Equal(t, "1080p", pubPlaza.Models[0].Pricing.Intervals[2].TierLabel)
+
+	// 2. ListPublicVideoPricing includes ONLY non-exclusive public groups and applies independent video multiplier.
+	pubPrices := svc.ListPublicVideoPricing(context.Background())
+	require.NotNil(t, pubPrices)
+	seedancePrices := pubPrices[RunwayModelSeedance25]
+	require.InDelta(t, 0.40, seedancePrices["480p"], 1e-9)
+	require.InDelta(t, 0.60, seedancePrices["720p"], 1e-9)
+	require.InDelta(t, 1.36, seedancePrices["1080p"], 1e-9)
+	_, leaked4k := seedancePrices["4k"]
+	require.False(t, leaked4k, "exclusive group pricing must never leak into public docs")
+}

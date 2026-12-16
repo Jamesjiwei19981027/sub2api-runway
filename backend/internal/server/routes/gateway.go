@@ -340,6 +340,13 @@ func RegisterGatewayRoutes(
 		gateway.DELETE("/images/batches/:id/outputs", h.BatchImage.DeleteOutputs)
 		// OpenAI-compatible clients may create through /videos; xAI receives the
 		// canonical /videos/generations route inside the Grok media forwarder.
+		// Zero-charge pre-flight video pricing & cost estimation endpoints (for AI Agents & clients).
+		gateway.GET("/videos/pricing", h.OpenAIGateway.RunwayVideoPricing)
+		gateway.GET("/videos/estimate", h.OpenAIGateway.RunwayVideoEstimate)
+		gateway.POST("/videos/estimate", h.OpenAIGateway.RunwayVideoEstimate)
+		gateway.GET("/videos/quote", h.OpenAIGateway.RunwayVideoEstimate)
+		gateway.POST("/videos/quote", h.OpenAIGateway.RunwayVideoEstimate)
+
 		gateway.POST("/videos", videoGenerationHandler)
 		gateway.POST("/videos/generations", videoGenerationHandler)
 		gateway.POST("/videos/edits", videoEditHandler)
@@ -575,6 +582,11 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
+	rootRoute(http.MethodGet, "/videos/pricing", bodyLimit, h.OpenAIGateway.RunwayVideoPricing)
+	rootRoute(http.MethodGet, "/videos/estimate", bodyLimit, h.OpenAIGateway.RunwayVideoEstimate)
+	rootRoute(http.MethodPost, "/videos/estimate", bodyLimit, h.OpenAIGateway.RunwayVideoEstimate)
+	rootRoute(http.MethodGet, "/videos/quote", bodyLimit, h.OpenAIGateway.RunwayVideoEstimate)
+	rootRoute(http.MethodPost, "/videos/quote", bodyLimit, h.OpenAIGateway.RunwayVideoEstimate)
 	rootRoute(http.MethodPost, "/videos", bodyLimit, videoGenerationHandler)
 	rootRoute(http.MethodPost, "/videos/generations", bodyLimit, videoGenerationHandler)
 	rootRoute(http.MethodPost, "/videos/edits", bodyLimit, videoEditHandler)

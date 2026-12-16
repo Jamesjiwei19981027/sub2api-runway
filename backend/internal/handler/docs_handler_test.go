@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -97,4 +98,43 @@ func TestDocsHandlers_LLMsTxtAndCatalog(t *testing.T) {
 	require.Contains(t, mdCustom, "3.5x")
 	require.Contains(t, mdCustom, "Violation #4")
 	require.Contains(t, mdCustom, "Violation #5")
+	require.Contains(t, mdCustom, "https://dumisy.cn/v1/videos/estimate")
+	require.Contains(t, mdCustom, "https://dumisy.cn/v1/videos/pricing")
+
+	// 5. Live public video pricing provider surfaces USD/s rates in both /llms.txt and /api/v1/docs/catalog
+	SetDocsPublicVideoPricingProvider(func(_ context.Context) map[string]map[string]float64 {
+		return map[string]map[string]float64{
+			service.RunwayModelSeedance25: {"480p": 0.40, "720p": 0.60, "1080p": 1.36},
+		}
+	})
+	defer SetDocsPublicVideoPricingProvider(nil)
+
+	mdPriced := BuildAgentDocsMarkdown("https://dumisy.cn")
+	require.Contains(t, mdPriced, "480p: $0.40/s")
+	require.Contains(t, mdPriced, "720p: $0.60/s")
+	require.Contains(t, mdPriced, "1080p: $1.36/s")
+
+	catPricedReq := httptest.NewRequest(http.MethodGet, "/api/v1/docs/catalog", nil)
+	catPricedReq.Host = "dumisy.cn"
+	catPricedReq.Header.Set("X-Forwarded-Proto", "https")
+	catPricedW := httptest.NewRecorder()
+	r.ServeHTTP(catPricedW, catPricedReq)
+	require.Equal(t, http.StatusOK, catPricedW.Code)
+	var pricedEnv struct {
+		Code int                 `json:"code"`
+		Data DocsCatalogResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(catPricedW.Body.Bytes(), &pricedEnv))
+	require.Equal(t, "https://dumisy.cn/v1/videos/estimate", pricedEnv.Data.VideoEstimateURL)
+	require.Equal(t, "https://dumisy.cn/v1/videos/pricing", pricedEnv.Data.VideoPricingURL)
+	var seedanceDoc *DocsVideoModelItem
+	for i := range pricedEnv.Data.VideoModels {
+		if pricedEnv.Data.VideoModels[i].ID == service.RunwayModelSeedance25 {
+			seedanceDoc = &pricedEnv.Data.VideoModels[i]
+			break
+		}
+	}
+	require.NotNil(t, seedanceDoc)
+	require.InDelta(t, 0.40, seedanceDoc.PricingUSDPerSecond["480p"], 1e-9)
+	require.Equal(t, "duration_seconds * usd_per_second", seedanceDoc.PricingFormula)
 }

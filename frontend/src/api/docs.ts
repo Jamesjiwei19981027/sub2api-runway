@@ -29,6 +29,8 @@ export interface DocsVideoModelItem {
   default_output_format?: string
   supports_seed: boolean
   supports_hdr: boolean
+  pricing_usd_per_second?: Record<string, number>
+  pricing_formula?: string
 }
 
 export interface DocsVideoProtocolItem {
@@ -58,6 +60,8 @@ export interface DocsCatalogResponse {
   base_url: string
   llms_txt_url: string
   agent_md_url: string
+  video_estimate_url?: string
+  video_pricing_url?: string
   video_model_count: number
   video_models: DocsVideoModelItem[]
   video_protocols: DocsVideoProtocolItem[]

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -104,6 +105,14 @@ type modelPlazaGroup struct {
 type modelPlazaResponse struct {
 	Description string            `json:"description"`
 	Groups      []modelPlazaGroup `json:"groups"`
+}
+
+// PublicVideoPricing 返回所有公开（非专属）活跃余额分组的视频模型按秒单价，供开发文档与 /llms.txt 实时展示。
+func (h *ModelPlazaHandler) PublicVideoPricing(ctx context.Context) map[string]map[string]float64 {
+	if h == nil || h.plazaService == nil {
+		return nil
+	}
+	return h.plazaService.ListPublicVideoPricing(ctx)
 }
 
 // Get 返回模型广场数据。

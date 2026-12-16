@@ -53,7 +53,7 @@ export function buildAgentOnboardingPrompt(
       `网关 Base URL：${base}`,
       `API Key：${key}`,
       `调用规则：`,
-      `1. 先调用 GET ${base}/v1/models 确认当前 Key 实际可用的模型 ID；`,
+      `1. 先调用 GET ${base}/v1/models 确认当前 Key 实际可用的模型 ID（视频模型条目已内含按秒单价 pricing.per_second_usd）；如需预估具体时长费用，可先零扣费调用 POST ${base}/v1/videos/estimate 或 GET ${base}/v1/videos/pricing；`,
       `2. 视频生成直接使用对应厂商官方原生接口（HappyWan/Wan 走 /api/v1/services/aigc/video-generation/video-synthesis 或 /api/v1/videos/tasks；Seedance 走 /api/v3/contents/generations/tasks；Kling 走 /v1/videos/text2video 或 image2video；MiniMax 走 /v1/video_generation；Veo 走 /v1beta/models/{model}:predictLongRunning；LTX 走 /v1/text-to-video；统一接口走 /v1/videos），轮询完成后下载 MP4；`,
       `3. 音频理解（MP3/WAV）与视频抽帧理解推荐优先使用模型 gpt-6.3-astra，支持 /v1/responses 与 /v1/chat/completions（流式/非流式均支持）；`,
     ]
@@ -69,7 +69,7 @@ export function buildAgentOnboardingPrompt(
     `Gateway Base URL: ${base}`,
     `API Key: ${key}`,
     `Rules:`,
-    `1. Always call GET ${base}/v1/models first to confirm the exact model IDs bound to this key.`,
+    `1. Always call GET ${base}/v1/models first to confirm the exact model IDs bound to this key (video entries already include live pricing.per_second_usd). Before submitting any billable video task, you may call zero-charge POST ${base}/v1/videos/estimate or GET ${base}/v1/videos/pricing to verify exact USD cost.`,
     `2. For video generation, call the vendor's native official endpoint directly (DashScope/HappyWan: /api/v1/services/aigc/video-generation/video-synthesis or /api/v1/videos/tasks; Volcengine Ark/Seedance: /api/v3/contents/generations/tasks; Kling: /v1/videos/text2video or image2video; MiniMax: /v1/video_generation; Google Veo: /v1beta/models/{model}:predictLongRunning; LTX: /v1/text-to-video; Unified: /v1/videos), then poll and download the MP4.`,
     `3. For audio (MP3/WAV) and video frame understanding, use gpt-6.3-astra on /v1/responses or /v1/chat/completions (streaming and non-streaming).`,
   ]

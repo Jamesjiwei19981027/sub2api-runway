@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -198,6 +199,90 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 	}
 
+	// 补充配置在分组 video_model_prices 中的视频模型（Runway 41 个模型 + Grok 视频模型），
+	// 使模型广场直接完整展示视频按秒分辨率分档单价，而不是仅展示渠道文本/生图模型。
+	for _, gid := range order {
+		g := groupEnt[gid]
+		pg := byGroup[gid]
+		if g == nil || pg == nil || len(g.VideoModelPrices) == 0 {
+			continue
+		}
+		idx := modelIdx[gid]
+		if idx == nil {
+			idx = make(map[modelKey]int)
+			modelIdx[gid] = idx
+		}
+		allowlistOn := g.ModelAllowlistEnabled()
+		upsertVideoModel := func(platform, modelID string, intervals []PricingInterval) {
+			if len(intervals) == 0 {
+				return
+			}
+			pricing := &ChannelModelPricing{
+				BillingMode: BillingModeVideo,
+				Intervals:   intervals,
+			}
+			key := modelKey{platform: platform, name: modelID}
+			if at, seen := idx[key]; seen {
+				pg.Models[at].Pricing = pricing
+				return
+			}
+			idx[key] = len(pg.Models)
+			pg.Models = append(pg.Models, PlazaModel{
+				Name:     modelID,
+				Platform: platform,
+				Pricing:  pricing,
+			})
+		}
+
+		if g.Platform == PlatformRunway || g.Platform == PlatformComposite {
+			for _, spec := range AllRunwayModelSpecs() {
+				if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
+					continue
+				}
+				intervals := make([]PricingInterval, 0, len(spec.Resolutions))
+				for i, res := range spec.Resolutions {
+					p := LookupVideoModelPrice(g.VideoModelPrices, spec.ID, res)
+					if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
+						continue
+					}
+					v := *p
+					intervals = append(intervals, PricingInterval{
+						TierLabel:       res,
+						PerRequestPrice: &v,
+						SortOrder:       i,
+					})
+				}
+				upsertVideoModel(PlatformRunway, spec.ID, intervals)
+			}
+		}
+
+		if g.Platform == PlatformGrok || g.Platform == PlatformComposite {
+			for _, grokModel := range []string{VideoPriceFamilyGrokImagineVideo, VideoPriceFamilyGrokImagineVideo15} {
+				if allowlistOn && !g.ModelAllowlist.Allows(grokModel) {
+					continue
+				}
+				tierMap, ok := g.VideoModelPrices[grokModel]
+				if !ok || len(tierMap) == 0 {
+					continue
+				}
+				intervals := make([]PricingInterval, 0, 3)
+				for i, res := range []string{VideoBillingResolution480P, VideoBillingResolution720P, VideoBillingResolution1080P} {
+					p, exists := tierMap[res]
+					if !exists || p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
+						continue
+					}
+					v := p
+					intervals = append(intervals, PricingInterval{
+						TierLabel:       res,
+						PerRequestPrice: &v,
+						SortOrder:       i,
+					})
+				}
+				upsertVideoModel(PlatformGrok, grokModel, intervals)
+			}
+		}
+	}
+
 	officialMemo := make(map[string]*PlazaOfficialPricing)
 	out := make([]PlazaGroup, 0, len(order))
 	for _, gid := range order {
@@ -228,10 +313,62 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	return out, nil
 }
 
+// ListPublicVideoPricing 返回所有公开（非专属）、活跃余额分组的视频模型最低生效按秒单价（USD/s），
+// 供公开开发文档（/docs、/api/v1/docs/catalog、/llms.txt）实时展示，绝不泄露专属分组定价。
+func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[string]map[string]float64 {
+	if s == nil || s.groupRepo == nil {
+		return nil
+	}
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil || len(groups) == 0 {
+		return nil
+	}
+	specs := AllRunwayModelSpecs()
+	result := make(map[string]map[string]float64)
+	for i := range groups {
+		g := &groups[i]
+		if g.IsExclusive || g.IsSubscriptionType() || len(g.VideoModelPrices) == 0 {
+			continue
+		}
+		if g.Platform != PlatformRunway && g.Platform != PlatformComposite {
+			continue
+		}
+		effMult := EffectiveGroupVideoRateMultiplier(g, nil)
+		allowlistOn := g.ModelAllowlistEnabled()
+		for _, spec := range specs {
+			if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
+				continue
+			}
+			_, effMap := ResolveRunwayModelPricingForGroup(spec, g, effMult)
+			if len(effMap) == 0 {
+				continue
+			}
+			dst := result[spec.ID]
+			if dst == nil {
+				dst = make(map[string]float64, len(effMap))
+				result[spec.ID] = dst
+			}
+			for res, price := range effMap {
+				if existing, ok := dst[res]; !ok || price < existing {
+					dst[res] = price
+				}
+			}
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
 // fillDisplayPricing 把模型的展示定价换成实收口径：
 // token 模型取计费阶梯表（单价与档位均由真实计费函数得出），
+// 视频模型沿用分组 video_model_prices 按秒分档单价，
 // 图片/按次模型（或阶梯表不可用时）沿用渠道定价与分组图片档位价。
 func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) {
+	if m.Pricing != nil && m.Pricing.BillingMode == BillingModeVideo && len(m.Pricing.Intervals) > 0 {
+		return
+	}
 	if groupPricing := matchGroupModelPricing(g, m.Name); groupPricing != nil {
 		m.Pricing = groupPricing
 		// 分组模型级固定价就是实收价，不能再被分组图片兜底档位覆盖。

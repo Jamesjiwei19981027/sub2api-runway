@@ -1164,6 +1164,13 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	if apiKey != nil && apiKey.Group != nil {
 		groupID = &apiKey.Group.ID
 		platform = apiKey.Group.Platform
+		if (platform == service.PlatformRunway || platform == service.PlatformComposite) &&
+			!apiKey.Group.VideoRateIndependent && h.openAIGatewayService != nil {
+			resolvedRate := h.openAIGatewayService.ResolveUserGroupRateMultiplier(
+				c.Request.Context(), apiKey.UserID, apiKey.Group.ID, apiKey.Group.RateMultiplier,
+			)
+			c.Set("runway_listing_user_rate", resolvedRate)
+		}
 	}
 	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
 		platform = forcedPlatform
@@ -1382,11 +1389,12 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		return
 	}
 	if platform == service.PlatformComposite {
+		group, effMult := resolveRunwayListingGroupAndMultiplier(c)
 		orderedIDs := service.SortOpenAIModelIDsForListing(modelIDs)
 		models := make([]any, 0, len(orderedIDs))
 		for _, modelID := range orderedIDs {
 			if _, ok := service.LookupRunwayModelSpec(modelID); ok {
-				models = append(models, buildRunwayModelListItem(modelID))
+				models = append(models, buildRunwayModelListItemWithGroup(modelID, group, effMult))
 				continue
 			}
 			models = append(models, claude.Model{
@@ -1479,21 +1487,36 @@ func grokModelSupportsConfigurableReasoning(modelID string) bool {
 	}
 }
 
+type runwayModelListPricing struct {
+	BillingMode                string             `json:"billing_mode"`
+	Unit                       string             `json:"unit"`
+	EffectiveMultiplier        float64            `json:"effective_multiplier"`
+	PerSecondUSD               map[string]float64 `json:"per_second_usd"`
+	DefaultDurationEstimateUSD *float64           `json:"default_duration_estimate_usd,omitempty"`
+	Formula                    string             `json:"formula"`
+	EstimateEndpoint           string             `json:"estimate_endpoint"`
+}
+
 type runwayModelListItem struct {
 	openai.Model
-	Provider          string   `json:"provider,omitempty"`
-	Modes             []string `json:"modes,omitempty"`
-	Resolutions       []string `json:"resolutions,omitempty"`
-	DefaultResolution string   `json:"default_resolution,omitempty"`
-	AspectRatios      []string `json:"aspect_ratios,omitempty"`
-	DefaultRatio      string   `json:"default_ratio,omitempty"`
-	MinDuration       int      `json:"min_duration,omitempty"`
-	MaxDuration       int      `json:"max_duration,omitempty"`
-	DefaultDuration   int      `json:"default_duration,omitempty"`
-	SupportsAudio     bool     `json:"supports_audio,omitempty"`
+	Provider          string                  `json:"provider,omitempty"`
+	Modes             []string                `json:"modes,omitempty"`
+	Resolutions       []string                `json:"resolutions,omitempty"`
+	DefaultResolution string                  `json:"default_resolution,omitempty"`
+	AspectRatios      []string                `json:"aspect_ratios,omitempty"`
+	DefaultRatio      string                  `json:"default_ratio,omitempty"`
+	MinDuration       int                     `json:"min_duration,omitempty"`
+	MaxDuration       int                     `json:"max_duration,omitempty"`
+	DefaultDuration   int                     `json:"default_duration,omitempty"`
+	SupportsAudio     bool                    `json:"supports_audio,omitempty"`
+	Pricing           *runwayModelListPricing `json:"pricing,omitempty"`
 }
 
 func buildRunwayModelListItem(modelID string) runwayModelListItem {
+	return buildRunwayModelListItemWithGroup(modelID, nil, 1)
+}
+
+func buildRunwayModelListItemWithGroup(modelID string, group *service.Group, effectiveMultiplier float64) runwayModelListItem {
 	item := runwayModelListItem{
 		Model: openai.Model{
 			ID:          modelID,
@@ -1525,14 +1548,51 @@ func buildRunwayModelListItem(modelID string) runwayModelListItem {
 		item.MaxDuration = spec.MaxDuration
 		item.DefaultDuration = spec.DefaultDuration
 		item.SupportsAudio = spec.SupportsAudio
+		if group != nil && len(group.VideoModelPrices) > 0 {
+			_, effMap := service.ResolveRunwayModelPricingForGroup(spec, group, effectiveMultiplier)
+			if len(effMap) > 0 {
+				var defEst *float64
+				if p, exists := effMap[spec.DefaultResolution]; exists && spec.DefaultDuration > 0 {
+					v := service.QuantizeUsageBillingAmount(p * float64(spec.DefaultDuration))
+					defEst = &v
+				}
+				item.Pricing = &runwayModelListPricing{
+					BillingMode:                string(service.BillingModeVideo),
+					Unit:                       "usd_per_second",
+					EffectiveMultiplier:        effectiveMultiplier,
+					PerSecondUSD:               effMap,
+					DefaultDurationEstimateUSD: defEst,
+					Formula:                    "duration_seconds * per_second_usd[resolution]",
+					EstimateEndpoint:           "/v1/videos/estimate",
+				}
+			}
+		}
 	}
 	return item
 }
 
+func resolveRunwayListingGroupAndMultiplier(c *gin.Context) (*service.Group, float64) {
+	if c == nil {
+		return nil, 1
+	}
+	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil || apiKey.Group == nil {
+		return nil, 1
+	}
+	var userRate *float64
+	if raw, exists := c.Get("runway_listing_user_rate"); exists {
+		if v, ok := raw.(float64); ok {
+			userRate = &v
+		}
+	}
+	return apiKey.Group, service.EffectiveGroupVideoRateMultiplier(apiKey.Group, userRate)
+}
+
 func writeRunwayModelsList(c *gin.Context, modelIDs []string) {
+	group, effMult := resolveRunwayListingGroupAndMultiplier(c)
 	models := make([]runwayModelListItem, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
-		models = append(models, buildRunwayModelListItem(modelID))
+		models = append(models, buildRunwayModelListItemWithGroup(modelID, group, effMult))
 	}
 	writeModelsListResponse(c, models)
 }

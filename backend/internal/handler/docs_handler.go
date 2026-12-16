@@ -7,12 +7,48 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-var validDocsHostPattern = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
+var (
+	validDocsHostPattern          = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
+	docsPublicVideoPricingMu      sync.RWMutex
+	docsPublicVideoPricingFetcher func(ctx context.Context) map[string]map[string]float64
+)
+
+// SetDocsPublicVideoPricingProvider injects the live public (non-exclusive) video pricing lookup
+// used by /docs catalog, /llms.txt, and /api/v1/docs/agent.md.
+func SetDocsPublicVideoPricingProvider(fn func(ctx context.Context) map[string]map[string]float64) {
+	docsPublicVideoPricingMu.Lock()
+	defer docsPublicVideoPricingMu.Unlock()
+	docsPublicVideoPricingFetcher = fn
+}
+
+func currentPublicVideoPricing(ctx context.Context) map[string]map[string]float64 {
+	docsPublicVideoPricingMu.RLock()
+	fn := docsPublicVideoPricingFetcher
+	docsPublicVideoPricingMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx)
+}
+
+func formatDocsCompactUSD(v float64) string {
+	s := fmt.Sprintf("%.6f", v)
+	s = strings.TrimRight(s, "0")
+	if strings.HasSuffix(s, ".") {
+		return s + "00"
+	}
+	parts := strings.SplitN(s, ".", 2)
+	if len(parts) == 2 && len(parts[1]) < 2 {
+		return s + strings.Repeat("0", 2-len(parts[1]))
+	}
+	return s
+}
 
 // DocsVideoModelItem describes a video model for the public developer documentation catalog.
 type DocsVideoModelItem struct {
@@ -42,8 +78,10 @@ type DocsVideoModelItem struct {
 	SupportsOutputFormat       bool     `json:"supports_output_format"`
 	OutputFormats              []string `json:"output_formats,omitempty"`
 	DefaultOutputFormat        string   `json:"default_output_format,omitempty"`
-	SupportsSeed               bool     `json:"supports_seed"`
-	SupportsHDR                bool     `json:"supports_hdr"`
+	SupportsSeed               bool               `json:"supports_seed"`
+	SupportsHDR                bool               `json:"supports_hdr"`
+	PricingUSDPerSecond        map[string]float64 `json:"pricing_usd_per_second,omitempty"`
+	PricingFormula             string             `json:"pricing_formula,omitempty"`
 }
 
 // DocsVideoProtocolItem describes an officially compatible video API protocol.
@@ -76,6 +114,8 @@ type DocsCatalogResponse struct {
 	BaseURL          string                  `json:"base_url"`
 	LLMsTxtURL       string                  `json:"llms_txt_url"`
 	AgentMarkdownURL string                  `json:"agent_md_url"`
+	VideoEstimateURL string                  `json:"video_estimate_url"`
+	VideoPricingURL  string                  `json:"video_pricing_url"`
 	VideoModelCount  int                     `json:"video_model_count"`
 	VideoModels      []DocsVideoModelItem    `json:"video_models"`
 	VideoProtocols   []DocsVideoProtocolItem `json:"video_protocols"`
@@ -140,12 +180,22 @@ func ServeAgentDocsMarkdown(c *gin.Context) {
 	c.String(http.StatusOK, doc)
 }
 
-// ServeDocsCatalog serves GET /api/v1/docs/catalog with live model specs and protocol metadata.
+// ServeDocsCatalog serves GET /api/v1/docs/catalog with live model specs, public video pricing, and protocol metadata.
 func ServeDocsCatalog(c *gin.Context) {
 	baseURL := resolvePublicBaseURL(c)
 	specs := service.AllRunwayModelSpecs()
+	publicPrices := currentPublicVideoPricing(c.Request.Context())
 	items := make([]DocsVideoModelItem, 0, len(specs))
 	for _, s := range specs {
+		var modelPrices map[string]float64
+		formula := ""
+		if pm := publicPrices[s.ID]; len(pm) > 0 {
+			modelPrices = make(map[string]float64, len(pm))
+			for res, price := range pm {
+				modelPrices[res] = price
+			}
+			formula = "duration_seconds * usd_per_second"
+		}
 		items = append(items, DocsVideoModelItem{
 			ID:                         s.ID,
 			DisplayName:                s.DisplayName,
@@ -175,17 +225,21 @@ func ServeDocsCatalog(c *gin.Context) {
 			DefaultOutputFormat:        s.DefaultOutputFormat,
 			SupportsSeed:               s.SupportsSeed,
 			SupportsHDR:                s.SupportsHDR,
+			PricingUSDPerSecond:        modelPrices,
+			PricingFormula:             formula,
 		})
 	}
 
 	policyCfg := currentPublicPolicyPenaltyConfig(c)
-	c.Header("Cache-Control", "public, max-age=300")
+	c.Header("Cache-Control", "public, max-age=60")
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
 		"data": DocsCatalogResponse{
 			BaseURL:          baseURL,
 			LLMsTxtURL:       baseURL + "/llms.txt",
 			AgentMarkdownURL: baseURL + "/api/v1/docs/agent.md",
+			VideoEstimateURL: baseURL + "/v1/videos/estimate",
+			VideoPricingURL:  baseURL + "/v1/videos/pricing",
 			VideoModelCount:  len(items),
 			VideoModels:      items,
 			VideoProtocols:   buildDocsVideoProtocols(),
@@ -302,6 +356,7 @@ func BuildAgentDocsMarkdownWithContext(ctx context.Context, baseURL string) stri
 	}
 
 	specs := service.AllRunwayModelSpecs()
+	publicPrices := currentPublicVideoPricing(ctx)
 	policyCfg := service.DefaultPolicyPenaltyConfig()
 	if svc := service.DefaultPolicyPenaltyService(); svc != nil {
 		policyCfg = svc.GetConfig(ctx)
@@ -346,11 +401,11 @@ func BuildAgentDocsMarkdownWithContext(ctx context.Context, baseURL string) stri
 - **Auth Header** (OpenAI / Video / Multimodal): `+"`Authorization: Bearer <YOUR_API_KEY>`"+`
 - **Anthropic Messages Header**: `+"`x-api-key: <YOUR_API_KEY>`"+` (or `+"`Authorization: Bearer <YOUR_API_KEY>`"+`)
 - **Gemini / Veo Header**: `+"`x-goog-api-key: <YOUR_API_KEY>`"+` (or `+"`Authorization: Bearer <YOUR_API_KEY>`"+`)
-- **Discover Models for Your Key FIRST**:
+- **Discover Models & Live Video Pricing for Your Key FIRST**:
   `+"```bash"+`
   curl -sS "%s/v1/models" -H "Authorization: Bearer $API_KEY"
   `+"```"+`
-  Different API keys may be bound to different groups (text/code, image, or video). Always inspect `+"`GET /v1/models`"+` first instead of guessing model IDs.
+  Different API keys may be bound to different groups (text/code, image, or video). Always inspect `+"`GET /v1/models`"+` first instead of guessing model IDs; video models include a `+"`pricing.per_second_usd`"+` object showing your key's exact per-second USD rates.
 
 ---
 
@@ -452,10 +507,21 @@ This gateway natively supports **all 4 multimodal understanding workflows** with
 
 ---
 
-## 5. Video Generation — Native Official Protocols Supported
+## 5. Video Generation — Pricing, Free Pre-Flight Quote & Native Official Protocols
 
-All %d video models are async tasks: **1) Submit task -> 2) Poll status until succeeded -> 3) Download MP4 from `+"`video_url`"+` or `+"`GET /v1/videos/{task_id}/content`"+`**.
+All %d video models are billed **per second by resolution** (`+"`actual_cost_usd = duration_seconds × base_price_per_second_usd × effective_video_multiplier`"+`) and run as async tasks: **1) Verify exact cost (free dry-run) -> 2) Submit task -> 3) Poll status until succeeded -> 4) Download MP4 from `+"`video_url`"+` or `+"`GET /v1/videos/{task_id}/content`"+`**.
 You can use **each vendor's official native API format directly** without rewriting payloads — just point Base URL to `+"`%s`"+`!
+
+### 5.0 Video Pricing & Zero-Charge Pre-Flight Cost Estimation (Recommended Before Submitting)
+- **Full Key Rate Card (Free)**: `+"`GET %s/v1/videos/pricing`"+` — returns every priced video model, per-second USD rates by resolution, and your key's effective video multiplier.
+- **Exact Dry-Run Quote (Free, No Balance Hold)**: `+"`POST %s/v1/videos/estimate`"+` (also `+"`GET %s/v1/videos/estimate?model=seedance-2-5&resolution=480p&duration=8`"+` and `+"`/v1/videos/quote`"+`) — accepts native Runway, OpenAI, Ark, DashScope, Kling, MiniMax, Veo, or LTX payloads (prompt optional) and returns exact `+"`estimated_actual_cost_usd`"+` + `+"`formula`"+` with `+"`dry_run: true, billable: false`"+`.
+`+"```bash"+`
+curl -sS -X POST "%s/v1/videos/estimate" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"seedance-2-5","resolution":"480p","duration":8,"ratio":"16:9"}'
+`+"```"+`
+- Example response: `+"`{\"dry_run\":true,\"billable\":false,\"model\":\"seedance-2-5\",\"resolution\":\"480p\",\"duration\":8,\"effective_price_per_second_usd\":0.4,\"estimated_actual_cost_usd\":3.2,\"formula\":\"8s * $0.40/s * 1x = $3.20\"}`"+`.
 
 ### 5.1 HappyWan / Wan (Alibaba DashScope Official Format)
 - **Create**: `+"`POST %s/api/v1/services/aigc/video-generation/video-synthesis`"+` or `+"`POST %s/api/v1/videos/tasks`"+`
@@ -575,8 +641,10 @@ You can use **each vendor's official native API format directly** without rewrit
 
 ## 6. Complete Video Model Catalog (%d Models)
 
-| Model ID | Provider / Name | Official Aliases | Resolutions | Duration (s) | Ratios | Image / End / Refs | Audio |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
+> Public standard rates below reflect active non-exclusive groups (`+"`cost = duration_seconds × USD/s`"+`). If your API key belongs to an exclusive group or has a custom rate multiplier, always verify exact per-key pricing via `+"`GET /v1/videos/pricing`"+` or `+"`POST /v1/videos/estimate`"+` (both 100%% free).
+
+| Model ID | Provider / Name | Official Aliases | Resolutions | Price (USD/s) | Duration (s) | Ratios | Image / End / Refs | Audio |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 `,
 		baseURL, baseURL, baseURL,
 		policySection,
@@ -584,6 +652,7 @@ You can use **each vendor's official native API format directly** without rewrit
 		baseURL, baseURL, baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,
 		len(specs), baseURL,
+		baseURL, baseURL, baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL,
 		baseURL, baseURL,
 		baseURL, baseURL, baseURL, baseURL, baseURL,
@@ -636,12 +705,26 @@ You can use **each vendor's official native API format directly** without rewrit
 			audioStr = "Yes"
 		}
 
-		fmt.Fprintf(&b, "| `%s` | %s · %s | %s | %s | %s | %s | %s | %s |\n",
+		priceStr := "`GET /v1/videos/pricing`"
+		if pm := publicPrices[s.ID]; len(pm) > 0 {
+			priceParts := make([]string, 0, len(pm))
+			for _, res := range s.Resolutions {
+				if val, ok := pm[res]; ok {
+					priceParts = append(priceParts, fmt.Sprintf("%s: $%s/s", res, formatDocsCompactUSD(val)))
+				}
+			}
+			if len(priceParts) > 0 {
+				priceStr = strings.Join(priceParts, ", ")
+			}
+		}
+
+		fmt.Fprintf(&b, "| `%s` | %s · %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			s.ID,
 			s.Provider,
 			s.DisplayName,
 			aliases,
 			resStr,
+			priceStr,
 			durStr,
 			ratioStr,
 			strings.Join(capParts, ", "),
