@@ -129,6 +129,14 @@ func (h *OpenAIGatewayHandler) RunwayTasks(c *gin.Context) {
 			h.errorResponse(c, http.StatusServiceUnavailable, "runway_no_eligible_account", "No available Runway account")
 			return
 		}
+		if errors.Is(err, service.ErrRunwayInsufficientCredits) {
+			h.errorResponse(c, http.StatusServiceUnavailable, "runway_insufficient_credits", err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrRunwayBusy) {
+			h.errorResponse(c, http.StatusTooManyRequests, "runway_busy", err.Error())
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

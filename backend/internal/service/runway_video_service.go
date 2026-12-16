@@ -62,6 +62,13 @@ type RunwayVideoJob struct {
 	Lease           string                 `json:"-"`
 }
 
+type runwayAccountCreditCap struct {
+	failedCredits int
+	recordedAt    time.Time
+}
+
+const runwayCreditCapTTL = 5 * time.Minute
+
 // RunwayVideoService persists tasks before upstream submission and recovers
 // polling and settlement after restarts. No prompt or access token is stored.
 type RunwayVideoService struct {
@@ -76,6 +83,8 @@ type RunwayVideoService struct {
 	mediaFallbackKeyOnce sync.Once
 	mediaFallbackKey     []byte
 	policyPenalty        *PolicyPenaltyService
+	creditCapMu          sync.Mutex
+	creditCaps           map[int64]runwayAccountCreditCap
 }
 
 func ProvideRunwayVideoService(db *sql.DB, gateway *OpenAIGatewayService, keys *APIKeyService) *RunwayVideoService {
@@ -239,7 +248,7 @@ func runwaySafeKey(key *APIKey) APIKey {
 
 func (s *RunwayVideoService) Find(ctx context.Context, key *APIKey, id string) (*RunwayVideoJob, error) {
 	job, err := s.load(ctx, "id=$1 AND user_id=$2 AND api_key_id=$3 AND group_id=$4", RunwayTaskKey(id), key.UserID, key.ID, key.Group.ID)
-	if err == nil && job.Settled && job.Status == "succeeded" && time.Since(job.LastPolledAt) > time.Minute {
+	if err == nil && job.Settled && job.Status == "succeeded" && time.Since(job.LastPolledAt) > time.Minute && s.gateway != nil && s.gateway.accountRepo != nil {
 		account, loadErr := s.gateway.accountRepo.GetByID(ctx, job.AccountID)
 		if loadErr == nil {
 			task, refreshErr := RunwayAdapter().GetTask(ctx, s.session(account), job.UpstreamID)
@@ -281,13 +290,25 @@ func (s *RunwayVideoService) load(ctx context.Context, where string, args ...any
 }
 
 func (s *RunwayVideoService) save(ctx context.Context, job *RunwayVideoJob, delay time.Duration) error {
+	return s.saveWithLease(ctx, job, delay, 0)
+}
+
+func (s *RunwayVideoService) saveWithLease(ctx context.Context, job *RunwayVideoJob, nextPollDelay, leaseDuration time.Duration) error {
 	payload, err := json.Marshal(job)
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE runway_video_tasks SET status=$2,settled=$3,payload=$4,
-        next_poll_at=$5,lease_until=NOW(),updated_at=NOW() WHERE id=$1 AND lease_id=$6`,
-		job.ID, job.Status, job.Settled, string(payload), time.Now().Add(delay), job.Lease)
+	var res sql.Result
+	if leaseDuration > 0 {
+		leaseSeconds := int64(math.Ceil(leaseDuration.Seconds()))
+		res, err = s.db.ExecContext(ctx, `UPDATE runway_video_tasks SET status=$2,settled=$3,account_id=$4,payload=$5,
+        next_poll_at=$6,lease_until=NOW()+($7 * INTERVAL '1 second'),updated_at=NOW() WHERE id=$1 AND lease_id=$8`,
+			job.ID, job.Status, job.Settled, job.AccountID, string(payload), time.Now().Add(nextPollDelay), leaseSeconds, job.Lease)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE runway_video_tasks SET status=$2,settled=$3,account_id=$4,payload=$5,
+        next_poll_at=$6,lease_until=NOW(),updated_at=NOW() WHERE id=$1 AND lease_id=$7`,
+			job.ID, job.Status, job.Settled, job.AccountID, string(payload), time.Now().Add(nextPollDelay), job.Lease)
+	}
 	if err != nil {
 		return err
 	}
@@ -407,24 +428,29 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	}
 	_ = s.gateway.billingCacheService.InvalidateUserBalance(work, job.UserID)
 	job.Status = "submitting"
-	// Keep the creation lease while the upstream create is in progress.
-	if err = s.save(work, job, 5*time.Minute); err != nil {
-		return nil, err
-	}
-	if _, err = s.db.ExecContext(work, "UPDATE runway_video_tasks SET lease_until=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND lease_id=$2", job.ID, job.Lease); err != nil {
+	// Atomically persist status, account_id, and the 5-minute creation lease before upstream submission.
+	if err = s.saveWithLease(work, job, 5*time.Minute, 5*time.Minute); err != nil {
 		return nil, err
 	}
 	var task RunwayTask
-	const maxInsufficientCreditFailovers = 2
-	for attempt := 0; attempt <= maxInsufficientCreditFailovers; attempt++ {
+	const maxAccountFailovers = 3
+	for attempt := 0; attempt <= maxAccountFailovers; attempt++ {
 		task, err = RunwayAdapter().CreateTask(work, s.session(account), req)
 		if err == nil {
 			break
 		}
-		var httpErr *RunwayHTTPError
-		if errors.As(err, &httpErr) && httpErr.InsufficientCredits && !httpErr.Ambiguous && attempt < maxInsufficientCreditFailovers {
-			logger.LegacyPrintf("service.runway", "account insufficient credits failover id=%s account=%d required_credits=%d detail=%q",
-				job.ID, account.ID, requiredCredits, httpErr.UpstreamMessage)
+		reason, isInsuffCredits, canFailover := shouldFailoverRunwayAccount(err)
+		if isInsuffCredits && requiredCredits > 0 {
+			s.recordAccountInsufficientCredits(account.ID, requiredCredits)
+		}
+		if canFailover && attempt < maxAccountFailovers && work.Err() == nil {
+			var httpErr *RunwayHTTPError
+			upstreamDetail := ""
+			if errors.As(err, &httpErr) {
+				upstreamDetail = httpErr.UpstreamMessage
+			}
+			logger.LegacyPrintf("service.runway", "account failover id=%s account=%d reason=%s required_credits=%d detail=%q",
+				job.ID, account.ID, reason, requiredCredits, upstreamDetail)
 			excludedAccounts[account.ID] = struct{}{}
 			releaseSlot()
 			nextSelection, selErr := s.selectEligibleRunwayAccount(work, key, req, requiredCredits, excludedAccounts)
@@ -434,8 +460,10 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 			selection = nextSelection
 			account = selection.Account
 			job.AccountID = account.ID
-			_ = s.save(work, job, 5*time.Minute)
-			_, _ = s.db.ExecContext(work, "UPDATE runway_video_tasks SET lease_until=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND lease_id=$2", job.ID, job.Lease)
+			if saveErr := s.saveWithLease(work, job, 5*time.Minute, 5*time.Minute); saveErr != nil {
+				logger.LegacyPrintf("service.runway", "failover lease persistence failed id=%s next_account=%d err=%v", job.ID, account.ID, saveErr)
+				break
+			}
 			continue
 		}
 		break
@@ -443,18 +471,33 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	if err != nil {
 		job.recordSubmissionError(err)
 		var httpErr *RunwayHTTPError
-		if errors.As(err, &httpErr) && httpErr.PolicyViolation {
+		isPolicyRejection := errors.As(err, &httpErr) && httpErr.PolicyViolation
+		if isPolicyRejection {
 			// Upstream explicitly rejected for NSFW / content policy violation:
 			// capture held 1x (no refund) + apply tiered 2x / 4x penalty + 3rd-strike email.
 			s.settleRunwayPolicyViolation(work, job, "Runway 上游内容安全审核拒绝（提交阶段）")
+		}
+		// For non-ambiguous non-policy rejections, release the balance hold immediately
+		// so users/agents can retry right away without hitting a transient 2s hold lock.
+		// If the inline release fails, job.Settled stays false and the durable worker retries.
+		policyPenaltyPending := isPolicyRejection && s.penaltyService() != nil && s.penaltyService().GetConfig(work).Enabled
+		if job.Status == "failed" && !job.Settled && !policyPenaltyPending && s.gateway != nil && s.gateway.usageBillingRepo != nil {
+			if _, relErr := s.gateway.usageBillingRepo.ReleaseBatchImageBalance(work, s.holdCommand(job, "release")); relErr == nil {
+				if s.gateway.billingCacheService != nil {
+					_ = s.gateway.billingCacheService.InvalidateUserBalance(work, job.UserID)
+				}
+				job.Settled = true
+			} else {
+				logger.LegacyPrintf("service.runway", "inline balance release deferred to worker id=%s err=%v", job.ID, relErr)
+			}
 		}
 		if detail := job.SubmissionError; detail != nil {
 			upstreamMsg := ""
 			if errors.As(err, &httpErr) {
 				upstreamMsg = httpErr.UpstreamMessage
 			}
-			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d code=%s detail=%q status=%s",
-				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, detail.Code, upstreamMsg, job.Status)
+			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d code=%s detail=%q status=%s settled=%t",
+				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, detail.Code, upstreamMsg, job.Status, job.Settled)
 		}
 		if saveErr := s.save(work, job, 0); saveErr != nil {
 			logger.LegacyPrintf("service.runway", "submission failure could not be saved id=%s", job.ID)
@@ -476,6 +519,72 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	return job, nil
 }
 
+func shouldFailoverRunwayAccount(err error) (reason string, insufficientCredits bool, ok bool) {
+	var httpErr *RunwayHTTPError
+	if !errors.As(err, &httpErr) || httpErr == nil || httpErr.Ambiguous || httpErr.PolicyViolation {
+		return "", false, false
+	}
+	if httpErr.InsufficientCredits {
+		return "insufficient_credits", true, true
+	}
+	if httpErr.Stage == "workspace_cooldown" {
+		return "workspace_cooldown", false, true
+	}
+	if httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden {
+		switch httpErr.Stage {
+		case "create_session", "create_asset_group", "create_upload", "complete_upload", "create_dataset", "submit_task":
+			return "upstream_auth_failed", false, true
+		}
+	}
+	return "", false, false
+}
+
+func (s *RunwayVideoService) recordAccountInsufficientCredits(accountID int64, requiredCredits int) {
+	if s == nil || accountID <= 0 || requiredCredits <= 0 {
+		return
+	}
+	now := time.Now().UTC()
+	s.creditCapMu.Lock()
+	defer s.creditCapMu.Unlock()
+	if s.creditCaps == nil {
+		s.creditCaps = make(map[int64]runwayAccountCreditCap)
+	}
+	if existing, ok := s.creditCaps[accountID]; ok && now.Sub(existing.recordedAt) <= runwayCreditCapTTL {
+		if existing.failedCredits > 0 && existing.failedCredits < requiredCredits {
+			requiredCredits = existing.failedCredits
+		}
+	}
+	s.creditCaps[accountID] = runwayAccountCreditCap{
+		failedCredits: requiredCredits,
+		recordedAt:    now,
+	}
+}
+
+func (s *RunwayVideoService) isAccountRecentlyInsufficientFor(account *Account, requiredCredits int) bool {
+	if s == nil || account == nil || account.ID <= 0 || requiredCredits <= 0 {
+		return false
+	}
+	s.creditCapMu.Lock()
+	defer s.creditCapMu.Unlock()
+	if len(s.creditCaps) == 0 {
+		return false
+	}
+	capEntry, ok := s.creditCaps[account.ID]
+	if !ok {
+		return false
+	}
+	if time.Since(capEntry.recordedAt) > runwayCreditCapTTL {
+		delete(s.creditCaps, account.ID)
+		return false
+	}
+	// If admin refreshed Runway credits after this failure, invalidate the stale watermark.
+	if updatedAt, ok := runwayAccountMetadataUpdatedAt(account); ok && updatedAt > capEntry.recordedAt.Unix() {
+		delete(s.creditCaps, account.ID)
+		return false
+	}
+	return requiredCredits >= capEntry.failedCredits
+}
+
 func (s *RunwayVideoService) selectEligibleRunwayAccount(
 	ctx context.Context,
 	key *APIKey,
@@ -485,18 +594,27 @@ func (s *RunwayVideoService) selectEligibleRunwayAccount(
 ) (*AccountSelectionResult, error) {
 	const maxScanAttempts = 8
 	skippedLowCredits := false
+	var lastAccountErr error
 	for attempt := 0; attempt < maxScanAttempts; attempt++ {
 		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", req.Model, excluded,
 			OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityRunway, false, false, false, PlatformRunway)
 		if err != nil {
-			if skippedLowCredits && errors.Is(err, ErrNoAvailableAccounts) {
-				return nil, ErrRunwayInsufficientCredits
+			if errors.Is(err, ErrNoAvailableAccounts) {
+				if skippedLowCredits {
+					return nil, ErrRunwayInsufficientCredits
+				}
+				if lastAccountErr != nil {
+					return nil, lastAccountErr
+				}
 			}
 			return nil, err
 		}
 		if selection == nil || selection.Account == nil {
 			if skippedLowCredits {
 				return nil, ErrRunwayInsufficientCredits
+			}
+			if lastAccountErr != nil {
+				return nil, lastAccountErr
 			}
 			return nil, ErrNoAvailableAccounts
 		}
@@ -518,6 +636,16 @@ func (s *RunwayVideoService) selectEligibleRunwayAccount(
 				skippedLowCredits = true
 				continue
 			}
+			if s.isAccountRecentlyInsufficientFor(account, requiredCredits) {
+				logger.LegacyPrintf("service.runway", "skipping recently credit-exhausted Runway account id=%d required_credits=%d model=%s duration=%d resolution=%s",
+					account.ID, requiredCredits, req.Model, req.DurationSeconds, req.Resolution)
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				excluded[account.ID] = struct{}{}
+				skippedLowCredits = true
+				continue
+			}
 		}
 		// The candidate projection intentionally excludes secrets. Validate only
 		// after the scheduler hydrates the full account, before admitting a job or
@@ -526,20 +654,66 @@ func (s *RunwayVideoService) selectEligibleRunwayAccount(
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
-			return nil, err
+			excluded[account.ID] = struct{}{}
+			lastAccountErr = err
+			continue
 		}
 		if !account.IsModelSupported(req.Model) || account.GetMappedModel(req.Model) != req.Model {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
-			return nil, infraerrors.BadRequest("RUNWAY_MODEL_MAPPING", "Enable the requested Runway model on this account")
+			excluded[account.ID] = struct{}{}
+			lastAccountErr = infraerrors.BadRequest("RUNWAY_MODEL_MAPPING", "Enable the requested Runway model on this account")
+			continue
 		}
 		return selection, nil
 	}
 	if skippedLowCredits {
 		return nil, ErrRunwayInsufficientCredits
 	}
+	if lastAccountErr != nil {
+		return nil, lastAccountErr
+	}
 	return nil, ErrNoAvailableAccounts
+}
+
+func runwayAccountMetadataUpdatedAt(account *Account) (int64, bool) {
+	if account == nil || account.Extra == nil {
+		return 0, false
+	}
+	rawMeta, ok := account.Extra[RunwayMetadataExtraKey]
+	if !ok || rawMeta == nil {
+		return 0, false
+	}
+	meta, ok := rawMeta.(map[string]any)
+	if !ok || meta == nil {
+		return 0, false
+	}
+	return parseRunwayMetadataInt64(meta["updated_at"])
+}
+
+func parseRunwayMetadataInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint64:
+		if v <= math.MaxInt64 {
+			return int64(v), true
+		}
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return int64(math.Floor(v)), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func runwayAccountCachedCredits(account *Account) (int, bool) {
@@ -558,25 +732,14 @@ func runwayAccountCachedCredits(account *Account) (int, bool) {
 	if !exists || rawCredits == nil {
 		return 0, false
 	}
-	switch v := rawCredits.(type) {
-	case int:
-		if v >= 0 {
-			return v, true
-		}
-	case int64:
-		if v >= 0 {
-			return int(v), true
-		}
-	case float64:
-		if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
-			return int(math.Floor(v)), true
-		}
-	case json.Number:
-		if n, err := v.Int64(); err == nil && n >= 0 {
-			return int(n), true
-		}
+	val, ok := parseRunwayMetadataInt64(rawCredits)
+	if !ok {
+		return 0, false
 	}
-	return 0, false
+	if val < 0 {
+		return 0, true
+	}
+	return int(val), true
 }
 
 func (job *RunwayVideoJob) recordSubmissionError(err error) {

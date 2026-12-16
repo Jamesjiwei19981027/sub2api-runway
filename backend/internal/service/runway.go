@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -458,7 +459,25 @@ func ParseRunwayRequest(body []byte) (RunwayCreateRequest, error) {
 	}
 
 	if seed := gjson.GetBytes(body, "seed"); seed.Exists() && seed.Type != gjson.Null {
-		v := seed.Int()
+		var v int64
+		switch seed.Type {
+		case gjson.Number:
+			if seed.Float() != float64(seed.Int()) {
+				return RunwayCreateRequest{}, fmt.Errorf("seed must be a non-negative integer")
+			}
+			v = seed.Int()
+		case gjson.String:
+			parsedSeed, convErr := strconv.ParseInt(strings.TrimSpace(seed.String()), 10, 64)
+			if convErr != nil {
+				return RunwayCreateRequest{}, fmt.Errorf("seed must be a non-negative integer")
+			}
+			v = parsedSeed
+		default:
+			return RunwayCreateRequest{}, fmt.Errorf("seed must be a non-negative integer")
+		}
+		if v < 0 || v > math.MaxUint32 {
+			return RunwayCreateRequest{}, fmt.Errorf("seed must be between 0 and %d", uint32(math.MaxUint32))
+		}
 		req.Seed = &v
 	}
 	audio := gjson.GetBytes(body, "generate_audio")

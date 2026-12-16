@@ -171,6 +171,7 @@ func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID
 			resp.StatusCode == http.StatusUnavailableForLegalReasons {
 			if IsUpstreamContentPolicyRejection(string(respBody)) {
 				policyViolation = true
+				insufficientCredits = false
 				failureCategory = "content_policy_violation"
 				upstreamCode = "content_policy_violation"
 			}
@@ -287,12 +288,13 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 		return RunwayTask{}, fmt.Errorf("runway web adapter: assetGroup response missing assetGroupId")
 	}
 
-	// 3. 组装精确模型载荷并建任务（创建间隔自此刻起算）。
+	// 3. 组装精确模型载荷并建任务。
+	// 仅在任务成功创建、结果不确定（5xx/网络中断）或触发 429 限流时计入 30s 冷却，
+	// 避免单次明确的 400 参数/积分/鉴权拒绝把整个工作区误锁 30 秒。
 	taskType, options, err := BuildRunwayTaskPayloadWithMedia(spec, req, assetGroupID, uploadedMedia)
 	if err != nil {
 		return RunwayTask{}, err
 	}
-	a.lastCreate = time.Now()
 	taskBody, err := a.do(ctx, session, teamID, "submit_task", http.MethodPost, "/v1/tasks", map[string]any{
 		"taskType":  taskType,
 		"options":   options,
@@ -300,8 +302,13 @@ func (a *WebRunwayAdapter) CreateTask(ctx context.Context, session RunwaySession
 		"sessionId": sessionID,
 	})
 	if err != nil {
+		var httpErr *RunwayHTTPError
+		if !errors.As(err, &httpErr) || httpErr.Ambiguous || httpErr.Status == http.StatusTooManyRequests {
+			a.lastCreate = time.Now()
+		}
 		return RunwayTask{}, err
 	}
+	a.lastCreate = time.Now()
 	// 真实响应为 {"task": {...}} 嵌套形态，同时兼容平铺形态。
 	taskPrefix := ""
 	if gjson.GetBytes(taskBody, "task").Exists() {
@@ -825,8 +832,10 @@ func (e *RunwayHTTPError) Error() string {
 }
 
 var (
-	runwayErrorURLPattern   = regexp.MustCompile(`https?://\S+`)
-	runwayErrorEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	runwayErrorURLPattern    = regexp.MustCompile(`https?://\S+`)
+	runwayErrorEmailPattern  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	runwayErrorBearerPattern = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{8,}`)
+	runwayErrorAPIKeyPattern = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}`)
 )
 
 // extractRunwayUpstreamErrorSummary extracts a short, sanitized error code and message
@@ -836,9 +845,12 @@ func extractRunwayUpstreamErrorSummary(status int, body []byte) (code string, me
 	if len(body) == 0 || !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 		return "", "", false
 	}
-	parts := make([]string, 0, 4)
-	seen := make(map[string]struct{}, 4)
+	parts := make([]string, 0, 6)
+	seen := make(map[string]struct{}, 6)
 	addPart := func(raw string) {
+		if len(parts) >= 6 {
+			return
+		}
 		v := strings.TrimSpace(raw)
 		if v == "" {
 			return
@@ -850,20 +862,34 @@ func extractRunwayUpstreamErrorSummary(status int, body []byte) (code string, me
 		parts = append(parts, v)
 	}
 
-	for _, field := range []string{"code", "error.code", "error", "error.message", "message", "detail"} {
+	for _, field := range []string{"code", "error.code", "error", "error.message", "message", "detail", "reason"} {
 		res := gjson.GetBytes(body, field)
-		if res.Type == gjson.String {
+		switch {
+		case res.Type == gjson.String:
 			addPart(res.String())
+		case res.IsArray():
+			// NestJS / class-validator frequently returns {"message": ["err1", "err2"]}.
+			res.ForEach(func(_, item gjson.Result) bool {
+				if len(parts) >= 6 {
+					return false
+				}
+				if item.Type == gjson.String {
+					addPart(item.String())
+				} else if msg := strings.TrimSpace(item.Get("message").String()); msg != "" {
+					addPart(msg)
+				}
+				return true
+			})
 		}
 	}
 	// Zod / validation issue arrays (e.g. issues: [{path:["options","name"], message:"..."}])
-	for _, arrField := range []string{"issues", "errors", "error.issues", "error.errors"} {
+	for _, arrField := range []string{"issues", "errors", "details", "formErrors", "error.issues", "error.errors", "error.details", "error.formErrors"} {
 		arr := gjson.GetBytes(body, arrField)
 		if !arr.IsArray() {
 			continue
 		}
 		arr.ForEach(func(_, item gjson.Result) bool {
-			if len(parts) >= 4 {
+			if len(parts) >= 6 {
 				return false
 			}
 			if item.Type == gjson.String {
@@ -890,9 +916,41 @@ func extractRunwayUpstreamErrorSummary(status int, body []byte) (code string, me
 			return true
 		})
 	}
+	// Zod flattened fieldErrors maps (e.g. {"fieldErrors": {"options.name": ["Too long"]}})
+	for _, mapField := range []string{"fieldErrors", "error.fieldErrors"} {
+		m := gjson.GetBytes(body, mapField)
+		if !m.IsObject() {
+			continue
+		}
+		m.ForEach(func(k, v gjson.Result) bool {
+			if len(parts) >= 6 {
+				return false
+			}
+			fieldName := strings.TrimSpace(k.String())
+			if fieldName == "" {
+				return true
+			}
+			if v.IsArray() {
+				v.ForEach(func(_, item gjson.Result) bool {
+					if len(parts) >= 6 {
+						return false
+					}
+					if item.Type == gjson.String && strings.TrimSpace(item.String()) != "" {
+						addPart(fieldName + ": " + strings.TrimSpace(item.String()))
+					}
+					return true
+				})
+			} else if v.Type == gjson.String && strings.TrimSpace(v.String()) != "" {
+				addPart(fieldName + ": " + strings.TrimSpace(v.String()))
+			}
+			return true
+		})
+	}
 
 	combined := strings.Join(parts, " | ")
 	combined = runwayJWTCandidatePattern.ReplaceAllString(combined, "[redacted]")
+	combined = runwayErrorBearerPattern.ReplaceAllString(combined, "Bearer [redacted]")
+	combined = runwayErrorAPIKeyPattern.ReplaceAllString(combined, "sk-[redacted]")
 	combined = runwayErrorURLPattern.ReplaceAllString(combined, "[url]")
 	combined = runwayErrorEmailPattern.ReplaceAllString(combined, "[email]")
 	combined = strings.Join(strings.Fields(combined), " ")
@@ -902,18 +960,41 @@ func extractRunwayUpstreamErrorSummary(status int, body []byte) (code string, me
 
 	lower := strings.ToLower(combined)
 	if (status == http.StatusBadRequest || status == http.StatusPaymentRequired || status == http.StatusForbidden) &&
-		(strings.Contains(lower, "insufficient credit") ||
-			strings.Contains(lower, "not enough credit") ||
-			strings.Contains(lower, "insufficient_credit") ||
-			strings.Contains(lower, "out of credit") ||
-			strings.Contains(lower, "credit balance") ||
-			strings.Contains(lower, "no credit")) {
+		isRunwayInsufficientCreditsText(lower) {
 		return "insufficient_credits", combined, true
 	}
 	if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && combined != "" {
 		return "validation_error", combined, false
 	}
 	return "", combined, false
+}
+
+func isRunwayInsufficientCreditsText(lower string) bool {
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"insufficient credit",
+		"insufficient_credit",
+		"insufficient plan credit",
+		"insufficient_plan_credit",
+		"not enough credit",
+		"not enough plan credit",
+		"out of credit",
+		"out_of_credit",
+		"credits exhausted",
+		"credits_exhausted",
+		"credit balance",
+		"no credit",
+		"exceeds remaining credit",
+		"more credits required",
+		"need more credit",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *WebRunwayAdapter) workspace(session RunwaySession) *WebRunwayAdapter {

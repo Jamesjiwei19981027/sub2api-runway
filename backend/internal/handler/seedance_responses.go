@@ -289,7 +289,7 @@ func buildRunwayBridgeRequest(body []byte, model, prompt string, imageURLs []str
 		req["fps"] = int(v.Int())
 	}
 	if v := gjson.GetBytes(body, "seed"); v.Exists() && v.Type == gjson.Number {
-		req["seed"] = int(v.Int())
+		req["seed"] = v.Int()
 	}
 	if v := gjson.GetBytes(body, "hdr"); v.Exists() && (v.Type == gjson.True || v.Type == gjson.False) {
 		req["hdr"] = v.Bool()
@@ -365,6 +365,10 @@ func (h *OpenAIGatewayHandler) seedanceResponses(c *gin.Context, body []byte, st
 	id := gjson.GetBytes(task.body.Bytes(), "id").String()
 	if id == "" {
 		h.errorResponse(c, http.StatusBadGateway, errorCode, providerLabel+" did not return a task ID")
+		return
+	}
+	if initStatus := gjson.GetBytes(task.body.Bytes(), "status").String(); isImmediateVideoCreateFailure(initStatus) {
+		h.errorResponse(c, http.StatusBadGateway, errorCode, seedanceTaskMessage(task, providerLabel+" ended with status "+initStatus)+" (task "+id+")")
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -487,6 +491,10 @@ func (h *OpenAIGatewayHandler) runwayChatCompletions(c *gin.Context, body []byte
 	id := gjson.GetBytes(task.body.Bytes(), "id").String()
 	if id == "" {
 		h.errorResponse(c, http.StatusBadGateway, "runway_task_error", "Runway did not return a task ID")
+		return
+	}
+	if initStatus := gjson.GetBytes(task.body.Bytes(), "status").String(); isImmediateVideoCreateFailure(initStatus) {
+		h.errorResponse(c, http.StatusBadGateway, "runway_task_error", seedanceTaskMessage(task, "Runway ended with status "+initStatus)+" (task "+id+")")
 		return
 	}
 
@@ -629,6 +637,10 @@ func (h *OpenAIGatewayHandler) runwayMessages(c *gin.Context, body []byte, strea
 		h.anthropicErrorResponse(c, http.StatusBadGateway, "runway_task_error", "Runway did not return a task ID")
 		return
 	}
+	if initStatus := gjson.GetBytes(task.body.Bytes(), "status").String(); isImmediateVideoCreateFailure(initStatus) {
+		h.anthropicErrorResponse(c, http.StatusBadGateway, "runway_task_error", seedanceTaskMessage(task, "Runway ended with status "+initStatus)+" (task "+id+")")
+		return
+	}
 
 	c.Header("Cache-Control", "no-store")
 	msgID := fmt.Sprintf("msg_%x", nonce[:12])
@@ -739,6 +751,15 @@ func (h *OpenAIGatewayHandler) runwayMessages(c *gin.Context, body []byte, strea
 	}
 }
 
+func isImmediateVideoCreateFailure(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "failed", "cancelled", "canceled", "submission_unknown":
+		return true
+	default:
+		return false
+	}
+}
+
 func seedanceTaskMessage(task *seedanceTaskWriter, fallback string) string {
 	result := gjson.ParseBytes(task.body.Bytes())
 	for _, field := range []string{"error.message", "message"} {
@@ -747,10 +768,17 @@ func seedanceTaskMessage(task *seedanceTaskWriter, fallback string) string {
 		}
 	}
 	if reason := result.Get("failure_reason").String(); reason != "" {
-		if reason == "upstream_rejected" || reason == "upstream_submission_uncertain" {
+		if reason == "upstream_rejected" || reason == "upstream_submission_uncertain" || reason == "upstream_insufficient_credits" {
 			if stage := result.Get("submission_error.stage").String(); stage != "" {
+				code := strings.TrimSpace(result.Get("submission_error.code").String())
 				if status := result.Get("submission_error.http_status").Int(); status > 0 {
+					if code != "" {
+						return fmt.Sprintf("%s (%s, HTTP %d, %s)", reason, stage, status, code)
+					}
 					return fmt.Sprintf("%s (%s, HTTP %d)", reason, stage, status)
+				}
+				if code != "" {
+					return fmt.Sprintf("%s (%s, %s)", reason, stage, code)
 				}
 				return fmt.Sprintf("%s (%s, no HTTP status)", reason, stage)
 			}

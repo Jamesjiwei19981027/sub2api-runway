@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -210,4 +212,280 @@ func TestRunwayOutputHiddenUntilSettlement(t *testing.T) {
 	require.False(t, visible)
 	job.Settled = true
 	require.Equal(t, job.Task.VideoURL, job.Public()["video_url"])
+}
+
+type runwayCreateBillingStub struct {
+	UsageBillingRepository
+	holds    []*BatchImageBalanceHoldCommand
+	releases []*BatchImageBalanceHoldCommand
+}
+
+func (b *runwayCreateBillingStub) ReserveBatchImageBalance(_ context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	b.holds = append(b.holds, cmd)
+	return &BatchImageBalanceHoldResult{Applied: true}, nil
+}
+
+func (b *runwayCreateBillingStub) ReleaseBatchImageBalance(_ context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
+	b.releases = append(b.releases, cmd)
+	return &BatchImageBalanceHoldResult{Applied: true}, nil
+}
+
+type runwaySequenceAdapter struct {
+	calls []string
+	fn    func(session RunwaySession, req RunwayCreateRequest) (RunwayTask, error)
+}
+
+func (a *runwaySequenceAdapter) CreateTask(_ context.Context, session RunwaySession, req RunwayCreateRequest) (RunwayTask, error) {
+	a.calls = append(a.calls, session.TeamID)
+	return a.fn(session, req)
+}
+func (a *runwaySequenceAdapter) GetTask(_ context.Context, _ RunwaySession, _ string) (RunwayTask, error) {
+	return RunwayTask{}, nil
+}
+func (a *runwaySequenceAdapter) DeleteTask(_ context.Context, _ RunwaySession, _ string) error {
+	return nil
+}
+func (a *runwaySequenceAdapter) GetCredits(_ context.Context, _ RunwaySession) (int, error) {
+	return 0, nil
+}
+
+func TestRunwayRound2CreditWatermarkNegativeCreditsAndFailoverPolicy(t *testing.T) {
+	// 1. Negative cached credits clamp to 0 (found=true), never treated as unknown.
+	negAcc := &Account{
+		ID: 11,
+		Extra: map[string]any{
+			RunwayMetadataExtraKey: map[string]any{"credits_remaining": float64(-25)},
+		},
+	}
+	credits, found := runwayAccountCachedCredits(negAcc)
+	require.True(t, found)
+	require.Equal(t, 0, credits)
+
+	// 2. Failover predicate only triggers on non-ambiguous, non-policy account errors.
+	_, isInsuff, ok := shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "submit_task", Status: http.StatusBadRequest, InsufficientCredits: true})
+	require.True(t, ok)
+	require.True(t, isInsuff)
+
+	reason, _, ok := shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "workspace_cooldown", Status: http.StatusTooManyRequests})
+	require.True(t, ok)
+	require.Equal(t, "workspace_cooldown", reason)
+
+	reason, _, ok = shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "create_session", Status: http.StatusUnauthorized})
+	require.True(t, ok)
+	require.Equal(t, "upstream_auth_failed", reason)
+
+	_, _, ok = shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "submit_task", Status: http.StatusBadGateway, Ambiguous: true})
+	require.False(t, ok)
+	_, _, ok = shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "submit_task", Status: http.StatusBadRequest, PolicyViolation: true, InsufficientCredits: true})
+	require.False(t, ok)
+	_, _, ok = shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "submit_task", Status: http.StatusBadRequest, UpstreamCode: "validation_error"})
+	require.False(t, ok)
+	_, _, ok = shouldFailoverRunwayAccount(&RunwayHTTPError{Stage: "image_fetch", Status: http.StatusBadGateway})
+	require.False(t, ok)
+
+	// 3. Per-account insufficient-credit watermark blocks >= failedCredits, allows smaller tasks,
+	// and invalidates immediately when metadata updated_at advances after the failure.
+	svc := &RunwayVideoService{}
+	acc := &Account{ID: 77}
+	svc.recordAccountInsufficientCredits(77, 1020)
+	require.True(t, svc.isAccountRecentlyInsufficientFor(acc, 1020))
+	require.True(t, svc.isAccountRecentlyInsufficientFor(acc, 2040))
+	require.False(t, svc.isAccountRecentlyInsufficientFor(acc, 150))
+
+	refreshedAcc := &Account{
+		ID: 77,
+		Extra: map[string]any{
+			RunwayMetadataExtraKey: map[string]any{
+				"credits_remaining": 5000,
+				"updated_at":        time.Now().UTC().Add(2 * time.Second).Unix(),
+			},
+		},
+	}
+	require.False(t, svc.isAccountRecentlyInsufficientFor(refreshedAcc, 1020))
+}
+
+func TestRunwayRound2CreateFailoverUpdatesAccountIDAndInlineReleasesOnReject(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	// Scenario A: Account 10 fails with insufficient_credits -> failover to Account 20,
+	// persisting account_id=20 atomically with 300s lease and recording Account 10 watermark.
+	t.Run("failover_updates_account_id_and_watermark", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+
+		acc1 := runwaySchedulerFixture(3)
+		acc1.ID = 10
+		acc1.Credentials["team_id"] = "team-10"
+		acc2 := runwaySchedulerFixture(3)
+		acc2.ID = 20
+		acc2.Credentials["team_id"] = "team-20"
+
+		billingStub := &runwayCreateBillingStub{}
+		gateway := &OpenAIGatewayService{
+			cfg:                 &config.Config{},
+			accountRepo:         schedulerTestOpenAIAccountRepo{accounts: []Account{acc1, acc2}},
+			cache:               &schedulerTestGatewayCache{},
+			concurrencyService:  NewConcurrencyService(schedulerTestConcurrencyCache{}),
+			usageBillingRepo:    billingStub,
+			billingCacheService: &BillingCacheService{},
+		}
+		svc := &RunwayVideoService{db: db, gateway: gateway}
+
+		// Idempotency lookup miss
+		mock.ExpectQuery("SELECT payload,lease_id").WillReturnRows(sqlmock.NewRows([]string{"payload", "lease_id"}))
+		// insert() transaction
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT quota,quota_used").WillReturnRows(
+			sqlmock.NewRows([]string{"quota", "quota_used", "rl5", "rl1", "rl7", "u5", "u1", "u7", "w5", "w1", "w7", "group_id", "status"}).
+				AddRow(100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, nil, nil, nil, int64(3), "active"))
+		mock.ExpectQuery("SELECT request_hash,group_id").WillReturnRows(sqlmock.NewRows([]string{"request_hash", "group_id"}))
+		mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"pending"}).AddRow(0.0))
+		mock.ExpectExec("INSERT INTO runway_video_tasks").WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		// Initial submitting saveWithLease (account_id=10, lease=300s)
+		mock.ExpectExec("UPDATE runway_video_tasks SET status=\\$2,settled=\\$3,account_id=\\$4,payload=\\$5").
+			WithArgs(sqlmock.AnyArg(), "submitting", false, int64(10), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(300), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// Failover saveWithLease (account_id=20, lease=300s)
+		mock.ExpectExec("UPDATE runway_video_tasks SET status=\\$2,settled=\\$3,account_id=\\$4,payload=\\$5").
+			WithArgs(sqlmock.AnyArg(), "submitting", false, int64(20), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(300), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// Final queued save (account_id=20)
+		mock.ExpectExec("UPDATE runway_video_tasks SET status=\\$2,settled=\\$3,account_id=\\$4,payload=\\$5").
+			WithArgs(sqlmock.AnyArg(), "queued", false, int64(20), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		oldAdapter := defaultRunwayAdapter
+		defer func() { defaultRunwayAdapter = oldAdapter }()
+		seqAdapter := &runwaySequenceAdapter{
+			fn: func(session RunwaySession, _ RunwayCreateRequest) (RunwayTask, error) {
+				if session.TeamID == "team-10" {
+					return RunwayTask{}, &RunwayHTTPError{
+						Stage:               "submit_task",
+						Status:              http.StatusBadRequest,
+						InsufficientCredits: true,
+						UpstreamCode:        "insufficient_credits",
+						UpstreamMessage:     "Insufficient plan credits",
+					}
+				}
+				return RunwayTask{ID: "up-20", Status: "queued", Model: RunwayModelSeedance25, DurationSeconds: 5}, nil
+			},
+		}
+		SetRunwayAdapter(seqAdapter)
+
+		job, err := svc.Create(context.Background(), runwayTestKey(), []byte(`{"model":"seedance-2-5","prompt":"waves","duration":5,"resolution":"720p"}`), "failover-test-1")
+		require.NoError(t, err)
+		require.Equal(t, int64(20), job.AccountID)
+		require.Equal(t, "up-20", job.UpstreamID)
+		require.Equal(t, "queued", job.Status)
+		require.Equal(t, []string{"team-10", "team-20"}, seqAdapter.calls)
+		require.Len(t, billingStub.holds, 1)
+		require.Empty(t, billingStub.releases)
+		require.True(t, svc.isAccountRecentlyInsufficientFor(&acc1, 150))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// Scenario B: Non-ambiguous 400 validation error immediately releases balance hold and marks Settled=true.
+	t.Run("validation_400_releases_hold_inline", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+
+		acc := runwaySchedulerFixture(3)
+		acc.ID = 30
+		billingStub := &runwayCreateBillingStub{}
+		gateway := &OpenAIGatewayService{
+			cfg:                 &config.Config{},
+			accountRepo:         schedulerTestOpenAIAccountRepo{accounts: []Account{acc}},
+			cache:               &schedulerTestGatewayCache{},
+			concurrencyService:  NewConcurrencyService(schedulerTestConcurrencyCache{}),
+			usageBillingRepo:    billingStub,
+			billingCacheService: &BillingCacheService{},
+		}
+		svc := &RunwayVideoService{db: db, gateway: gateway}
+
+		mock.ExpectQuery("SELECT payload,lease_id").WillReturnRows(sqlmock.NewRows([]string{"payload", "lease_id"}))
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT quota,quota_used").WillReturnRows(
+			sqlmock.NewRows([]string{"quota", "quota_used", "rl5", "rl1", "rl7", "u5", "u1", "u7", "w5", "w1", "w7", "group_id", "status"}).
+				AddRow(100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, nil, nil, nil, int64(3), "active"))
+		mock.ExpectQuery("SELECT request_hash,group_id").WillReturnRows(sqlmock.NewRows([]string{"request_hash", "group_id"}))
+		mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"pending"}).AddRow(0.0))
+		mock.ExpectExec("INSERT INTO runway_video_tasks").WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+		mock.ExpectExec("UPDATE runway_video_tasks SET status=\\$2,settled=\\$3,account_id=\\$4,payload=\\$5").
+			WithArgs(sqlmock.AnyArg(), "submitting", false, int64(30), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(300), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("UPDATE runway_video_tasks SET status=\\$2,settled=\\$3,account_id=\\$4,payload=\\$5").
+			WithArgs(sqlmock.AnyArg(), "failed", true, int64(30), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		oldAdapter := defaultRunwayAdapter
+		defer func() { defaultRunwayAdapter = oldAdapter }()
+		SetRunwayAdapter(&runwaySequenceAdapter{
+			fn: func(_ RunwaySession, _ RunwayCreateRequest) (RunwayTask, error) {
+				return RunwayTask{}, &RunwayHTTPError{
+					Stage:           "submit_task",
+					Status:          http.StatusBadRequest,
+					UpstreamCode:    "validation_error",
+					UpstreamMessage: "options.duration: invalid",
+				}
+			},
+		})
+
+		job, err := svc.Create(context.Background(), runwayTestKey(), []byte(`{"model":"seedance-2-5","prompt":"waves","duration":5,"resolution":"720p"}`), "inline-release-1")
+		require.NoError(t, err)
+		require.Equal(t, "failed", job.Status)
+		require.True(t, job.Settled, "non-ambiguous 400 rejection must release hold inline")
+		require.Len(t, billingStub.holds, 1)
+		require.Len(t, billingStub.releases, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// Scenario C: selectEligibleRunwayAccount skips low-credit + missing-token accounts and picks healthy sibling,
+	// or returns ErrRunwayInsufficientCredits when all accounts have insufficient cached credits.
+	t.Run("select_skips_bad_siblings_and_reports_insufficient_credits", func(t *testing.T) {
+		lowCreditAcc := runwaySchedulerFixture(3)
+		lowCreditAcc.ID = 41
+		lowCreditAcc.Extra = map[string]any{RunwayMetadataExtraKey: map[string]any{"credits_remaining": 100}}
+
+		expiredAcc := runwaySchedulerFixture(3)
+		expiredAcc.ID = 42
+		delete(expiredAcc.Credentials, "access_token")
+
+		healthyAcc := runwaySchedulerFixture(3)
+		healthyAcc.ID = 43
+		healthyAcc.Extra = map[string]any{RunwayMetadataExtraKey: map[string]any{"credits_remaining": 5000}}
+
+		gateway := &OpenAIGatewayService{
+			cfg:                &config.Config{},
+			accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{lowCreditAcc, expiredAcc, healthyAcc}},
+			cache:              &schedulerTestGatewayCache{},
+			concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+		}
+		svc := &RunwayVideoService{gateway: gateway}
+		key := runwayTestKey()
+		req := RunwayCreateRequest{Model: RunwayModelSeedance25, DurationSeconds: 15, Resolution: "1080p"}
+
+		sel, err := svc.selectEligibleRunwayAccount(context.Background(), key, req, 1020, map[int64]struct{}{})
+		require.NoError(t, err)
+		require.Equal(t, int64(43), sel.Account.ID)
+		if sel.ReleaseFunc != nil {
+			sel.ReleaseFunc()
+		}
+
+		// When only low-credit account exists -> ErrRunwayInsufficientCredits
+		gatewayLowOnly := &OpenAIGatewayService{
+			cfg:                &config.Config{},
+			accountRepo:        schedulerTestOpenAIAccountRepo{accounts: []Account{lowCreditAcc}},
+			cache:              &schedulerTestGatewayCache{},
+			concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+		}
+		svcLowOnly := &RunwayVideoService{gateway: gatewayLowOnly}
+		_, err = svcLowOnly.selectEligibleRunwayAccount(context.Background(), key, req, 1020, map[int64]struct{}{})
+		require.ErrorIs(t, err, ErrRunwayInsufficientCredits)
+	})
 }

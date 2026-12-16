@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -895,6 +896,7 @@ func ValidateRunwayCreateRequest(req *RunwayCreateRequest) (RunwayModelSpec, err
 		}
 	}
 
+	req.OutputFormat = strings.ToLower(strings.TrimSpace(req.OutputFormat))
 	if req.OutputFormat != "" {
 		if !spec.SupportsOutputFormat || !slices.Contains(spec.OutputFormats, req.OutputFormat) {
 			if len(spec.OutputFormats) > 0 {
@@ -1398,19 +1400,35 @@ func BuildRunwayTaskPayloadWithMedia(spec RunwayModelSpec, req RunwayCreateReque
 	return taskType, options, nil
 }
 
-// runwayTaskDisplayName builds a single-line, length-bounded task label for Runway's
-// `options.name` field so long or multi-line prompts (kept verbatim in `textPrompt`)
-// never trigger Runway's HTTP 400 task-name length/format validation.
+// runwayTaskDisplayName builds a single-line, control-character-free, length-bounded
+// task label for Runway's `options.name` field so long or multi-line prompts (kept
+// verbatim in `textPrompt`) never trigger Runway's HTTP 400 task-name validation.
 func runwayTaskDisplayName(prefix, prompt string) string {
 	const (
 		maxNameRunes = 80
 		maxNameBytes = 180
 	)
-	cleanPrompt := strings.Join(strings.Fields(prompt), " ")
-	if cleanPrompt == "" {
-		return strings.TrimSpace(prefix)
+	sanitize := func(raw string) string {
+		cleaned := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\ufeff' {
+				return ' '
+			}
+			return r
+		}, raw)
+		return strings.Join(strings.Fields(cleaned), " ")
 	}
-	full := strings.TrimSpace(prefix) + " - " + cleanPrompt
+	cleanPrefix := sanitize(prefix)
+	cleanPrompt := sanitize(prompt)
+	full := cleanPrefix
+	switch {
+	case cleanPrefix == "":
+		full = cleanPrompt
+	case cleanPrompt != "":
+		full = cleanPrefix + " - " + cleanPrompt
+	}
+	if full == "" {
+		return "Runway Video"
+	}
 	if utf8.RuneCountInString(full) <= maxNameRunes && len(full) <= maxNameBytes {
 		return full
 	}
@@ -1427,7 +1445,11 @@ func runwayTaskDisplayName(prefix, prompt string) string {
 		b.WriteRune(r)
 		runeCount++
 	}
-	return strings.TrimSpace(b.String()) + "..."
+	truncated := strings.TrimRight(strings.TrimSpace(b.String()), "- ")
+	if truncated == "" {
+		return "..."
+	}
+	return truncated + "..."
 }
 
 func runwayGen4Dimensions(ratio string) (int, int) {

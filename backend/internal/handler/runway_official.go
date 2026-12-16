@@ -239,6 +239,14 @@ func (h *OpenAIGatewayHandler) runwayTasksWithProtocol(c *gin.Context, opts serv
 			h.writeOfficialVideoError(c, opts.Protocol, http.StatusServiceUnavailable, "runway_no_eligible_account", "No available video account")
 			return
 		}
+		if errors.Is(err, service.ErrRunwayInsufficientCredits) {
+			h.writeOfficialVideoError(c, opts.Protocol, http.StatusServiceUnavailable, "runway_insufficient_credits", err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrRunwayBusy) {
+			h.writeOfficialVideoError(c, opts.Protocol, http.StatusTooManyRequests, "runway_busy", err.Error())
+			return
+		}
 		if opts.Protocol == service.RunwayProtocolKling || opts.Protocol == service.RunwayProtocolMiniMax || opts.Protocol == service.RunwayProtocolDashScope || opts.Protocol == service.RunwayProtocolGoogleVeo {
 			if errors.Is(err, service.ErrRunwayTaskNotFound) {
 				h.writeOfficialVideoError(c, opts.Protocol, http.StatusNotFound, "not_found_error", "Video task not found")
@@ -347,7 +355,11 @@ func formatOfficialVideoResponse(
 			output["content_url"] = "/v1/videos/" + url.PathEscape(job.ID) + "/content"
 		}
 		if job.Failure != "" {
-			output["code"] = "TaskFailed"
+			errCode := "TaskFailed"
+			if job.SubmissionError != nil && job.SubmissionError.Code != "" {
+				errCode = job.SubmissionError.Code
+			}
+			output["code"] = errCode
 			output["message"] = job.Failure
 		}
 		resp := map[string]any{
@@ -388,8 +400,12 @@ func formatOfficialVideoResponse(
 			}
 		}
 		if job.Failure != "" {
+			errCode := "TaskFailed"
+			if job.SubmissionError != nil && job.SubmissionError.Code != "" {
+				errCode = job.SubmissionError.Code
+			}
 			resp["error"] = map[string]any{
-				"code":    "TaskFailed",
+				"code":    errCode,
 				"message": job.Failure,
 			}
 		}
@@ -450,6 +466,16 @@ func formatOfficialVideoResponse(
 			mmStatus = "Fail"
 		}
 		if isCreate {
+			if status == "failed" || status == "cancelled" {
+				return map[string]any{
+					"task_id": job.ID,
+					"status":  mmStatus,
+					"base_resp": map[string]any{
+						"status_code": 1000,
+						"status_msg":  firstNonEmptyString(job.Failure, "video generation failed"),
+					},
+				}
+			}
 			return map[string]any{
 				"task_id": job.ID,
 				"base_resp": map[string]any{
@@ -553,8 +579,12 @@ func formatOfficialVideoResponse(
 			}
 		}
 		if job.Failure != "" {
+			errType := "generation_error"
+			if job.SubmissionError != nil && job.SubmissionError.Code != "" {
+				errType = job.SubmissionError.Code
+			}
 			resp["error"] = map[string]any{
-				"type":    "generation_error",
+				"type":    errType,
 				"message": job.Failure,
 			}
 		}

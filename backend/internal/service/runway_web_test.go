@@ -1129,3 +1129,93 @@ func TestRunwayLongMultilineTaskNameTruncationAndUpstreamErrorSummary(t *testing
 	_, found = runwayAccountCachedCredits(&Account{})
 	require.False(t, found)
 }
+
+func TestRunwayRound1SanitizationSeedCooldownAndPlanCredits(t *testing.T) {
+	// 1. Control chars & zero-width spaces are stripped from options.name; empty prefix has no leading dash.
+	gotName := runwayTaskDisplayName("Seedance 2_5", "hello\x00\u200b\x1b[31m\nworld")
+	require.Equal(t, "Seedance 2_5 - hello [31m world", gotName)
+	require.Equal(t, "plain prompt", runwayTaskDisplayName("", "plain\t\nprompt"))
+	require.Equal(t, "Runway Video", runwayTaskDisplayName("", "\x00\n\t"))
+
+	// 2. Seed strict validation in ParseRunwayRequest & OutputFormat normalization in ValidateRunwayCreateRequest.
+	validReq, err := ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"ocean","seed":"42"}`))
+	require.NoError(t, err)
+	require.NotNil(t, validReq.Seed)
+	require.Equal(t, int64(42), *validReq.Seed)
+	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"ocean","seed":-1}`))
+	require.Error(t, err)
+	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"ocean","seed":12.5}`))
+	require.Error(t, err)
+	_, err = ParseRunwayRequest([]byte(`{"model":"seedance-2-5","prompt":"ocean","seed":"not-a-num"}`))
+	require.Error(t, err)
+	directReq := RunwayCreateRequest{Model: RunwayModelSeedance25, Prompt: "ocean", OutputFormat: " MP4 "}
+	_, err = ValidateRunwayCreateRequest(&directReq)
+	require.NoError(t, err)
+	require.Equal(t, "mp4", directReq.OutputFormat)
+
+	// 3. NestJS array message, Zod fieldErrors, "plan credits" wording, and Bearer/sk- redaction.
+	nestBody := []byte(`{"message":["duration must not be greater than 10","Bearer secretToken123456 sk-abcdef1234567890"],"fieldErrors":{"options.name":["Too long"]}}`)
+	code, msg, insuff := extractRunwayUpstreamErrorSummary(http.StatusBadRequest, nestBody)
+	require.Equal(t, "validation_error", code)
+	require.False(t, insuff)
+	require.Contains(t, msg, "duration must not be greater than 10")
+	require.Contains(t, msg, "options.name: Too long")
+	require.NotContains(t, msg, "secretToken123456")
+	require.NotContains(t, msg, "sk-abcdef1234567890")
+
+	planCredBody := []byte(`{"code":"INSUFFICIENT_PLAN_CREDITS","error":"Insufficient plan credits for this generation"}`)
+	code, _, insuff = extractRunwayUpstreamErrorSummary(http.StatusBadRequest, planCredBody)
+	require.Equal(t, "insufficient_credits", code)
+	require.True(t, insuff)
+
+	// 4. Non-ambiguous HTTP 400 on /v1/tasks must NOT lock workspace into 30s cooldown, while success MUST.
+	var taskAttempts int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(`{"id":"sess-cd"}`))
+		case strings.HasSuffix(r.URL.Path, "/assetGroup"):
+			_, _ = w.Write([]byte(`{"id":"ag-cd"}`))
+		case r.URL.Path == "/v1/tasks":
+			attempt := atomic.AddInt64(&taskAttempts, 1)
+			if attempt == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"Insufficient plan credits"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"task":{"id":"task-ok","status":"PENDING","options":{"duration":5}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewWebRunwayAdapter()
+	adapter.baseURL = srv.URL
+	adapter.createInterval = 30 * time.Second
+
+	// Attempt 1 fails with 400 -> no cooldown lock.
+	_, err = adapter.CreateTask(context.Background(), testRunwaySession(), RunwayCreateRequest{
+		Model: RunwayModelSeedance25, Prompt: "test1", DurationSeconds: 5,
+	})
+	var httpErr *RunwayHTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusBadRequest, httpErr.Status)
+	require.True(t, httpErr.InsufficientCredits)
+
+	// Attempt 2 runs immediately without hitting workspace_cooldown and succeeds.
+	task, err := adapter.CreateTask(context.Background(), testRunwaySession(), RunwayCreateRequest{
+		Model: RunwayModelSeedance25, Prompt: "test2", DurationSeconds: 5,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "task-ok", task.ID)
+
+	// Attempt 3 immediately after a succeeded submission MUST hit workspace_cooldown (429).
+	_, err = adapter.CreateTask(context.Background(), testRunwaySession(), RunwayCreateRequest{
+		Model: RunwayModelSeedance25, Prompt: "test3", DurationSeconds: 5,
+	})
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, "workspace_cooldown", httpErr.Stage)
+	require.Equal(t, http.StatusTooManyRequests, httpErr.Status)
+}

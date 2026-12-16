@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -99,4 +102,59 @@ func TestIsVeoPredictLongRunningRequest(t *testing.T) {
 
 	_, ok = IsVeoPredictLongRunningRequest("/gemini-2.5-pro:generateContent")
 	require.False(t, ok)
+}
+
+func TestRunwayRound3OfficialFailureCodesMiniMaxCreateAndBridgeMessage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "https://dumisy.cn/v1/video_generation", nil)
+
+	var failedJob service.RunwayVideoJob
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"id": "runway:fail-1",
+		"model": "seedance-2-5",
+		"duration": 15,
+		"resolution": "1080p",
+		"status": "failed",
+		"failure": "upstream_insufficient_credits",
+		"submission_error": {"stage": "submit_task", "http_status": 400, "code": "insufficient_credits"}
+	}`), &failedJob))
+
+	// 1. MiniMax create must report status_code=1000 (not 0/success) when creation immediately failed.
+	mmCreate := formatOfficialVideoResponse(c, nil, &failedJob, service.RunwayProtocolMiniMax, true)
+	require.Equal(t, "Fail", mmCreate["status"])
+	mmBase, ok := mmCreate["base_resp"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, 1000, mmBase["status_code"])
+	require.Equal(t, "upstream_insufficient_credits", mmBase["status_msg"])
+
+	// 2. DashScope, Ark, and LTX propagate structured submission_error.code.
+	ds := formatOfficialVideoResponse(c, nil, &failedJob, service.RunwayProtocolDashScope, true)
+	dsOut := ds["output"].(map[string]any)
+	require.Equal(t, "insufficient_credits", dsOut["code"])
+	require.Equal(t, "upstream_insufficient_credits", dsOut["message"])
+
+	ark := formatOfficialVideoResponse(c, nil, &failedJob, service.RunwayProtocolArkSeedance, true)
+	arkErr := ark["error"].(map[string]any)
+	require.Equal(t, "insufficient_credits", arkErr["code"])
+
+	ltx := formatOfficialVideoResponse(c, nil, &failedJob, service.RunwayProtocolLTX, true)
+	ltxErr := ltx["error"].(map[string]any)
+	require.Equal(t, "insufficient_credits", ltxErr["type"])
+
+	// 3. Bridge seedanceTaskMessage includes submission_error.code & supports upstream_insufficient_credits,
+	// while keeping legacy formatting intact when code is omitted.
+	twWithCode := &seedanceTaskWriter{body: *bytes.NewBufferString(`{"failure_reason":"upstream_insufficient_credits","submission_error":{"stage":"submit_task","http_status":400,"code":"insufficient_credits"}}`)}
+	require.Equal(t, "upstream_insufficient_credits (submit_task, HTTP 400, insufficient_credits)", seedanceTaskMessage(twWithCode, "fallback"))
+
+	twLegacy := &seedanceTaskWriter{body: *bytes.NewBufferString(`{"failure_reason":"upstream_rejected","submission_error":{"stage":"submit_task","http_status":400}}`)}
+	require.Equal(t, "upstream_rejected (submit_task, HTTP 400)", seedanceTaskMessage(twLegacy, "fallback"))
+
+	// 4. Immediate failure predicate fails fast on terminal create states and polls queued/running.
+	require.True(t, isImmediateVideoCreateFailure("failed"))
+	require.True(t, isImmediateVideoCreateFailure("cancelled"))
+	require.True(t, isImmediateVideoCreateFailure("submission_unknown"))
+	require.False(t, isImmediateVideoCreateFailure("queued"))
+	require.False(t, isImmediateVideoCreateFailure("running"))
 }
