@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	ErrRunwayTaskNotFound = infraerrors.NotFound("RUNWAY_TASK_NOT_FOUND", "Video task not found")
-	ErrRunwayBusy         = infraerrors.TooManyRequests("RUNWAY_BUSY", "Runway account is busy, retry later")
-	ErrRunwayPricing      = infraerrors.BadRequest("RUNWAY_PRICE_REQUIRED", "Configure an explicit Runway video price for this resolution")
+	ErrRunwayTaskNotFound        = infraerrors.NotFound("RUNWAY_TASK_NOT_FOUND", "Video task not found")
+	ErrRunwayBusy                = infraerrors.TooManyRequests("RUNWAY_BUSY", "Runway account is busy, retry later")
+	ErrRunwayPricing             = infraerrors.BadRequest("RUNWAY_PRICE_REQUIRED", "Configure an explicit Runway video price for this resolution")
+	ErrRunwayInsufficientCredits = infraerrors.ServiceUnavailable("RUNWAY_INSUFFICIENT_CREDITS", "No available Runway account has enough credits for this video task")
 )
 
 // RunwayPriceSnapshot is fixed when a task is accepted. Amounts are USD.
@@ -34,6 +35,7 @@ type RunwayPriceSnapshot struct {
 type runwaySubmissionError struct {
 	Stage      string `json:"stage"`
 	HTTPStatus int    `json:"http_status,omitempty"`
+	Code       string `json:"code,omitempty"`
 }
 
 type RunwayVideoJob struct {
@@ -355,30 +357,21 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	if err != nil {
 		return nil, err
 	}
-	selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", req.Model, nil,
-		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityRunway, false, false, false, PlatformRunway)
+	requiredCredits := RunwayCreditsForResolution(req.Model, req.DurationSeconds, req.Resolution)
+	excludedAccounts := make(map[int64]struct{})
+	selection, err := s.selectEligibleRunwayAccount(ctx, key, req, requiredCredits, excludedAccounts)
 	if err != nil {
 		return nil, err
 	}
-	if selection == nil || selection.Account == nil {
-		return nil, ErrNoAvailableAccounts
+	releaseSlot := func() {
+		if selection != nil && selection.ReleaseFunc != nil {
+			fn := selection.ReleaseFunc
+			selection.ReleaseFunc = nil
+			fn()
+		}
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
-	}
-	if !selection.Acquired {
-		return nil, ErrRunwayBusy
-	}
+	defer func() { releaseSlot() }()
 	account := selection.Account
-	// The candidate projection intentionally excludes secrets. Validate only
-	// after the scheduler hydrates the full account, before admitting a job or
-	// reserving funds. Never put access tokens into candidate metadata.
-	if err := ValidateRunwayAccount(account.Platform, account.Type, account.Credentials); err != nil {
-		return nil, err
-	}
-	if !account.IsModelSupported(req.Model) || account.GetMappedModel(req.Model) != req.Model {
-		return nil, infraerrors.BadRequest("RUNWAY_MODEL_MAPPING", "Enable the requested Runway model on this account")
-	}
 	inboundEndpoint := "/v1/text_to_video"
 	if hasImage {
 		inboundEndpoint = "/v1/image_to_video"
@@ -421,7 +414,32 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	if _, err = s.db.ExecContext(work, "UPDATE runway_video_tasks SET lease_until=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND lease_id=$2", job.ID, job.Lease); err != nil {
 		return nil, err
 	}
-	task, err := RunwayAdapter().CreateTask(work, s.session(account), req)
+	var task RunwayTask
+	const maxInsufficientCreditFailovers = 2
+	for attempt := 0; attempt <= maxInsufficientCreditFailovers; attempt++ {
+		task, err = RunwayAdapter().CreateTask(work, s.session(account), req)
+		if err == nil {
+			break
+		}
+		var httpErr *RunwayHTTPError
+		if errors.As(err, &httpErr) && httpErr.InsufficientCredits && !httpErr.Ambiguous && attempt < maxInsufficientCreditFailovers {
+			logger.LegacyPrintf("service.runway", "account insufficient credits failover id=%s account=%d required_credits=%d detail=%q",
+				job.ID, account.ID, requiredCredits, httpErr.UpstreamMessage)
+			excludedAccounts[account.ID] = struct{}{}
+			releaseSlot()
+			nextSelection, selErr := s.selectEligibleRunwayAccount(work, key, req, requiredCredits, excludedAccounts)
+			if selErr != nil || nextSelection == nil || nextSelection.Account == nil {
+				break
+			}
+			selection = nextSelection
+			account = selection.Account
+			job.AccountID = account.ID
+			_ = s.save(work, job, 5*time.Minute)
+			_, _ = s.db.ExecContext(work, "UPDATE runway_video_tasks SET lease_until=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND lease_id=$2", job.ID, job.Lease)
+			continue
+		}
+		break
+	}
 	if err != nil {
 		job.recordSubmissionError(err)
 		var httpErr *RunwayHTTPError
@@ -431,8 +449,12 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 			s.settleRunwayPolicyViolation(work, job, "Runway 上游内容安全审核拒绝（提交阶段）")
 		}
 		if detail := job.SubmissionError; detail != nil {
-			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d status=%s",
-				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, job.Status)
+			upstreamMsg := ""
+			if errors.As(err, &httpErr) {
+				upstreamMsg = httpErr.UpstreamMessage
+			}
+			logger.LegacyPrintf("service.runway", "submission failed id=%s account=%d stage=%s http_status=%d code=%s detail=%q status=%s",
+				job.ID, job.AccountID, detail.Stage, detail.HTTPStatus, detail.Code, upstreamMsg, job.Status)
 		}
 		if saveErr := s.save(work, job, 0); saveErr != nil {
 			logger.LegacyPrintf("service.runway", "submission failure could not be saved id=%s", job.ID)
@@ -454,16 +476,125 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	return job, nil
 }
 
+func (s *RunwayVideoService) selectEligibleRunwayAccount(
+	ctx context.Context,
+	key *APIKey,
+	req RunwayCreateRequest,
+	requiredCredits int,
+	excluded map[int64]struct{},
+) (*AccountSelectionResult, error) {
+	const maxScanAttempts = 8
+	skippedLowCredits := false
+	for attempt := 0; attempt < maxScanAttempts; attempt++ {
+		selection, _, err := s.gateway.SelectAccountWithSchedulerForCapability(ctx, key.GroupID, "", "", req.Model, excluded,
+			OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityRunway, false, false, false, PlatformRunway)
+		if err != nil {
+			if skippedLowCredits && errors.Is(err, ErrNoAvailableAccounts) {
+				return nil, ErrRunwayInsufficientCredits
+			}
+			return nil, err
+		}
+		if selection == nil || selection.Account == nil {
+			if skippedLowCredits {
+				return nil, ErrRunwayInsufficientCredits
+			}
+			return nil, ErrNoAvailableAccounts
+		}
+		if !selection.Acquired {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			return nil, ErrRunwayBusy
+		}
+		account := selection.Account
+		if requiredCredits > 0 {
+			if cachedCredits, ok := runwayAccountCachedCredits(account); ok && cachedCredits < requiredCredits {
+				logger.LegacyPrintf("service.runway", "skipping low-credit Runway account id=%d cached_credits=%d required_credits=%d model=%s duration=%d resolution=%s",
+					account.ID, cachedCredits, requiredCredits, req.Model, req.DurationSeconds, req.Resolution)
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				excluded[account.ID] = struct{}{}
+				skippedLowCredits = true
+				continue
+			}
+		}
+		// The candidate projection intentionally excludes secrets. Validate only
+		// after the scheduler hydrates the full account, before admitting a job or
+		// reserving funds. Never put access tokens into candidate metadata.
+		if err := ValidateRunwayAccount(account.Platform, account.Type, account.Credentials); err != nil {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			return nil, err
+		}
+		if !account.IsModelSupported(req.Model) || account.GetMappedModel(req.Model) != req.Model {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			return nil, infraerrors.BadRequest("RUNWAY_MODEL_MAPPING", "Enable the requested Runway model on this account")
+		}
+		return selection, nil
+	}
+	if skippedLowCredits {
+		return nil, ErrRunwayInsufficientCredits
+	}
+	return nil, ErrNoAvailableAccounts
+}
+
+func runwayAccountCachedCredits(account *Account) (int, bool) {
+	if account == nil || account.Extra == nil {
+		return 0, false
+	}
+	rawMeta, ok := account.Extra[RunwayMetadataExtraKey]
+	if !ok || rawMeta == nil {
+		return 0, false
+	}
+	meta, ok := rawMeta.(map[string]any)
+	if !ok || meta == nil {
+		return 0, false
+	}
+	rawCredits, exists := meta["credits_remaining"]
+	if !exists || rawCredits == nil {
+		return 0, false
+	}
+	switch v := rawCredits.(type) {
+	case int:
+		if v >= 0 {
+			return v, true
+		}
+	case int64:
+		if v >= 0 {
+			return int(v), true
+		}
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+			return int(math.Floor(v)), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n >= 0 {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
 func (job *RunwayVideoJob) recordSubmissionError(err error) {
 	job.Status = "submission_unknown"
 	job.Failure = "upstream_submission_uncertain"
 	var httpErr *RunwayHTTPError
 	if errors.As(err, &httpErr) {
-		job.SubmissionError = &runwaySubmissionError{Stage: httpErr.Stage, HTTPStatus: httpErr.Status}
+		job.SubmissionError = &runwaySubmissionError{
+			Stage:      httpErr.Stage,
+			HTTPStatus: httpErr.Status,
+			Code:       httpErr.UpstreamCode,
+		}
 		if !httpErr.Ambiguous {
 			job.Status = "failed"
 			if httpErr.PolicyViolation {
 				job.Failure = "content_policy_violation"
+			} else if httpErr.InsufficientCredits {
+				job.Failure = "upstream_insufficient_credits"
 			} else {
 				job.Failure = "upstream_rejected"
 			}

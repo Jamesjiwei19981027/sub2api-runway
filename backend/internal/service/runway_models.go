@@ -1019,7 +1019,7 @@ func BuildRunwayTaskPayloadWithMedia(spec RunwayModelSpec, req RunwayCreateReque
 	}
 
 	options := map[string]any{
-		"name":           spec.TaskNamePrefix + " - " + req.Prompt,
+		"name":           runwayTaskDisplayName(spec.TaskNamePrefix, req.Prompt),
 		"exploreMode":    false,
 		"creationSource": "tool-mode",
 		"assetGroupId":   assetGroupID,
@@ -1396,6 +1396,38 @@ func BuildRunwayTaskPayloadWithMedia(spec RunwayModelSpec, req RunwayCreateReque
 	}
 
 	return taskType, options, nil
+}
+
+// runwayTaskDisplayName builds a single-line, length-bounded task label for Runway's
+// `options.name` field so long or multi-line prompts (kept verbatim in `textPrompt`)
+// never trigger Runway's HTTP 400 task-name length/format validation.
+func runwayTaskDisplayName(prefix, prompt string) string {
+	const (
+		maxNameRunes = 80
+		maxNameBytes = 180
+	)
+	cleanPrompt := strings.Join(strings.Fields(prompt), " ")
+	if cleanPrompt == "" {
+		return strings.TrimSpace(prefix)
+	}
+	full := strings.TrimSpace(prefix) + " - " + cleanPrompt
+	if utf8.RuneCountInString(full) <= maxNameRunes && len(full) <= maxNameBytes {
+		return full
+	}
+	var b strings.Builder
+	runeCount := 0
+	for _, r := range full {
+		rl := utf8.RuneLen(r)
+		if rl < 0 {
+			rl = 1
+		}
+		if runeCount+1 > maxNameRunes-3 || b.Len()+rl > maxNameBytes-3 {
+			break
+		}
+		b.WriteRune(r)
+		runeCount++
+	}
+	return strings.TrimSpace(b.String()) + "..."
 }
 
 func runwayGen4Dimensions(ratio string) (int, int) {

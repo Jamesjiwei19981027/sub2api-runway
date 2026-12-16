@@ -1065,3 +1065,67 @@ func TestWebRunwayAdapterMultiReferenceImagesAndKeyframes(t *testing.T) {
 		require.Equal(t, "upstream_rejected", job.Failure)
 	})
 }
+
+func TestRunwayLongMultilineTaskNameTruncationAndUpstreamErrorSummary(t *testing.T) {
+	// 1. Long multi-line Chinese prompt: options.name must be single-line & bounded while textPrompt stays verbatim.
+	longPrompt := "使用 Seedance 2.5 真人探房·首镜口播模式。\n\n开场口播：\n【光明中心199W大三房\n可惜深圳的房子还是买早了\n就在光明中心\n总价只要199万\n轻松拿下精装大三房\n家门口就是我们沃尔玛商业中心\n走看房】\n\n第一镜由女主面对镜头自然说完全部文案，说完后转身引导摄影师进入房间。剩余全程禁止说话、旁白和说话口型，仅通过自然走动、回头、眼神和手势带领观众看房。1080P，9:16竖屏，无字幕，无背景音乐。"
+	spec, ok := LookupRunwayModelSpec(RunwayModelSeedance25)
+	require.True(t, ok)
+	req := RunwayCreateRequest{
+		Model:           RunwayModelSeedance25,
+		Prompt:          longPrompt,
+		DurationSeconds: 15,
+		Resolution:      "1080p",
+		Ratio:           "9:16",
+	}
+	_, opts, err := BuildRunwayTaskPayload(spec, req, "ag-1", nil)
+	require.NoError(t, err)
+	nameStr, ok := opts["name"].(string)
+	require.True(t, ok)
+	require.NotContains(t, nameStr, "\n")
+	require.LessOrEqual(t, len([]rune(nameStr)), 80)
+	require.LessOrEqual(t, len(nameStr), 180)
+	require.True(t, strings.HasPrefix(nameStr, "Seedance 2_5 - "))
+	require.True(t, strings.HasSuffix(nameStr, "..."))
+	require.Equal(t, longPrompt, opts["textPrompt"])
+
+	// 2. Structured 400 validation error extraction scrubs JWTs, URLs, and emails.
+	valBody := []byte(`{"error":{"code":"INVALID_INPUT","message":"Validation failed for user@example.com at https://secret.internal/x with eyJhbGciOiJIUzI1NiJ9.eyJpZCI6MX0.sig1234567890"},"issues":[{"path":["options","duration"],"message":"must be <= 10"}]}`)
+	code, msg, insuff := extractRunwayUpstreamErrorSummary(http.StatusBadRequest, valBody)
+	require.Equal(t, "validation_error", code)
+	require.False(t, insuff)
+	require.Contains(t, msg, "options.duration: must be <= 10")
+	require.NotContains(t, msg, "user@example.com")
+	require.NotContains(t, msg, "https://secret.internal")
+	require.NotContains(t, msg, "eyJhbGciOiJIUzI1NiJ9")
+
+	// 3. Structured 400 insufficient credits classification + job failure mapping.
+	credBody := []byte(`{"error":"Not enough credits to run this task"}`)
+	code, msg, insuff = extractRunwayUpstreamErrorSummary(http.StatusBadRequest, credBody)
+	require.Equal(t, "insufficient_credits", code)
+	require.True(t, insuff)
+	require.Contains(t, strings.ToLower(msg), "not enough credits")
+
+	job := &RunwayVideoJob{}
+	job.recordSubmissionError(&RunwayHTTPError{
+		Stage:               "submit_task",
+		Status:              http.StatusBadRequest,
+		InsufficientCredits: true,
+		UpstreamCode:        "insufficient_credits",
+		UpstreamMessage:     msg,
+	})
+	require.Equal(t, "failed", job.Status)
+	require.Equal(t, "upstream_insufficient_credits", job.Failure)
+	require.Equal(t, &runwaySubmissionError{Stage: "submit_task", HTTPStatus: http.StatusBadRequest, Code: "insufficient_credits"}, job.Public()["submission_error"])
+
+	// 4. Cached credits helper reads float64 / int / json.Number cleanly.
+	credits, found := runwayAccountCachedCredits(&Account{
+		Extra: map[string]any{
+			RunwayMetadataExtraKey: map[string]any{"credits_remaining": float64(680)},
+		},
+	})
+	require.True(t, found)
+	require.Equal(t, 680, credits)
+	_, found = runwayAccountCachedCredits(&Account{})
+	require.False(t, found)
+}

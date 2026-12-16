@@ -164,6 +164,7 @@ func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		policyViolation := false
 		failureCategory := ""
+		upstreamCode, upstreamMsg, insufficientCredits := extractRunwayUpstreamErrorSummary(resp.StatusCode, respBody)
 		if resp.StatusCode == http.StatusBadRequest ||
 			resp.StatusCode == http.StatusForbidden ||
 			resp.StatusCode == http.StatusUnprocessableEntity ||
@@ -171,14 +172,21 @@ func (a *WebRunwayAdapter) do(ctx context.Context, session RunwaySession, teamID
 			if IsUpstreamContentPolicyRejection(string(respBody)) {
 				policyViolation = true
 				failureCategory = "content_policy_violation"
+				upstreamCode = "content_policy_violation"
 			}
 		}
+		if failureCategory == "" && upstreamCode != "" {
+			failureCategory = upstreamCode
+		}
 		return nil, &RunwayHTTPError{
-			Stage:           stage,
-			Status:          resp.StatusCode,
-			Ambiguous:       method == http.MethodPost && path == "/v1/tasks" && resp.StatusCode >= 500,
-			PolicyViolation: policyViolation,
-			FailureCategory: failureCategory,
+			Stage:               stage,
+			Status:              resp.StatusCode,
+			Ambiguous:           method == http.MethodPost && path == "/v1/tasks" && resp.StatusCode >= 500,
+			PolicyViolation:     policyViolation,
+			InsufficientCredits: insufficientCredits,
+			FailureCategory:     failureCategory,
+			UpstreamCode:        upstreamCode,
+			UpstreamMessage:     upstreamMsg,
 		}
 	}
 	return respBody, nil
@@ -800,17 +808,112 @@ func (a *WebRunwayAdapter) GetCredits(ctx context.Context, session RunwaySession
 	return int(permitted.Int() - used.Int()), nil
 }
 
-// RunwayHTTPError never contains credentials, prompts or upstream response bodies.
+// RunwayHTTPError never contains credentials, prompts or raw upstream response bodies.
 type RunwayHTTPError struct {
-	Stage           string
-	Status          int
-	Ambiguous       bool
-	PolicyViolation bool
-	FailureCategory string
+	Stage               string
+	Status              int
+	Ambiguous           bool
+	PolicyViolation     bool
+	InsufficientCredits bool
+	FailureCategory     string
+	UpstreamCode        string
+	UpstreamMessage     string
 }
 
 func (e *RunwayHTTPError) Error() string {
 	return fmt.Sprintf("Runway upstream request failed (HTTP %d)", e.Status)
+}
+
+var (
+	runwayErrorURLPattern   = regexp.MustCompile(`https?://\S+`)
+	runwayErrorEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+)
+
+// extractRunwayUpstreamErrorSummary extracts a short, sanitized error code and message
+// from a structured JSON error payload returned by api.runwayml.com so operators can
+// diagnose HTTP 400 validation or credit rejections without ever logging secrets or prompts.
+func extractRunwayUpstreamErrorSummary(status int, body []byte) (code string, message string, insufficientCredits bool) {
+	if len(body) == 0 || !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+		return "", "", false
+	}
+	parts := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	addPart := func(raw string) {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return
+		}
+		if _, dup := seen[v]; dup {
+			return
+		}
+		seen[v] = struct{}{}
+		parts = append(parts, v)
+	}
+
+	for _, field := range []string{"code", "error.code", "error", "error.message", "message", "detail"} {
+		res := gjson.GetBytes(body, field)
+		if res.Type == gjson.String {
+			addPart(res.String())
+		}
+	}
+	// Zod / validation issue arrays (e.g. issues: [{path:["options","name"], message:"..."}])
+	for _, arrField := range []string{"issues", "errors", "error.issues", "error.errors"} {
+		arr := gjson.GetBytes(body, arrField)
+		if !arr.IsArray() {
+			continue
+		}
+		arr.ForEach(func(_, item gjson.Result) bool {
+			if len(parts) >= 4 {
+				return false
+			}
+			if item.Type == gjson.String {
+				addPart(item.String())
+				return true
+			}
+			var pathSegs []string
+			if p := item.Get("path"); p.IsArray() {
+				p.ForEach(func(_, seg gjson.Result) bool {
+					if s := strings.TrimSpace(seg.String()); s != "" {
+						pathSegs = append(pathSegs, s)
+					}
+					return true
+				})
+			} else if p.Type == gjson.String && strings.TrimSpace(p.String()) != "" {
+				pathSegs = append(pathSegs, strings.TrimSpace(p.String()))
+			}
+			msg := strings.TrimSpace(item.Get("message").String())
+			if len(pathSegs) > 0 && msg != "" {
+				addPart(strings.Join(pathSegs, ".") + ": " + msg)
+			} else if msg != "" {
+				addPart(msg)
+			}
+			return true
+		})
+	}
+
+	combined := strings.Join(parts, " | ")
+	combined = runwayJWTCandidatePattern.ReplaceAllString(combined, "[redacted]")
+	combined = runwayErrorURLPattern.ReplaceAllString(combined, "[url]")
+	combined = runwayErrorEmailPattern.ReplaceAllString(combined, "[email]")
+	combined = strings.Join(strings.Fields(combined), " ")
+	if runes := []rune(combined); len(runes) > 200 {
+		combined = string(runes[:200]) + "..."
+	}
+
+	lower := strings.ToLower(combined)
+	if (status == http.StatusBadRequest || status == http.StatusPaymentRequired || status == http.StatusForbidden) &&
+		(strings.Contains(lower, "insufficient credit") ||
+			strings.Contains(lower, "not enough credit") ||
+			strings.Contains(lower, "insufficient_credit") ||
+			strings.Contains(lower, "out of credit") ||
+			strings.Contains(lower, "credit balance") ||
+			strings.Contains(lower, "no credit")) {
+		return "insufficient_credits", combined, true
+	}
+	if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && combined != "" {
+		return "validation_error", combined, false
+	}
+	return "", combined, false
 }
 
 func (a *WebRunwayAdapter) workspace(session RunwaySession) *WebRunwayAdapter {
