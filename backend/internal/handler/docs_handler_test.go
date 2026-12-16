@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -137,4 +138,40 @@ func TestDocsHandlers_LLMsTxtAndCatalog(t *testing.T) {
 	require.NotNil(t, seedanceDoc)
 	require.InDelta(t, 0.40, seedanceDoc.PricingUSDPerSecond["480p"], 1e-9)
 	require.Equal(t, "duration_seconds * usd_per_second", seedanceDoc.PricingFormula)
+
+	// 6. Vary header, zero-price free tiers, and NaN/Inf/negative defensive filtering
+	require.Contains(t, w.Header().Get("Vary"), "X-Forwarded-Host")
+	require.Contains(t, dlW.Header().Get("Vary"), "X-Forwarded-Host")
+	require.Contains(t, catPricedW.Header().Get("Vary"), "X-Forwarded-Host")
+
+	SetDocsPublicVideoPricingProvider(func(_ context.Context) map[string]map[string]float64 {
+		return map[string]map[string]float64{
+			service.RunwayModelSeedance25: {
+				"480p":  0.0,
+				"720p":  math.NaN(),
+				"1080p": math.Inf(1),
+				"4k":    -1.0,
+			},
+		}
+	})
+	mdEdge := BuildAgentDocsMarkdown("https://dumisy.cn")
+	require.Contains(t, mdEdge, "480p: $0.00/s")
+	require.NotContains(t, mdEdge, "NaN")
+	require.NotContains(t, mdEdge, "Inf")
+
+	catEdgeReq := httptest.NewRequest(http.MethodGet, "/api/v1/docs/catalog", nil)
+	catEdgeReq.Host = "dumisy.cn"
+	catEdgeW := httptest.NewRecorder()
+	r.ServeHTTP(catEdgeW, catEdgeReq)
+	require.Equal(t, http.StatusOK, catEdgeW.Code)
+	var edgeEnv struct {
+		Code int                 `json:"code"`
+		Data DocsCatalogResponse `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(catEdgeW.Body.Bytes(), &edgeEnv))
+	for i := range edgeEnv.Data.VideoModels {
+		if edgeEnv.Data.VideoModels[i].ID == service.RunwayModelSeedance25 {
+			require.Equal(t, map[string]float64{"480p": 0.0}, edgeEnv.Data.VideoModels[i].PricingUSDPerSecond)
+		}
+	}
 }

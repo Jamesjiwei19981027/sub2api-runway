@@ -1084,7 +1084,7 @@ function formatVideoPricingTiers(m: DocsVideoModelItem): { res: string; price: s
   const out: { res: string; price: string }[] = []
   for (const res of order) {
     const val = prices[res]
-    if (typeof val === 'number' && Number.isFinite(val)) {
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
       const formatted = val.toFixed(6).replace(/0+$/, '').replace(/\.$/, '.00')
       const [intPart, decPart = ''] = formatted.split('.')
       const padded = decPart.length < 2 ? `${intPart}.${decPart.padEnd(2, '0')}` : formatted

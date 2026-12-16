@@ -805,4 +805,77 @@ describe('PlazaModelPricingTable 分时计价', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.find('[title*="modelPlaza.table.timePricingRowHint"]').exists()).toBe(false)
   })
+
+  it('纯视频分组表头显示按秒单位与分辨率档位副标题，隐藏 token 单位', () => {
+    const seedance = tokenModel({
+      name: 'seedance-2-5',
+      platform: 'runway',
+      official_pricing: null,
+      pricing: {
+        billing_mode: 'video',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: [
+          { min_tokens: 0, max_tokens: null, tier_label: '480p', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.4 },
+          { min_tokens: 0, max_tokens: null, tier_label: '1080p', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 1.36 }
+        ]
+      }
+    })
+    const wrapper = mountTable([seedance], 1.5, null, {
+      videoRateIndependent: true,
+      videoRateMultiplier: 1.0
+    })
+    try {
+      const theadText = wrapper.find('thead').text()
+      expect(theadText).toContain('modelPlaza.table.unitPerSecond')
+      expect(theadText).toContain('modelPlaza.table.videoResolutionTiers')
+      expect(theadText).not.toContain('modelPlaza.table.unitPerMillion')
+      const tbodyText = wrapper.find('tbody').text()
+      expect(tbodyText).toContain('modelPlaza.table.perSecond')
+      expect(tbodyText).toContain('modelPlaza.table.perUnitSecond')
+      expect(tbodyText).toContain('480p')
+      expect(tbodyText).toContain('$0.40')
+      expect(tbodyText).toContain('1080p')
+      expect(tbodyText).toContain('$1.36')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('混合分组（文本 + 视频）保留 token 表头，同时视频行保留按秒单位后缀', () => {
+    const video = tokenModel({
+      name: 'seedance-2-5',
+      platform: 'runway',
+      official_pricing: null,
+      pricing: {
+        billing_mode: 'video',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: [
+          { min_tokens: 0, max_tokens: null, tier_label: '720p', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.6 }
+        ]
+      }
+    })
+    const wrapper = mountTable([tokenModel(), video], 1)
+    try {
+      const theadText = wrapper.find('thead').text()
+      expect(theadText).toContain('modelPlaza.table.unitPerMillion')
+      expect(theadText).not.toContain('modelPlaza.table.unitPerSecond')
+      const tbodyText = wrapper.find('tbody').text()
+      expect(tbodyText).toContain('modelPlaza.table.perUnitSecond')
+      expect(tbodyText).toContain('$0.60')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

@@ -1549,11 +1549,12 @@ func buildRunwayModelListItemWithGroup(modelID string, group *service.Group, eff
 		item.DefaultDuration = spec.DefaultDuration
 		item.SupportsAudio = spec.SupportsAudio
 		if group != nil && len(group.VideoModelPrices) > 0 {
-			_, effMap := service.ResolveRunwayModelPricingForGroup(spec, group, effectiveMultiplier)
+			baseMap, effMap := service.ResolveRunwayModelPricingForGroup(spec, group, effectiveMultiplier)
 			if len(effMap) > 0 {
 				var defEst *float64
-				if p, exists := effMap[spec.DefaultResolution]; exists && spec.DefaultDuration > 0 {
-					v := service.QuantizeUsageBillingAmount(p * float64(spec.DefaultDuration))
+				if basePerSec, exists := baseMap[spec.DefaultResolution]; exists && spec.DefaultDuration > 0 {
+					total := service.QuantizeUsageBillingAmount(basePerSec * float64(spec.DefaultDuration))
+					v := service.QuantizeUsageBillingAmount(total * effectiveMultiplier)
 					defEst = &v
 				}
 				item.Pricing = &runwayModelListPricing{

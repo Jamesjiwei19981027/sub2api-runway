@@ -5,7 +5,10 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -631,4 +634,117 @@ func TestListGroups_RunwayVideoModelsAndPublicVideoPricing(t *testing.T) {
 	require.InDelta(t, 1.36, seedancePrices["1080p"], 1e-9)
 	_, leaked4k := seedancePrices["4k"]
 	require.False(t, leaked4k, "exclusive group pricing must never leak into public docs")
+}
+
+type countingGroupRepo struct {
+	GroupRepository
+	mu     sync.Mutex
+	calls  atomic.Int32
+	groups []Group
+	err    error
+	delay  time.Duration
+}
+
+func (r *countingGroupRepo) ListActive(_ context.Context) ([]Group, error) {
+	r.calls.Add(1)
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := make([]Group, len(r.groups))
+	copy(out, r.groups)
+	return out, nil
+}
+
+func TestListPublicVideoPricing_CacheSingleflightIsolationAndNormalization(t *testing.T) {
+	repo := &countingGroupRepo{
+		delay: 25 * time.Millisecond,
+		groups: []Group{
+			{
+				ID: 31, Name: "Runway Unnormalized", Platform: PlatformRunway,
+				RateMultiplier: 1.0,
+				// Deliberately pass uppercase resolution keys without pre-normalizing
+				VideoModelPrices: map[string]map[string]float64{
+					VideoPriceFamilyRunwaySeedance25: {"480P": 0.40, "720P": 0.60},
+				},
+			},
+			{
+				ID: 32, Name: "Grok Unnormalized", Platform: PlatformGrok,
+				RateMultiplier: 1.0,
+				VideoModelPrices: map[string]map[string]float64{
+					VideoPriceFamilyGrokImagineVideo: {"480P": 0.15, "720P": 0.25},
+				},
+			},
+		},
+	}
+	chRepo := &mockChannelRepository{
+		listAllFn: func(context.Context) ([]Channel, error) { return nil, nil },
+	}
+	svc := NewModelPlazaService(chRepo, repo, nil, nil, nil)
+	svc.publicVideoPricingTTL = 60 * time.Millisecond
+
+	// 1. ListGroups normalizes uppercase resolution keys for both Runway and Grok.
+	plazaGroups, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, plazaGroups, 2)
+	var grokGroup *PlazaGroup
+	for i := range plazaGroups {
+		if plazaGroups[i].Platform == PlatformGrok {
+			grokGroup = &plazaGroups[i]
+		}
+	}
+	require.NotNil(t, grokGroup)
+	require.Len(t, grokGroup.Models, 1)
+	require.Equal(t, VideoPriceFamilyGrokImagineVideo, grokGroup.Models[0].Name)
+	require.Len(t, grokGroup.Models[0].Pricing.Intervals, 2)
+	require.Equal(t, "480p", grokGroup.Models[0].Pricing.Intervals[0].TierLabel)
+	require.InDelta(t, 0.15, *grokGroup.Models[0].Pricing.Intervals[0].PerRequestPrice, 1e-9)
+
+	// Reset counter after ListGroups call.
+	repo.calls.Store(0)
+
+	// 2. 10 concurrent ListPublicVideoPricing calls coalesce into a single DB query via singleflight.
+	var wg sync.WaitGroup
+	results := make([]map[string]map[string]float64, 10)
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = svc.ListPublicVideoPricing(context.Background())
+		}(i)
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), repo.calls.Load(), "singleflight must coalesce concurrent public pricing loads")
+	for _, res := range results {
+		require.InDelta(t, 0.40, res[RunwayModelSeedance25]["480p"], 1e-9)
+		require.InDelta(t, 0.60, res[RunwayModelSeedance25]["720p"], 1e-9)
+	}
+
+	// 3. Mutating returned map must not corrupt cached snapshot; subsequent read hits cache (still 1 DB call).
+	results[0][RunwayModelSeedance25]["480p"] = 999.99
+	cachedAgain := svc.ListPublicVideoPricing(context.Background())
+	require.Equal(t, int32(1), repo.calls.Load())
+	require.InDelta(t, 0.40, cachedAgain[RunwayModelSeedance25]["480p"], 1e-9)
+
+	// 4. After TTL expires, DB error falls back to stale cache instead of poisoning cache with nil.
+	time.Sleep(75 * time.Millisecond)
+	repo.mu.Lock()
+	repo.err = errors.New("db temporarily down")
+	repo.mu.Unlock()
+	staleFallback := svc.ListPublicVideoPricing(context.Background())
+	require.Equal(t, int32(2), repo.calls.Load())
+	require.InDelta(t, 0.40, staleFallback[RunwayModelSeedance25]["480p"], 1e-9)
+
+	// 5. Once DB recovers, next call refreshes immediately (error wasn't cached as valid expiry).
+	repo.mu.Lock()
+	repo.err = nil
+	repo.groups[0].VideoModelPrices[VideoPriceFamilyRunwaySeedance25]["480P"] = 0.35
+	repo.mu.Unlock()
+	refreshed := svc.ListPublicVideoPricing(context.Background())
+	require.Equal(t, int32(3), repo.calls.Load())
+	require.InDelta(t, 0.35, refreshed[RunwayModelSeedance25]["480p"], 1e-9)
 }

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -165,6 +166,7 @@ func ServeLLMsTxt(c *gin.Context) {
 	doc := BuildAgentDocsMarkdownWithContext(c.Request.Context(), baseURL)
 	c.Header("Content-Type", "text/markdown; charset=utf-8")
 	c.Header("Cache-Control", "public, max-age=60")
+	c.Header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto")
 	c.String(http.StatusOK, doc)
 }
 
@@ -174,6 +176,7 @@ func ServeAgentDocsMarkdown(c *gin.Context) {
 	doc := BuildAgentDocsMarkdownWithContext(c.Request.Context(), baseURL)
 	c.Header("Content-Type", "text/markdown; charset=utf-8")
 	c.Header("Cache-Control", "public, max-age=60")
+	c.Header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto")
 	if c.Query("download") == "1" || strings.EqualFold(c.Query("download"), "true") {
 		c.Header("Content-Disposition", `attachment; filename="api-agent-guide.md"`)
 	}
@@ -190,11 +193,18 @@ func ServeDocsCatalog(c *gin.Context) {
 		var modelPrices map[string]float64
 		formula := ""
 		if pm := publicPrices[s.ID]; len(pm) > 0 {
-			modelPrices = make(map[string]float64, len(pm))
 			for res, price := range pm {
+				if price < 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+					continue
+				}
+				if modelPrices == nil {
+					modelPrices = make(map[string]float64, len(pm))
+				}
 				modelPrices[res] = price
 			}
-			formula = "duration_seconds * usd_per_second"
+			if len(modelPrices) > 0 {
+				formula = "duration_seconds * usd_per_second"
+			}
 		}
 		items = append(items, DocsVideoModelItem{
 			ID:                         s.ID,
@@ -232,6 +242,7 @@ func ServeDocsCatalog(c *gin.Context) {
 
 	policyCfg := currentPublicPolicyPenaltyConfig(c)
 	c.Header("Cache-Control", "public, max-age=60")
+	c.Header("Vary", "Host, X-Forwarded-Host, X-Forwarded-Proto")
 	c.JSON(http.StatusOK, gin.H{
 		"code": 0,
 		"data": DocsCatalogResponse{
@@ -514,7 +525,7 @@ You can use **each vendor's official native API format directly** without rewrit
 
 ### 5.0 Video Pricing & Zero-Charge Pre-Flight Cost Estimation (Recommended Before Submitting)
 - **Full Key Rate Card (Free)**: `+"`GET %s/v1/videos/pricing`"+` — returns every priced video model, per-second USD rates by resolution, and your key's effective video multiplier.
-- **Exact Dry-Run Quote (Free, No Balance Hold)**: `+"`POST %s/v1/videos/estimate`"+` (also `+"`GET %s/v1/videos/estimate?model=seedance-2-5&resolution=480p&duration=8`"+` and `+"`/v1/videos/quote`"+`) — accepts native Runway, OpenAI, Ark, DashScope, Kling, MiniMax, Veo, or LTX payloads (prompt optional) and returns exact `+"`estimated_actual_cost_usd`"+` + `+"`formula`"+` with `+"`dry_run: true, billable: false`"+`.
+- **Exact Dry-Run Quote (Free, No Balance Hold)**: `+"`POST %s/v1/videos/estimate`"+` (also `+"`GET %s/v1/videos/estimate?model=seedance-2-5&resolution=480p&duration=8`"+` and `+"`/v1/videos/quote`"+`) — `+"`POST`"+` auto-detects all 7 vendor payload schemas (Runway/OpenAI, Ark `+"`content[]`"+`, DashScope `+"`input/parameters`"+`, Kling `+"`model_name/mode`"+`, MiniMax `+"`1080P`"+`, Google Veo `+"`instances/parameters`"+`, Lightricks LTX `+"`1920x1080`"+`, prompt optional); `+"`GET`"+` supports `+"`model`"+`, `+"`resolution`"+`, `+"`duration`"+`, `+"`ratio`"+`, `+"`mode`"+`, `+"`fps`"+`, `+"`hdr`"+`, and `+"`generate_audio`"+`. Returns exact `+"`estimated_actual_cost_usd`"+` + `+"`formula`"+` with `+"`dry_run: true, billable: false`"+`.
 `+"```bash"+`
 curl -sS -X POST "%s/v1/videos/estimate" \
   -H "Authorization: Bearer $API_KEY" \
@@ -709,7 +720,7 @@ curl -sS -X POST "%s/v1/videos/estimate" \
 		if pm := publicPrices[s.ID]; len(pm) > 0 {
 			priceParts := make([]string, 0, len(pm))
 			for _, res := range s.Resolutions {
-				if val, ok := pm[res]; ok {
+				if val, ok := pm[res]; ok && val >= 0 && !math.IsNaN(val) && !math.IsInf(val, 0) {
 					priceParts = append(priceParts, fmt.Sprintf("%s: $%s/s", res, formatDocsCompactUSD(val)))
 				}
 			}

@@ -24,7 +24,9 @@
           <th colspan="3" class="pz-bg pt-2 text-center">
             <div class="pz-title border-b pb-2 font-semibold">
               {{ t('modelPlaza.table.paidPrice') }}
-              <span class="pz-unit ml-1 normal-case font-normal">{{ t('modelPlaza.table.unitPerMillion') }}</span>
+              <span class="pz-unit ml-1 normal-case font-normal">{{
+                isAllVideoGroup ? t('modelPlaza.table.unitPerSecond') : t('modelPlaza.table.unitPerMillion')
+              }}</span>
             </div>
           </th>
           <th
@@ -33,7 +35,11 @@
           >
             <div class="border-b border-gray-200 pb-2 text-gray-400 dark:border-dark-600 dark:text-dark-500">
               {{ t('modelPlaza.table.officialPrice') }}
-              <span class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.unitPerMillion') }}</span>
+              <span
+                v-if="!isAllVideoGroup"
+                class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500"
+                >{{ t('modelPlaza.table.unitPerMillion') }}</span
+              >
             </div>
           </th>
           <th
@@ -46,9 +52,14 @@
         <tr
           class="border-b border-gray-200 text-left text-[11px] font-medium uppercase leading-4 tracking-wide text-gray-400 dark:border-dark-700 dark:text-dark-500"
         >
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
-          <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
+          <th v-if="isAllVideoGroup" colspan="3" class="pz-bg px-3 py-2 font-medium normal-case">
+            {{ t('modelPlaza.table.videoResolutionTiers') }}
+          </th>
+          <template v-else>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
+            <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
+          </template>
           <th class="border-l border-gray-100 px-3 py-2 font-medium dark:border-dark-700/60">
             {{ t('modelPlaza.table.input') }}
           </th>
@@ -409,6 +420,10 @@ const sortedModels = computed(() => {
 const effectiveRate = computed(() => props.userRateMultiplier ?? props.rateMultiplier)
 const hasCustomRate = computed(
   () => props.userRateMultiplier != null && props.userRateMultiplier !== props.rateMultiplier
+)
+/** 纯视频分组（组内模型全部按秒计费）时，表头改显按秒单位与分辨率档位副标题，避免误标 $/1M token。 */
+const isAllVideoGroup = computed(
+  () => props.models.length > 0 && props.models.every((m) => billingMode(m) === BILLING_MODE_VIDEO)
 )
 
 function billingMode(m: PlazaModel): BillingMode {

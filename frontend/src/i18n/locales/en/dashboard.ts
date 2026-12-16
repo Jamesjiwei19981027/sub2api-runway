@@ -722,6 +722,8 @@ export default {
       officialPrice: 'Official Price',
       rate: 'Rate',
       unitPerMillion: '$ / 1M tokens',
+      unitPerSecond: '$ / sec',
+      videoResolutionTiers: 'Per-second price by resolution',
       perUnitRequest: '/ request',
       perUnitImage: '/ image',
       perUnitSecond: '/ sec',

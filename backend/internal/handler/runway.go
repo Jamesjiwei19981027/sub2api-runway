@@ -199,13 +199,13 @@ func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
 		return
 	}
 
-	rawBody, err := buildVideoEstimateRawBody(c)
+	rawBody, protocol, err := buildVideoEstimateRawBody(c)
 	if err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	normalized, normErr := service.NormalizeOfficialVideoRequest(rawBody, service.OfficialVideoRequestOptions{
-		Protocol: service.RunwayProtocolNative,
+		Protocol: protocol,
 	})
 	if normErr != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", normErr.Error())
@@ -214,6 +214,10 @@ func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
 	parsed, parseErr := service.ParseRunwayRequest(normalized.Body)
 	if parseErr != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", parseErr.Error())
+		return
+	}
+	if !service.GroupAllowsImageGeneration(key.Group) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
 	if key.Group.ModelAllowlistEnabled() && !key.Group.ModelAllowlist.Allows(parsed.Model) {
@@ -227,6 +231,9 @@ func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
 			spec, _ := service.LookupRunwayModelSpec(parsed.Model)
 			effMult := h.runwayVideo.ResolveEffectiveVideoMultiplier(c.Request.Context(), key)
 			_, avail := service.ResolveRunwayModelPricingForGroup(spec, key.Group, effMult)
+			if avail == nil {
+				avail = map[string]float64{}
+			}
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": gin.H{
 					"type":                                "RUNWAY_PRICE_REQUIRED",
@@ -245,11 +252,44 @@ func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
 	c.JSON(http.StatusOK, quote)
 }
 
-func buildVideoEstimateRawBody(c *gin.Context) ([]byte, error) {
+func detectVideoEstimateProtocol(raw []byte) service.RunwayOfficialProtocol {
+	model := strings.TrimSpace(gjson.GetBytes(raw, "model").String())
+	spec, hasSpec := service.LookupRunwayModelSpec(model)
+	if gjson.GetBytes(raw, "instances").IsArray() ||
+		gjson.GetBytes(raw, "parameters.durationSeconds").Exists() ||
+		gjson.GetBytes(raw, "parameters.aspectRatio").Exists() ||
+		gjson.GetBytes(raw, "parameters.generateAudio").Exists() ||
+		(gjson.GetBytes(raw, "parameters").IsObject() && hasSpec && spec.Provider == "Google") {
+		return service.RunwayProtocolGoogleVeo
+	}
+	if gjson.GetBytes(raw, "content").IsArray() {
+		return service.RunwayProtocolArkSeedance
+	}
+	if gjson.GetBytes(raw, "input").IsObject() || gjson.GetBytes(raw, "parameters").IsObject() {
+		return service.RunwayProtocolDashScope
+	}
+	if gjson.GetBytes(raw, "model_name").Exists() ||
+		gjson.GetBytes(raw, "image_tail").Exists() ||
+		gjson.GetBytes(raw, "image_list").Exists() ||
+		gjson.GetBytes(raw, "mode").Exists() {
+		return service.RunwayProtocolKling
+	}
+	if hasSpec {
+		switch spec.Provider {
+		case "MiniMax":
+			return service.RunwayProtocolMiniMax
+		case "Lightricks":
+			return service.RunwayProtocolLTX
+		}
+	}
+	return service.RunwayProtocolNative
+}
+
+func buildVideoEstimateRawBody(c *gin.Context) ([]byte, service.RunwayOfficialProtocol, error) {
 	if c.Request.Method == http.MethodGet {
 		model := firstNonEmptyString(strings.TrimSpace(c.Query("model")), strings.TrimSpace(c.Query("model_name")))
 		if model == "" {
-			return nil, fmt.Errorf("model query parameter is required (e.g. ?model=seedance-2-5&resolution=480p&duration=8)")
+			return nil, service.RunwayProtocolNative, fmt.Errorf("model query parameter is required (e.g. ?model=seedance-2-5&resolution=480p&duration=8)")
 		}
 		payload := map[string]any{
 			"model":  model,
@@ -257,6 +297,9 @@ func buildVideoEstimateRawBody(c *gin.Context) ([]byte, error) {
 		}
 		if res := strings.TrimSpace(c.Query("resolution")); res != "" {
 			payload["resolution"] = res
+		}
+		if mode := strings.TrimSpace(c.Query("mode")); mode != "" {
+			payload["mode"] = mode
 		}
 		if size := strings.TrimSpace(c.Query("size")); size != "" {
 			payload["size"] = size
@@ -270,28 +313,62 @@ func buildVideoEstimateRawBody(c *gin.Context) ([]byte, error) {
 		if fmtVal := strings.TrimSpace(c.Query("output_format")); fmtVal != "" {
 			payload["output_format"] = fmtVal
 		}
-		return json.Marshal(payload)
+		if fpsStr := strings.TrimSpace(c.Query("fps")); fpsStr != "" {
+			var fpsVal int
+			if _, err := fmt.Sscanf(fpsStr, "%d", &fpsVal); err != nil || fmt.Sprintf("%d", fpsVal) != fpsStr {
+				return nil, service.RunwayProtocolNative, fmt.Errorf("fps must be an integer")
+			}
+			payload["fps"] = fpsVal
+		}
+		if hdrStr := strings.TrimSpace(c.Query("hdr")); hdrStr != "" {
+			switch strings.ToLower(hdrStr) {
+			case "true", "1":
+				payload["hdr"] = true
+			case "false", "0":
+				payload["hdr"] = false
+			default:
+				return nil, service.RunwayProtocolNative, fmt.Errorf("hdr must be a boolean")
+			}
+		}
+		if audioStr := firstNonEmptyString(strings.TrimSpace(c.Query("generate_audio")), strings.TrimSpace(c.Query("audio"))); audioStr != "" {
+			switch strings.ToLower(audioStr) {
+			case "true", "1":
+				payload["generate_audio"] = true
+			case "false", "0":
+				payload["generate_audio"] = false
+			default:
+				return nil, service.RunwayProtocolNative, fmt.Errorf("generate_audio must be a boolean")
+			}
+		}
+		if seedStr := strings.TrimSpace(c.Query("seed")); seedStr != "" {
+			payload["seed"] = seedStr
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, service.RunwayProtocolNative, err
+		}
+		return encoded, detectVideoEstimateProtocol(encoded), nil
 	}
 
 	if ct := strings.TrimSpace(c.GetHeader("Content-Type")); ct != "" {
 		mediaType, _, parseErr := mime.ParseMediaType(ct)
 		if parseErr != nil || mediaType != "application/json" {
-			return nil, fmt.Errorf("estimate endpoint requires application/json")
+			return nil, service.RunwayProtocolNative, fmt.Errorf("estimate endpoint requires application/json")
 		}
 	}
 	const maxEstimateBody int64 = 4 << 20
 	raw, readErr := io.ReadAll(io.LimitReader(c.Request.Body, maxEstimateBody+1))
 	if readErr != nil || int64(len(raw)) > maxEstimateBody {
-		return nil, fmt.Errorf("estimate request body is too large")
+		return nil, service.RunwayProtocolNative, fmt.Errorf("estimate request body is too large")
 	}
 	if !gjson.ValidBytes(raw) || !gjson.ParseBytes(raw).IsObject() {
-		return nil, fmt.Errorf("request body must be a JSON object")
+		return nil, service.RunwayProtocolNative, fmt.Errorf("request body must be a JSON object")
 	}
-	// Allow callers to omit prompt during dry-run estimation while preserving
-	// native Ark/DashScope/Veo inline flag prompts when provided.
+	protocol := detectVideoEstimateProtocol(raw)
+
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, fmt.Errorf("request body must be a valid JSON object")
+		return nil, protocol, fmt.Errorf("request body must be a valid JSON object")
 	}
 	hasPrompt := strings.TrimSpace(gjson.GetBytes(raw, "prompt").String()) != "" ||
 		strings.TrimSpace(gjson.GetBytes(raw, "prompt_text").String()) != "" ||
@@ -307,18 +384,34 @@ func buildVideoEstimateRawBody(c *gin.Context) ([]byte, error) {
 		}
 	}
 	if !hasPrompt {
-		// If DashScope nested input/parameters payload is sent without input.prompt, populate input.prompt;
-		// otherwise populate top-level prompt.
-		if inputObj, ok := obj["input"].(map[string]any); ok {
-			inputObj["prompt"] = "dry-run estimate"
-		} else if _, hasParams := obj["parameters"].(map[string]any); hasParams && !gjson.GetBytes(raw, "instances").IsArray() {
-			obj["input"] = map[string]any{"prompt": "dry-run estimate"}
-		} else {
+		// Inject placeholder prompt in the protocol-native field so vendor normalizers
+		// keep parsing vendor-specific fields (instances, parameters, content[], etc.).
+		switch protocol {
+		case service.RunwayProtocolGoogleVeo:
+			instances, ok := obj["instances"].([]any)
+			if !ok || len(instances) == 0 {
+				obj["instances"] = []any{map[string]any{"prompt": "dry-run estimate"}}
+			} else if first, ok := instances[0].(map[string]any); ok {
+				first["prompt"] = "dry-run estimate"
+			} else {
+				instances[0] = map[string]any{"prompt": "dry-run estimate"}
+			}
+		case service.RunwayProtocolArkSeedance:
+			content, _ := obj["content"].([]any)
+			obj["content"] = append(content, map[string]any{"type": "text", "text": "dry-run estimate"})
+		case service.RunwayProtocolDashScope:
+			if inputObj, ok := obj["input"].(map[string]any); ok {
+				inputObj["prompt"] = "dry-run estimate"
+			} else {
+				obj["input"] = map[string]any{"prompt": "dry-run estimate"}
+			}
+		default:
 			obj["prompt"] = "dry-run estimate"
 		}
-		return json.Marshal(obj)
+		encoded, err := json.Marshal(obj)
+		return encoded, protocol, err
 	}
-	return raw, nil
+	return raw, protocol, nil
 }
 
 func buildRunwayExternalBaseURL(c *gin.Context) string {

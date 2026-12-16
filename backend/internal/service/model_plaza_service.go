@@ -6,7 +6,13 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 )
+
+const defaultPublicVideoPricingCacheTTL = 30 * time.Second
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
 // LiteLLM → 内置兜底价卡 → 模型策略。字段为 nil 表示该项缺失（0 视为未配置）。
@@ -73,6 +79,12 @@ type ModelPlazaService struct {
 	pricingService *PricingService
 	billingService *BillingService
 	resolver       *ModelPricingResolver
+
+	publicVideoPricingTTL    time.Duration
+	publicVideoPricingMu     sync.RWMutex
+	publicVideoPricingCache  map[string]map[string]float64
+	publicVideoPricingExpiry time.Time
+	publicVideoPricingSF     singleflight.Group
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -235,13 +247,14 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 
 		if g.Platform == PlatformRunway || g.Platform == PlatformComposite {
+			normPrices := NormalizeVideoModelPrices(g.VideoModelPrices)
 			for _, spec := range AllRunwayModelSpecs() {
 				if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
 					continue
 				}
 				intervals := make([]PricingInterval, 0, len(spec.Resolutions))
 				for i, res := range spec.Resolutions {
-					p := LookupVideoModelPrice(g.VideoModelPrices, spec.ID, res)
+					p := LookupVideoModelPrice(normPrices, spec.ID, res)
 					if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
 						continue
 					}
@@ -257,11 +270,12 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 
 		if g.Platform == PlatformGrok || g.Platform == PlatformComposite {
+			normPrices := NormalizeVideoModelPrices(g.VideoModelPrices)
 			for _, grokModel := range []string{VideoPriceFamilyGrokImagineVideo, VideoPriceFamilyGrokImagineVideo15} {
 				if allowlistOn && !g.ModelAllowlist.Allows(grokModel) {
 					continue
 				}
-				tierMap, ok := g.VideoModelPrices[grokModel]
+				tierMap, ok := normPrices[grokModel]
 				if !ok || len(tierMap) == 0 {
 					continue
 				}
@@ -315,12 +329,62 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 
 // ListPublicVideoPricing 返回所有公开（非专属）、活跃余额分组的视频模型最低生效按秒单价（USD/s），
 // 供公开开发文档（/docs、/api/v1/docs/catalog、/llms.txt）实时展示，绝不泄露专属分组定价。
+// 内置短 TTL（默认 30s）内存缓存与 singleflight 防并发穿透，避免公开文档请求放大 DB 负载。
 func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[string]map[string]float64 {
 	if s == nil || s.groupRepo == nil {
 		return nil
 	}
-	groups, err := s.groupRepo.ListActive(ctx)
-	if err != nil || len(groups) == 0 {
+	now := time.Now()
+	s.publicVideoPricingMu.RLock()
+	if !s.publicVideoPricingExpiry.IsZero() && now.Before(s.publicVideoPricingExpiry) {
+		cached := clonePublicVideoPricingMap(s.publicVideoPricingCache)
+		s.publicVideoPricingMu.RUnlock()
+		return cached
+	}
+	s.publicVideoPricingMu.RUnlock()
+
+	val, _, _ := s.publicVideoPricingSF.Do("public_video_pricing", func() (any, error) {
+		nowInner := time.Now()
+		s.publicVideoPricingMu.RLock()
+		if !s.publicVideoPricingExpiry.IsZero() && nowInner.Before(s.publicVideoPricingExpiry) {
+			cached := clonePublicVideoPricingMap(s.publicVideoPricingCache)
+			s.publicVideoPricingMu.RUnlock()
+			return cached, nil
+		}
+		stale := clonePublicVideoPricingMap(s.publicVideoPricingCache)
+		s.publicVideoPricingMu.RUnlock()
+
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		queryCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		defer cancel()
+
+		groups, err := s.groupRepo.ListActive(queryCtx)
+		if err != nil {
+			// 查询失败时不写入空缓存，若存在历史快照则短暂兜底返回。
+			return stale, nil
+		}
+		result := computePublicVideoPricing(groups)
+		ttl := s.publicVideoPricingTTL
+		if ttl <= 0 {
+			ttl = defaultPublicVideoPricingCacheTTL
+		}
+		s.publicVideoPricingMu.Lock()
+		s.publicVideoPricingCache = result
+		s.publicVideoPricingExpiry = time.Now().Add(ttl)
+		s.publicVideoPricingMu.Unlock()
+		return clonePublicVideoPricingMap(result), nil
+	})
+	if res, ok := val.(map[string]map[string]float64); ok {
+		return res
+	}
+	return nil
+}
+
+func computePublicVideoPricing(groups []Group) map[string]map[string]float64 {
+	if len(groups) == 0 {
 		return nil
 	}
 	specs := AllRunwayModelSpecs()
@@ -333,13 +397,18 @@ func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[stri
 		if g.Platform != PlatformRunway && g.Platform != PlatformComposite {
 			continue
 		}
-		effMult := EffectiveGroupVideoRateMultiplier(g, nil)
-		allowlistOn := g.ModelAllowlistEnabled()
+		normGroup := *g
+		normGroup.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
+		if len(normGroup.VideoModelPrices) == 0 {
+			continue
+		}
+		effMult := EffectiveGroupVideoRateMultiplier(&normGroup, nil)
+		allowlistOn := normGroup.ModelAllowlistEnabled()
 		for _, spec := range specs {
-			if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
+			if allowlistOn && !normGroup.ModelAllowlist.Allows(spec.ID) {
 				continue
 			}
-			_, effMap := ResolveRunwayModelPricingForGroup(spec, g, effMult)
+			_, effMap := ResolveRunwayModelPricingForGroup(spec, &normGroup, effMult)
 			if len(effMap) == 0 {
 				continue
 			}
@@ -359,6 +428,27 @@ func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[stri
 		return nil
 	}
 	return result
+}
+
+func clonePublicVideoPricingMap(src map[string]map[string]float64) map[string]map[string]float64 {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]float64, len(src))
+	for model, tiers := range src {
+		if len(tiers) == 0 {
+			continue
+		}
+		inner := make(map[string]float64, len(tiers))
+		for res, price := range tiers {
+			inner[res] = price
+		}
+		out[model] = inner
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // fillDisplayPricing 把模型的展示定价换成实收口径：

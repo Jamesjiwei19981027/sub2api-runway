@@ -726,6 +726,8 @@ export default {
       officialPrice: '官方价格',
       rate: '折扣倍率',
       unitPerMillion: '$ / 1M token',
+      unitPerSecond: '$ / 秒',
+      videoResolutionTiers: '分辨率按秒单价',
       perUnitRequest: '/ 次',
       perUnitImage: '/ 张',
       perUnitSecond: '/ 秒',

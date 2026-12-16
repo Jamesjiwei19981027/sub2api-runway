@@ -437,8 +437,9 @@ func (s *RunwayVideoService) ListVideoPricingForKey(ctx context.Context, key *AP
 			}
 		}
 		var defaultEst *float64
-		if defPerSec, ok := effMap[spec.DefaultResolution]; ok && spec.DefaultDuration > 0 {
-			v := QuantizeUsageBillingAmount(defPerSec * float64(spec.DefaultDuration))
+		if defBase, ok := baseMap[spec.DefaultResolution]; ok && spec.DefaultDuration > 0 {
+			total := QuantizeUsageBillingAmount(defBase * float64(spec.DefaultDuration))
+			v := QuantizeUsageBillingAmount(total * effMult)
 			defaultEst = &v
 		}
 		items = append(items, RunwayVideoPricingModelItem{

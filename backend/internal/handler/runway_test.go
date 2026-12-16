@@ -215,6 +215,7 @@ func TestRunwayVideoEstimatePricingAndModelsListPricing(t *testing.T) {
 			ID:                   groupID,
 			Name:                 "Video Pro",
 			Platform:             service.PlatformRunway,
+			AllowImageGeneration: true,
 			RateMultiplier:       2.0,
 			VideoRateIndependent: true,
 			VideoRateMultiplier:  1.25,
@@ -290,4 +291,280 @@ func TestRunwayVideoEstimatePricingAndModelsListPricing(t *testing.T) {
 	require.Equal(t, http.StatusOK, wModels.Code)
 	require.InDelta(t, 0.50, gjson.GetBytes(wModels.Body.Bytes(), "data.0.pricing.per_second_usd.480p").Float(), 1e-9)
 	require.Equal(t, "/v1/videos/estimate", gjson.GetBytes(wModels.Body.Bytes(), "data.0.pricing.estimate_endpoint").String())
+}
+
+func TestRunwayVideoEstimateRound1VendorProtocolsPermissionsAndPrecision(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{
+		runwayVideo: &service.RunwayVideoService{},
+	}
+	groupID := int64(21)
+	newKey := func(allowImage bool, mult float64, prices map[string]map[string]float64, allowlist []string) *service.APIKey {
+		grp := &service.Group{
+			ID:                   groupID,
+			Name:                 "Round1 Video",
+			Platform:             service.PlatformRunway,
+			AllowImageGeneration: allowImage,
+			RateMultiplier:       1.0,
+			VideoRateIndependent: true,
+			VideoRateMultiplier:  mult,
+			VideoModelPrices:     service.NormalizeVideoModelPrices(prices),
+		}
+		if len(allowlist) > 0 {
+			grp.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: allowlist}
+		}
+		return &service.APIKey{
+			ID: 8, UserID: 9, User: &service.User{ID: 9, Balance: 100},
+			GroupID: &groupID,
+			Group:   grp,
+		}
+	}
+
+	allPrices := map[string]map[string]float64{
+		service.VideoPriceFamilyRunwaySeedance25: {"480p": 0.40, "720p": 0.60, "1080p": 1.36},
+		service.VideoPriceFamilyRunwayVeo31:      {"720p": 0.50, "1080p": 1.00},
+		service.VideoPriceFamilyRunwayHappyWan:   {"720p": 0.30, "1080p": 0.70},
+		service.VideoPriceFamilyRunwayKling4:     {"720p": 0.45, "1080p": 0.90},
+		service.VideoPriceFamilyRunwayMinimaxH3:  {"768p": 0.35, "2k": 0.80},
+		service.VideoPriceFamilyRunwayLTX25Pro:   {"720p": 0.40, "1080p": 0.55},
+		service.VideoPriceFamilyRunwayLTX25Fast:  {"720p": 0.20, "1080p": 0.25, "1440p": 0.50, "4k": 0.95},
+	}
+	key := newKey(true, 1.0, allPrices, nil)
+
+	// 1. All 7 vendor native payloads without prompt must be normalized accurately.
+	vendorCases := []struct {
+		name     string
+		body     string
+		wantMod  string
+		wantRes  string
+		wantDur  int
+		wantCost float64
+	}{
+		{
+			name:     "google_veo_with_instances_no_prompt",
+			body:     `{"model":"veo-3.1","instances":[{}],"parameters":{"resolution":"1080p","durationSeconds":8,"aspectRatio":"9:16"}}`,
+			wantMod:  service.RunwayModelVeo31,
+			wantRes:  "1080p",
+			wantDur:  8,
+			wantCost: 8.00,
+		},
+		{
+			name:     "google_veo_parameters_only_no_instances",
+			body:     `{"model":"veo-3.1","parameters":{"resolution":"1080p","aspectRatio":"9:16"}}`,
+			wantMod:  service.RunwayModelVeo31,
+			wantRes:  "1080p",
+			wantDur:  8,
+			wantCost: 8.00,
+		},
+		{
+			name:     "ark_seedance_inline_flags_only",
+			body:     `{"model":"seedance-2-5","content":[{"type":"text","text":"--rs 1080p --dur 10"}]}`,
+			wantMod:  service.RunwayModelSeedance25,
+			wantRes:  "1080p",
+			wantDur:  10,
+			wantCost: 13.60,
+		},
+		{
+			name:     "ark_seedance_empty_content_no_text",
+			body:     `{"model":"seedance-2-5","content":[],"resolution":"480p","duration":8}`,
+			wantMod:  service.RunwayModelSeedance25,
+			wantRes:  "480p",
+			wantDur:  8,
+			wantCost: 3.20,
+		},
+		{
+			name:     "dashscope_parameters_size_no_prompt",
+			body:     `{"model":"happywan","parameters":{"size":"1280*720","duration":5}}`,
+			wantMod:  service.RunwayModelHappyWan,
+			wantRes:  "720p",
+			wantDur:  5,
+			wantCost: 1.50,
+		},
+		{
+			name:     "kling_model_name_mode_pro_string_duration",
+			body:     `{"model_name":"kling-v4","mode":"pro","duration":"5"}`,
+			wantMod:  service.RunwayModelKling4,
+			wantRes:  "1080p",
+			wantDur:  5,
+			wantCost: 4.50,
+		},
+		{
+			name:     "minimax_1080P_maps_to_2k",
+			body:     `{"model":"MiniMax-Hailuo-3.0","resolution":"1080P","duration":6}`,
+			wantMod:  service.RunwayModelMinimaxH3,
+			wantRes:  "2k",
+			wantDur:  6,
+			wantCost: 4.80,
+		},
+		{
+			name:     "ltx_1920x1080_maps_to_1080p",
+			body:     `{"model":"ltx-2-5-pro","resolution":"1920x1080","duration":6}`,
+			wantMod:  service.RunwayModelLTX25Pro,
+			wantRes:  "1080p",
+			wantDur:  6,
+			wantCost: 3.30,
+		},
+	}
+
+	for _, tc := range vendorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware.ContextKeyAPIKey), key)
+			h.RunwayVideoEstimate(c)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var quote service.RunwayVideoQuote
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &quote))
+			require.Equal(t, tc.wantMod, quote.Model)
+			require.Equal(t, tc.wantRes, quote.Resolution)
+			require.Equal(t, tc.wantDur, quote.Duration)
+			require.InDelta(t, tc.wantCost, quote.EstimatedActualCostUSD, 1e-9)
+		})
+	}
+
+	// 2. GET /v1/videos/estimate supports mode=pro (Kling) and validates fps/hdr strictly.
+	t.Run("get_query_mode_and_fps_hdr_validation", func(t *testing.T) {
+		wMode := httptest.NewRecorder()
+		cMode, _ := gin.CreateTestContext(wMode)
+		cMode.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=kling-v4&mode=pro&duration=5", nil)
+		cMode.Set(string(middleware.ContextKeyAPIKey), key)
+		h.RunwayVideoEstimate(cMode)
+		require.Equal(t, http.StatusOK, wMode.Code, wMode.Body.String())
+		require.Equal(t, "1080p", gjson.GetBytes(wMode.Body.Bytes(), "resolution").String())
+		require.InDelta(t, 4.50, gjson.GetBytes(wMode.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+
+		// Invalid Kling 4.0 HDR at 720p must fail with 400.
+		wHDR := httptest.NewRecorder()
+		cHDR, _ := gin.CreateTestContext(wHDR)
+		cHDR.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=kling_4&resolution=720p&hdr=true&duration=5", nil)
+		cHDR.Set(string(middleware.ContextKeyAPIKey), key)
+		h.RunwayVideoEstimate(cHDR)
+		require.Equal(t, http.StatusBadRequest, wHDR.Code, wHDR.Body.String())
+
+		// Invalid LTX-2.5 Fast 4k 48fps 12s combination must fail with 400.
+		wFPS := httptest.NewRecorder()
+		cFPS, _ := gin.CreateTestContext(wFPS)
+		cFPS.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=ltx_2_5_fast&resolution=4k&fps=48&duration=12", nil)
+		cFPS.Set(string(middleware.ContextKeyAPIKey), key)
+		h.RunwayVideoEstimate(cFPS)
+		require.Equal(t, http.StatusBadRequest, wFPS.Code, wFPS.Body.String())
+
+		// Non-integer fps query param rejected cleanly.
+		wBadFPS := httptest.NewRecorder()
+		cBadFPS, _ := gin.CreateTestContext(wBadFPS)
+		cBadFPS.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=ltx_2_5_fast&fps=24.5", nil)
+		cBadFPS.Set(string(middleware.ContextKeyAPIKey), key)
+		h.RunwayVideoEstimate(cBadFPS)
+		require.Equal(t, http.StatusBadRequest, wBadFPS.Code)
+	})
+
+	// 3. Unpriced model returns empty JSON object {} (not null) for available_resolutions_usd_per_second.
+	t.Run("empty_available_resolutions_is_json_object", func(t *testing.T) {
+		emptyKey := newKey(true, 1.0, map[string]map[string]float64{}, nil)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"720p","duration":5}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(string(middleware.ContextKeyAPIKey), emptyKey)
+		h.RunwayVideoEstimate(c)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		avail := gjson.GetBytes(w.Body.Bytes(), "error.available_resolutions_usd_per_second")
+		require.True(t, avail.Exists())
+		require.True(t, avail.IsObject(), "must be {} not null: %s", avail.Raw)
+		require.Equal(t, "{}", avail.Raw)
+	})
+
+	// 4. Permissions: disabled AllowImageGeneration and ModelAllowlist reject with 403.
+	t.Run("permissions_enforced_on_estimate", func(t *testing.T) {
+		noImgKey := newKey(false, 1.0, allPrices, nil)
+		wNoImg := httptest.NewRecorder()
+		cNoImg, _ := gin.CreateTestContext(wNoImg)
+		cNoImg.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"720p","duration":5}`))
+		cNoImg.Request.Header.Set("Content-Type", "application/json")
+		cNoImg.Set(string(middleware.ContextKeyAPIKey), noImgKey)
+		h.RunwayVideoEstimate(cNoImg)
+		require.Equal(t, http.StatusForbidden, wNoImg.Code, wNoImg.Body.String())
+
+		restrictedKey := newKey(true, 1.0, allPrices, []string{service.RunwayModelVeo31})
+		wDeny := httptest.NewRecorder()
+		cDeny, _ := gin.CreateTestContext(wDeny)
+		cDeny.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"720p","duration":5}`))
+		cDeny.Request.Header.Set("Content-Type", "application/json")
+		cDeny.Set(string(middleware.ContextKeyAPIKey), restrictedKey)
+		h.RunwayVideoEstimate(cDeny)
+		require.Equal(t, http.StatusForbidden, wDeny.Code, wDeny.Body.String())
+	})
+
+	// 5. Quantization parity across QuoteVideoRequest, ListVideoPricingForKey, and GET /v1/models.
+	t.Run("quantization_parity_across_quote_pricing_and_models", func(t *testing.T) {
+		precKey := newKey(true, 0.3, map[string]map[string]float64{
+			service.VideoPriceFamilyRunwaySeedance25: {"720p": 0.333333},
+		}, nil)
+
+		// Quote for default duration (5s) & default resolution (720p)
+		wQ := httptest.NewRecorder()
+		cQ, _ := gin.CreateTestContext(wQ)
+		cQ.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=seedance-2-5", nil)
+		cQ.Set(string(middleware.ContextKeyAPIKey), precKey)
+		h.RunwayVideoEstimate(cQ)
+		require.Equal(t, http.StatusOK, wQ.Code, wQ.Body.String())
+		quoteActual := gjson.GetBytes(wQ.Body.Bytes(), "estimated_actual_cost_usd").Float()
+
+		// ListVideoPricingForKey default_duration_estimate_usd
+		wP := httptest.NewRecorder()
+		cP, _ := gin.CreateTestContext(wP)
+		cP.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/pricing", nil)
+		cP.Set(string(middleware.ContextKeyAPIKey), precKey)
+		h.RunwayVideoPricing(cP)
+		require.Equal(t, http.StatusOK, wP.Code, wP.Body.String())
+		pricingDefEst := gjson.GetBytes(wP.Body.Bytes(), "models.0.default_duration_estimate_usd").Float()
+
+		// GET /v1/models default_duration_estimate_usd
+		wM := httptest.NewRecorder()
+		cM, _ := gin.CreateTestContext(wM)
+		cM.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		cM.Set(string(middleware.ContextKeyAPIKey), precKey)
+		writeRunwayModelsList(cM, []string{service.RunwayModelSeedance25})
+		require.Equal(t, http.StatusOK, wM.Code)
+		modelsDefEst := gjson.GetBytes(wM.Body.Bytes(), "data.0.pricing.default_duration_estimate_usd").Float()
+
+		// Expected: Quantize(Quantize(0.333333 * 5) * 0.3) = Quantize(1.666665 * 0.3) = 0.500000
+		// Note: naive Quantize(0.333333 * 0.3) * 5 = 0.0999999 -> 0.100000 * 5 = 0.500000; test 0.333333 * 7s * 0.3 as well.
+		require.Equal(t, quoteActual, pricingDefEst)
+		require.Equal(t, quoteActual, modelsDefEst)
+
+		// Also verify 0.333335 * 5 * 0.3 where two-step vs single-step quantization diverges by 1e-6:
+		// step-1: Quantize(0.333335 * 5) = 1.666675 -> Quantize(1.666675 * 0.3) = 0.500003 (vs Quantize(0.333335*0.3)*5 = 0.100001*5 = 0.500005)
+		divKey := newKey(true, 0.3, map[string]map[string]float64{
+			service.VideoPriceFamilyRunwaySeedance25: {"720p": 0.333335},
+		}, nil)
+		wQ2 := httptest.NewRecorder()
+		cQ2, _ := gin.CreateTestContext(wQ2)
+		cQ2.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=seedance-2-5", nil)
+		cQ2.Set(string(middleware.ContextKeyAPIKey), divKey)
+		h.RunwayVideoEstimate(cQ2)
+		require.Equal(t, http.StatusOK, wQ2.Code)
+		q2 := gjson.GetBytes(wQ2.Body.Bytes(), "estimated_actual_cost_usd").Float()
+
+		wP2 := httptest.NewRecorder()
+		cP2, _ := gin.CreateTestContext(wP2)
+		cP2.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/pricing", nil)
+		cP2.Set(string(middleware.ContextKeyAPIKey), divKey)
+		h.RunwayVideoPricing(cP2)
+		require.Equal(t, http.StatusOK, wP2.Code)
+		p2 := gjson.GetBytes(wP2.Body.Bytes(), "models.0.default_duration_estimate_usd").Float()
+
+		wM2 := httptest.NewRecorder()
+		cM2, _ := gin.CreateTestContext(wM2)
+		cM2.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		cM2.Set(string(middleware.ContextKeyAPIKey), divKey)
+		writeRunwayModelsList(cM2, []string{service.RunwayModelSeedance25})
+		require.Equal(t, http.StatusOK, wM2.Code)
+		m2 := gjson.GetBytes(wM2.Body.Bytes(), "data.0.pricing.default_duration_estimate_usd").Float()
+
+		require.Equal(t, q2, p2, "pricing default_duration_estimate_usd must exactly match QuoteVideoRequest")
+		require.Equal(t, q2, m2, "models list default_duration_estimate_usd must exactly match QuoteVideoRequest")
+	})
 }
