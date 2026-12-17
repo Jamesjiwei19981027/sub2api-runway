@@ -14,6 +14,12 @@ const {
   getGroups,
   getProxies,
   testAPIKeys,
+  getPenaltyConfig,
+  updatePenaltyConfig,
+  listPenaltyUsers,
+  resetPenaltyUser,
+  listPenaltyEvents,
+  publishPenaltyAnnouncement,
   showError,
   showSuccess,
 } = vi.hoisted(() => ({
@@ -24,8 +30,25 @@ const {
   getGroups: vi.fn(),
   getProxies: vi.fn(),
   testAPIKeys: vi.fn(),
+  getPenaltyConfig: vi.fn(),
+  updatePenaltyConfig: vi.fn(),
+  listPenaltyUsers: vi.fn(),
+  resetPenaltyUser: vi.fn(),
+  listPenaltyEvents: vi.fn(),
+  publishPenaltyAnnouncement: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
+}))
+
+vi.mock('@/api/admin/policyPenalty', () => ({
+  policyPenaltyAPI: {
+    getConfig: getPenaltyConfig,
+    updateConfig: updatePenaltyConfig,
+    listUsers: listPenaltyUsers,
+    resetUser: resetPenaltyUser,
+    listEvents: listPenaltyEvents,
+    publishAnnouncement: publishPenaltyAnnouncement,
+  },
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -202,12 +225,32 @@ describe('admin RiskControlView', () => {
     showError.mockReset()
     showSuccess.mockReset()
     testAPIKeys.mockReset()
+    getPenaltyConfig.mockReset()
+    updatePenaltyConfig.mockReset()
+    listPenaltyUsers.mockReset()
+    resetPenaltyUser.mockReset()
+    listPenaltyEvents.mockReset()
+    publishPenaltyAnnouncement.mockReset()
 
     getConfig.mockResolvedValue(baseConfig())
     getStatus.mockResolvedValue(runtimeStatus())
     listLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
     getGroups.mockResolvedValue([])
     getProxies.mockResolvedValue([])
+    getPenaltyConfig.mockResolvedValue({
+      enabled: true,
+      builtin_guard_enabled: true,
+      warning_threshold: 3,
+      tier1_multiplier: 2,
+      tier2_multiplier: 4,
+      text_base_penalty_usd: 0.1,
+      image_base_penalty_usd: 0.2,
+      video_base_penalty_usd: 0.5,
+      send_warning_email: true,
+      custom_blocked_terms: [],
+    })
+    listPenaltyUsers.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    listPenaltyEvents.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     updateConfig.mockImplementation(async (payload: UpdateContentModerationConfig) => ({
       ...baseConfig(),
       ...payload,
