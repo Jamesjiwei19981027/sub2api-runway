@@ -301,10 +301,13 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	require.NoError(t, err)
 	require.Equal(t, 0.0, freeRates[60])
 
-	// Cycle 2: upstream stays 0.130 -> confirm count = 2 -> group officially updates to 0.20, VIP floor = 0.15!
+	// Cycle 2: upstream stays 0.130 -> confirm count = 2 -> billing rate updates to 0.20, VIP floor = 0.15!
 	now = now.Add(1 * time.Minute)
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.20, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[60].RateMultiplier, 1e-9)
+	dynamicRate, ok := svc.DynamicPublicRateForGroup(60)
+	require.True(t, ok)
+	require.InDelta(t, 0.20, dynamicRate, 1e-9)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(60), 1e-9)
 	require.InDelta(t, 0.15, vipResolver.Resolve(context.Background(), 7, 60, 0.20), 1e-9)
 
@@ -313,7 +316,8 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	drop := 0.052
 	acc.RateMultiplier = &drop
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.20, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, mustDynamicPublicRate(t, svc, 60), 1e-9)
 
 	// Event ring-buffer cap test: 35 manual syncs oscillating rates -> RecentEvents strictly <= 20!
 	for i := 0; i < 35; i++ {
@@ -326,6 +330,13 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	detail, err := svc.GetGroupDetail(context.Background(), 60)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(detail.State.RecentEvents), groupDynamicRateMaxRecentEvents)
+}
+
+func mustDynamicPublicRate(t *testing.T, svc *GroupDynamicRateService, groupID int64) float64 {
+	t.Helper()
+	rate, ok := svc.DynamicPublicRateForGroup(groupID)
+	require.True(t, ok)
+	return rate
 }
 
 func TestAdversarialR2_HighConcurrencyStress_NoPanicOrRace(t *testing.T) {
@@ -501,11 +512,14 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	// 1. Account rate_multiplier: 0.052 -> 0.150
 	storedAcc, _ := probeAccountRepo.GetByID(context.Background(), acc.ID)
 	require.InDelta(t, 0.150, storedAcc.BillingRateMultiplier(), 1e-6)
-	// 2. Group public rate_multiplier: 0.10 -> ceil(0.150 * 1.5, 0.01) = 0.23
+	// 2. The manual group rate stays unchanged; the applied dynamic rate is persisted separately.
 	liveGroup, _ := groupRepo.GetByID(context.Background(), 90)
-	require.InDelta(t, 0.23, liveGroup.RateMultiplier, 1e-6)
-	// 3. Auth cache invalidated!
-	require.Contains(t, invalidator.groupIDs, int64(90))
+	require.InDelta(t, 0.10, liveGroup.RateMultiplier, 1e-6)
+	dynamicRate, ok := dynSvc.DynamicPublicRateForGroup(90)
+	require.True(t, ok)
+	require.InDelta(t, 0.23, dynamicRate, 1e-6)
+	// 3. Dynamic pricing no longer changes the group row, so no auth-cache invalidation is needed.
+	require.NotContains(t, invalidator.groupIDs, int64(90))
 	// 4. VIP floor lifted: ceil(0.150 * 1.15, 0.01) = 0.18 (VIP pays 0.18 instead of 0.08 -> no loss, modest margin!)
 	require.InDelta(t, 0.18, dynSvc.VIPFloorForGroup(90), 1e-6)
 	require.InDelta(t, 0.18, openAIGW.ResolveUserGroupRateMultiplier(context.Background(), 1, 90, liveGroup.RateMultiplier), 1e-6)
@@ -532,6 +546,9 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 
 	liveGroupRecovered, _ := groupRepo.GetByID(context.Background(), 90)
 	require.InDelta(t, 0.10, liveGroupRecovered.RateMultiplier, 1e-6)
+	dynamicRate, ok = dynSvc.DynamicPublicRateForGroup(90)
+	require.True(t, ok)
+	require.InDelta(t, 0.10, dynamicRate, 1e-6)
 	require.InDelta(t, 0.08, openAIGW.ResolveUserGroupRateMultiplier(context.Background(), 1, 90, liveGroupRecovered.RateMultiplier), 1e-6)
 }
 

@@ -128,7 +128,8 @@ func TestGroupHandler_DynamicRateEndpoints_EndToEnd(t *testing.T) {
 		Data service.GroupDynamicRateDetail `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.InDelta(t, 0.20, resp.Data.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, resp.Data.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, resp.Data.State.CurrentRate, 1e-9)
 	require.InDelta(t, 0.15, resp.Data.State.VIPFloorRate, 1e-9)
 
 	// 2. Reject subscription group

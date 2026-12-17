@@ -275,8 +275,11 @@ func TestGroupDynamicRate_ZeroManualIntervention_SurgeAndRecede_WithVIPFloorAndZ
 
 	gAfterSurge, err := groupRepo.GetByID(context.Background(), 10)
 	require.NoError(t, err)
-	require.InDelta(t, 0.20, gAfterSurge.RateMultiplier, 1e-9)
-	require.Equal(t, []int64{10}, invalidator.groupIDs)
+	require.InDelta(t, 0.10, gAfterSurge.RateMultiplier, 1e-9)
+	dynRate10, dynOK10 := svc.DynamicPublicRateForGroup(10)
+	require.True(t, dynOK10)
+	require.InDelta(t, 0.20, dynRate10, 1e-9)
+	require.Empty(t, invalidator.groupIDs)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(10), 1e-9)
 
 	// Immediate effect with ZERO stale cache for BOTH regular user and VIP user!
@@ -375,7 +378,10 @@ func TestGroupDynamicRate_Sub2APIPeakHoursTriggerAutoAdjustment(t *testing.T) {
 	// Clock enters upstream peak hours (19:00 Asia/Shanghai) -> effective upstream = 0.12 -> 0.12 * 1.5 = 0.18!
 	now = time.Date(2026, 12, 17, 19, 0, 0, 0, shanghai)
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.18, groupRepo.groups[20].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[20].RateMultiplier, 1e-9)
+	dynRate20, dynOK20 := svc.DynamicPublicRateForGroup(20)
+	require.True(t, dynOK20)
+	require.InDelta(t, 0.18, dynRate20, 1e-9)
 	require.InDelta(t, 0.14, svc.VIPFloorForGroup(20), 1e-9)
 }
 
@@ -446,7 +452,10 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 		},
 	}
 	svc.EvaluateForAccount(context.Background(), uncalibratedAcc.ID)
-	require.InDelta(t, 0.20, groupRepo.groups[30].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[30].RateMultiplier, 1e-9)
+	dynRate30, dynOK30 := svc.DynamicPublicRateForGroup(30)
+	require.True(t, dynOK30)
+	require.InDelta(t, 0.20, dynRate30, 1e-9)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(30), 1e-9)
 
 	// Case B: Create form sends default 1.0 (non-nil, never synced) while awaiting traffic -> MUST also skip placeholder!
@@ -502,7 +511,8 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 	require.Equal(t, 1, detail2.PreviewAccountCount)
 	require.True(t, detail2.UpstreamAccountSample[0].AwaitingCalibration)
 	require.False(t, detail2.UpstreamAccountSample[1].AwaitingCalibration)
-	require.InDelta(t, 0.12, detail2.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, detail2.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.12, detail2.State.CurrentRate, 1e-9)
 }
 
 func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *testing.T) {
@@ -542,8 +552,15 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 		ConfirmCycles:       1,
 	}, true)
 	require.NoError(t, err)
-	require.InDelta(t, 0.20, groupRepo.groups[50].RateMultiplier, 1e-9)
+	// groups.rate_multiplier stays the admin's manual value; the dynamic rate lives in state.
+	require.InDelta(t, 0.10, groupRepo.groups[50].RateMultiplier, 1e-9)
+	dynRate50, dynOK50 := dynSvc.DynamicPublicRateForGroup(50)
+	require.True(t, dynOK50)
+	require.InDelta(t, 0.20, dynRate50, 1e-9)
 	require.InDelta(t, 0.15, dynSvc.VIPFloorForGroup(50), 1e-9)
+	detail50, err := dynSvc.GetGroupDetail(context.Background(), 50)
+	require.NoError(t, err)
+	require.InDelta(t, 0.10, detail50.GroupRateMultiplier, 1e-9)
 
 	// OpenAI gateway wired with VIP user (custom rate 0.08 -> floored to 0.15)
 	vipRepo := &dynamicRateUserGroupRatesRepoStub{rates: map[int64]float64{50: 0.08}}
@@ -591,4 +608,115 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 	require.InDelta(t, 1.0, quoteIndep.EffectiveMultiplier, 1e-9)
 	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
 	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
+}
+
+func TestGroupDynamicRate_DisabledDetailUsesManualGroupRate(t *testing.T) {
+	settingRepo := &dynamicRateSettingRepoStub{}
+	groupRepo := &dynamicRateGroupRepoStub{groups: map[int64]*Group{
+		51: {
+			ID:               51,
+			Name:             "Dynamic Pool",
+			Platform:         PlatformOpenAI,
+			Status:           StatusActive,
+			SubscriptionType: SubscriptionTypeStandard,
+			RateMultiplier:   0.10,
+		},
+	}}
+	upstreamRate := 0.13
+	account := &Account{
+		ID:             511,
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &upstreamRate,
+	}
+	accountRepo := &dynamicRateAccountRepoStub{byGroup: map[int64][]*Account{51: {account}}}
+	svc := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+
+	_, err := svc.SaveGroupConfig(context.Background(), 51, GroupDynamicRateConfig{
+		Enabled:             true,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.35,
+		Step:                0.01,
+		ConfirmCycles:       1,
+	}, true)
+	require.NoError(t, err)
+	activeRate, active := svc.DynamicPublicRateForGroup(51)
+	require.True(t, active)
+	require.InDelta(t, 0.20, activeRate, 1e-9)
+	require.InDelta(t, 0.15, svc.VIPFloorForGroup(51), 1e-9)
+
+	disabled, err := svc.SaveGroupConfig(context.Background(), 51, GroupDynamicRateConfig{
+		Enabled:             false,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.35,
+		Step:                0.01,
+		ConfirmCycles:       1,
+	}, false)
+	require.NoError(t, err)
+	require.InDelta(t, 0.10, disabled.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, disabled.State.CurrentRate, 1e-9)
+	require.Zero(t, svc.VIPFloorForGroup(51))
+	if rate, ok := svc.DynamicPublicRateForGroup(51); ok {
+		t.Fatalf("disabled dynamic rate should not override manual group rate, got %v", rate)
+	}
+}
+
+func TestGroupDynamicRate_RefreshesPersistedRateAcrossInstances(t *testing.T) {
+	settingRepo := &dynamicRateSettingRepoStub{}
+	groupRepo := &dynamicRateGroupRepoStub{groups: map[int64]*Group{
+		52: {
+			ID:               52,
+			Name:             "Shared Dynamic Pool",
+			Platform:         PlatformOpenAI,
+			Status:           StatusActive,
+			SubscriptionType: SubscriptionTypeStandard,
+			RateMultiplier:   0.10,
+		},
+	}}
+	upstreamRate := 0.06
+	account := &Account{
+		ID:             521,
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &upstreamRate,
+	}
+	accountRepo := &dynamicRateAccountRepoStub{byGroup: map[int64][]*Account{52: {account}}}
+	writer := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+	reader := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+
+	_, err := writer.SaveGroupConfig(context.Background(), 52, GroupDynamicRateConfig{
+		Enabled:             true,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.35,
+		Step:                0.01,
+		ConfirmCycles:       1,
+	}, true)
+	require.NoError(t, err)
+	initialRate, ok := reader.DynamicPublicRateForGroup(52)
+	require.True(t, ok)
+	require.InDelta(t, 0.10, initialRate, 1e-9)
+
+	upstreamRate = 0.13
+	writer.EvaluateForAccount(context.Background(), account.ID)
+
+	reader.mu.Lock()
+	reader.lastStoreRefreshAt = time.Now().Add(-2 * groupDynamicRateStoreRefreshInterval)
+	reader.mu.Unlock()
+	refreshedRate, ok := reader.DynamicPublicRateForGroup(52)
+	require.True(t, ok)
+	require.InDelta(t, 0.20, refreshedRate, 1e-9)
+	require.InDelta(t, 0.15, reader.VIPFloorForGroup(52), 1e-9)
 }

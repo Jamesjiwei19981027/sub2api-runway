@@ -39,9 +39,10 @@ const (
 	groupDynamicRateMaxConfirmCycles   = 10
 	groupDynamicRateMaxRecentEvents    = 20
 
-	groupDynamicRateEvalInterval  = time.Minute
-	groupDynamicRateLeaderLockKey = "group:dynamic:rate:leader"
-	groupDynamicRateLeaderLockTTL = 2 * time.Minute
+	groupDynamicRateEvalInterval         = time.Minute
+	groupDynamicRateLeaderLockKey        = "group:dynamic:rate:leader"
+	groupDynamicRateLeaderLockTTL        = 2 * time.Minute
+	groupDynamicRateStoreRefreshInterval = 5 * time.Second
 )
 
 var (
@@ -295,8 +296,8 @@ func ComputeGroupDynamicRateTarget(cfg GroupDynamicRateConfig, upstreamRef float
 }
 
 // GroupDynamicRateService continuously monitors upstream account billing rates
-// and transparently updates public group rate multipliers + VIP floor protection
-// without human intervention or spammy emails.
+// and transparently updates billing multipliers + VIP floor protection without
+// human intervention or spammy emails.
 type GroupDynamicRateService struct {
 	settingRepo          SettingRepository
 	groupRepo            GroupRepository
@@ -309,15 +310,16 @@ type GroupDynamicRateService struct {
 	instanceID string
 	now        func() time.Time
 
-	mu           sync.RWMutex
-	entries      map[int64]*GroupDynamicRateEntry
-	loaded       bool
-	evalMu       sync.Mutex
-	parentCtx    context.Context
-	parentCancel context.CancelFunc
-	wg           sync.WaitGroup
-	started      bool
-	stopped      bool
+	mu                 sync.RWMutex
+	entries            map[int64]*GroupDynamicRateEntry
+	loaded             bool
+	lastStoreRefreshAt time.Time
+	evalMu             sync.Mutex
+	parentCtx          context.Context
+	parentCancel       context.CancelFunc
+	wg                 sync.WaitGroup
+	started            bool
+	stopped            bool
 }
 
 func NewGroupDynamicRateService(
@@ -440,8 +442,6 @@ func (s *GroupDynamicRateService) runScheduledCycle(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
-	// Refresh local in-memory cache from DB every cycle so multi-instance nodes stay aligned.
-	_ = s.reloadFromStore(ctx)
 
 	now := s.currentTime()
 	lockKey := fmt.Sprintf("%s:%d", groupDynamicRateLeaderLockKey, now.Unix()/int64(groupDynamicRateEvalInterval/time.Second))
@@ -489,6 +489,7 @@ func (s *GroupDynamicRateService) VIPFloorForGroup(groupID int64) float64 {
 	if s == nil || groupID <= 0 {
 		return 0
 	}
+	s.refreshFromStoreIfStale()
 	s.mu.RLock()
 	entry := s.entries[groupID]
 	if entry == nil || !entry.Config.Enabled || entry.Config.VIPMinMarkup <= 0 {
@@ -507,6 +508,36 @@ func (s *GroupDynamicRateService) VIPFloorForGroup(groupID int64) float64 {
 	return floor
 }
 
+// GroupDynamicPublicRateProvider exposes the live dynamic (upstream-cost-follow)
+// public multiplier of a group. Billing uses it so real deductions follow the
+// dynamic rate, while user-facing display keeps the admin's manual
+// groups.rate_multiplier.
+type GroupDynamicPublicRateProvider interface {
+	DynamicPublicRateForGroup(groupID int64) (float64, bool)
+}
+
+// DynamicPublicRateForGroup returns the applied dynamic public rate for groupID.
+// ok is false when dynamic follow is disabled/unconfigured or the rate is not yet
+// initialised, in which case billing must fall back to the manual group rate.
+func (s *GroupDynamicRateService) DynamicPublicRateForGroup(groupID int64) (float64, bool) {
+	if s == nil || groupID <= 0 {
+		return 0, false
+	}
+	s.refreshFromStoreIfStale()
+	s.mu.RLock()
+	entry := s.entries[groupID]
+	if entry == nil || !entry.Config.Enabled {
+		s.mu.RUnlock()
+		return 0, false
+	}
+	rate := entry.State.CurrentRate
+	s.mu.RUnlock()
+	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0, false
+	}
+	return roundFloat4(rate), true
+}
+
 // GetPublicDynamicRates returns the public, user-safe dynamic rate metadata for
 // all enabled groups (never exposes upstream cost ratios).
 func (s *GroupDynamicRateService) GetPublicDynamicRates(ctx context.Context) (map[int64]PublicGroupDynamicRate, error) {
@@ -516,6 +547,7 @@ func (s *GroupDynamicRateService) GetPublicDynamicRates(ctx context.Context) (ma
 	if err := s.ensureLoaded(ctx); err != nil {
 		return nil, err
 	}
+	s.refreshFromStoreIfStale()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[int64]PublicGroupDynamicRate, len(s.entries))
@@ -547,6 +579,7 @@ func (s *GroupDynamicRateService) ListEntries(ctx context.Context) (map[int64]*G
 	if err := s.ensureLoaded(ctx); err != nil {
 		return nil, err
 	}
+	s.refreshFromStoreIfStale()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[int64]*GroupDynamicRateEntry, len(s.entries))
@@ -564,6 +597,7 @@ func (s *GroupDynamicRateService) GetGroupDetail(ctx context.Context, groupID in
 	if err := s.ensureLoaded(ctx); err != nil {
 		return nil, err
 	}
+	s.refreshFromStoreIfStale()
 	group, err := s.groupRepo.GetByID(ctx, groupID)
 	if err != nil {
 		return nil, err
@@ -589,8 +623,10 @@ func (s *GroupDynamicRateService) GetGroupDetail(ctx context.Context, groupID in
 	}
 	previewTarget, previewVIP := ComputeGroupDynamicRateTarget(cfg, refRate)
 	return &GroupDynamicRateDetail{
-		GroupID:               group.ID,
-		GroupName:             group.Name,
+		GroupID:   group.ID,
+		GroupName: group.Name,
+		// Keep the group API contract intact: dynamic billing state is exposed
+		// separately from the admin's manually configured group multiplier.
 		GroupRateMultiplier:   group.RateMultiplier,
 		Config:                cfg,
 		State:                 state,
@@ -642,7 +678,9 @@ func (s *GroupDynamicRateService) SaveGroupConfig(
 		s.entries[groupID] = entry
 	}
 	entry.Config = cfg
-	entry.State.CurrentRate = group.RateMultiplier
+	if entry.State.CurrentRate <= 0 {
+		entry.State.CurrentRate = group.RateMultiplier
+	}
 	if !cfg.Enabled {
 		entry.State.VIPFloorRate = 0
 		entry.State.PendingTargetRate = 0
@@ -709,7 +747,7 @@ func (s *GroupDynamicRateService) EvaluateForAccount(ctx context.Context, accoun
 
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
-	if err := s.ensureLoaded(evalCtx); err != nil {
+	if err := s.reloadFromStore(evalCtx); err != nil {
 		return
 	}
 	groupIDs := s.enabledGroupIDs()
@@ -743,7 +781,7 @@ func (s *GroupDynamicRateService) EvaluateAll(ctx context.Context, trigger strin
 	}
 	s.evalMu.Lock()
 	defer s.evalMu.Unlock()
-	if err := s.ensureLoaded(ctx); err != nil {
+	if err := s.reloadFromStore(ctx); err != nil {
 		return err
 	}
 	groupIDs := s.enabledGroupIDs()
@@ -801,7 +839,13 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 	entry.State.LastEvaluatedAt = &now
 	entry.State.LastUpstreamRefRate = refRate
 	entry.State.LastUpstreamAccountCount = activeCount
-	entry.State.CurrentRate = group.RateMultiplier
+	if entry.State.CurrentRate <= 0 {
+		// One-time seed only: before the decoupling the dynamic follow wrote its
+		// computed rate into groups.rate_multiplier, so the group row carries the
+		// last applied dynamic rate. From now on groups.rate_multiplier stays the
+		// admin's manual (user-facing) rate and the dynamic rate lives here.
+		entry.State.CurrentRate = group.RateMultiplier
+	}
 
 	if activeCount == 0 || refRate <= 0 {
 		entry.State.PendingTargetRate = 0
@@ -814,7 +858,10 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		return s.saveEntryLocked(ctx, entry)
 	}
 
-	oldGroupRate := roundFloat4(group.RateMultiplier)
+	oldGroupRate := roundFloat4(entry.State.CurrentRate)
+	if oldGroupRate <= 0 {
+		oldGroupRate = roundFloat4(group.RateMultiplier)
+	}
 	oldVIPFloor := roundFloat4(entry.State.VIPFloorRate)
 
 	groupRateChanged := !equalBillingMultiplier(oldGroupRate, targetRate)
@@ -876,26 +923,9 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		}
 	}
 
-	// Re-read the latest group row right before writing so concurrent admin edits
-	// to unrelated fields (description, allowlist, video pricing, etc.) are never clobbered.
-	freshGroup, freshErr := s.groupRepo.GetByID(ctx, groupID)
-	if freshErr != nil {
-		if errors.Is(freshErr, ErrGroupNotFound) {
-			return nil
-		}
-		return freshErr
-	}
-	if !freshGroup.IsActive() || freshGroup.IsSubscriptionType() {
-		return nil
-	}
-	freshGroup.RateMultiplier = targetRate
-	if err := s.groupRepo.Update(ctx, freshGroup); err != nil {
-		return err
-	}
-	group = freshGroup
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
-	}
+	// The computed dynamic rate is persisted only inside this setting's entry
+	// state; groups.rate_multiplier is left untouched so it stays the admin's
+	// manual (user-facing) rate, while billing reads the dynamic value from here.
 
 	reason := fmt.Sprintf("upstream_%s=%.4f -> rate %.4f -> %.4f (vip_floor %.4f)",
 		entry.Config.UpstreamAggregation, refRate, oldGroupRate, targetRate, vipFloor)
@@ -1073,13 +1103,56 @@ func (s *GroupDynamicRateService) ensureLoaded(ctx context.Context) error {
 	if loaded {
 		return nil
 	}
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+	s.mu.RLock()
+	loaded = s.loaded
+	s.mu.RUnlock()
+	if loaded {
+		return nil
+	}
 	return s.reloadFromStore(ctx)
+}
+
+// refreshFromStoreIfStale keeps billing rates aligned across service instances.
+// Each process owns an in-memory copy of the shared setting, so peer updates
+// must be picked up more often than the scheduled evaluation cycle. The low
+// refresh frequency avoids a store read on every usage request.
+func (s *GroupDynamicRateService) refreshFromStoreIfStale() {
+	if s == nil || s.settingRepo == nil {
+		return
+	}
+	s.mu.RLock()
+	stale := !s.loaded || time.Since(s.lastStoreRefreshAt) >= groupDynamicRateStoreRefreshInterval
+	s.mu.RUnlock()
+	if !stale || !s.evalMu.TryLock() {
+		return
+	}
+	defer s.evalMu.Unlock()
+
+	s.mu.RLock()
+	stale = !s.loaded || time.Since(s.lastStoreRefreshAt) >= groupDynamicRateStoreRefreshInterval
+	s.mu.RUnlock()
+	if !stale {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.reloadFromStore(ctx); err != nil {
+		// Avoid turning a temporary store error into a query on every request.
+		s.mu.Lock()
+		s.lastStoreRefreshAt = time.Now()
+		s.mu.Unlock()
+		logger.LegacyPrintf("service.group_dynamic_rate", "store_refresh_failed: err=%v", err)
+	}
 }
 
 func (s *GroupDynamicRateService) reloadFromStore(ctx context.Context) error {
 	if s == nil || s.settingRepo == nil {
 		s.mu.Lock()
 		s.loaded = true
+		s.lastStoreRefreshAt = time.Now()
 		s.mu.Unlock()
 		return nil
 	}
@@ -1089,6 +1162,7 @@ func (s *GroupDynamicRateService) reloadFromStore(ctx context.Context) error {
 			s.mu.Lock()
 			s.entries = make(map[int64]*GroupDynamicRateEntry)
 			s.loaded = true
+			s.lastStoreRefreshAt = time.Now()
 			s.mu.Unlock()
 			return nil
 		}
@@ -1119,6 +1193,7 @@ func (s *GroupDynamicRateService) reloadFromStore(ctx context.Context) error {
 	s.mu.Lock()
 	s.entries = parsed
 	s.loaded = true
+	s.lastStoreRefreshAt = time.Now()
 	s.mu.Unlock()
 	return nil
 }
@@ -1147,7 +1222,13 @@ func (s *GroupDynamicRateService) persistEntries(ctx context.Context, entries ma
 	if err != nil {
 		return fmt.Errorf("marshal group dynamic rate configs: %w", err)
 	}
-	return s.settingRepo.Set(ctx, SettingKeyGroupDynamicRateConfigs, string(payload))
+	if err := s.settingRepo.Set(ctx, SettingKeyGroupDynamicRateConfigs, string(payload)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.lastStoreRefreshAt = time.Now()
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *GroupDynamicRateService) cloneAllLocked() map[int64]*GroupDynamicRateEntry {

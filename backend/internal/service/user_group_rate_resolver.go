@@ -36,14 +36,11 @@ func (r *userGroupRateResolver) SetVIPFloorProvider(provider GroupDynamicVIPFloo
 	r.floorMu.Unlock()
 }
 
-func (r *userGroupRateResolver) applyVIPFloor(groupID int64, userRate, groupDefaultMultiplier float64) float64 {
+func (r *userGroupRateResolver) applyVIPFloor(provider GroupDynamicVIPFloorProvider, groupID int64, userRate, groupDefaultMultiplier float64) float64 {
 	// Explicitly 0x (free internal/test user) is always preserved as free.
 	if r == nil || groupID <= 0 || userRate <= 0 {
 		return userRate
 	}
-	r.floorMu.RLock()
-	provider := r.floorProvider
-	r.floorMu.RUnlock()
 	if provider == nil {
 		return userRate
 	}
@@ -89,6 +86,16 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		return groupDefaultMultiplier
 	}
 
+	r.floorMu.RLock()
+	provider := r.floorProvider
+	r.floorMu.RUnlock()
+	if dp, ok := provider.(GroupDynamicPublicRateProvider); ok && dp != nil {
+		// Billing must follow the live dynamic (upstream-cost-follow) multiplier;
+		// groups.rate_multiplier is only the admin's manual, user-facing value.
+		if dynamicRate, okRate := dp.DynamicPublicRateForGroup(groupID); okRate {
+			groupDefaultMultiplier = dynamicRate
+		}
+	}
 	key := fmt.Sprintf("%d:%d", userID, groupID)
 	if r.cache != nil {
 		if cached, ok := r.cache.Get(key); ok {
@@ -98,7 +105,7 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 				return groupDefaultMultiplier
 			case float64:
 				userGroupRateCacheHitTotal.Add(1)
-				return r.applyVIPFloor(groupID, v, groupDefaultMultiplier)
+				return r.applyVIPFloor(provider, groupID, v, groupDefaultMultiplier)
 			}
 		}
 	}
@@ -152,7 +159,7 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	case userGroupRateUseGroupDefault:
 		return groupDefaultMultiplier
 	case float64:
-		return r.applyVIPFloor(groupID, v, groupDefaultMultiplier)
+		return r.applyVIPFloor(provider, groupID, v, groupDefaultMultiplier)
 	default:
 		userGroupRateCacheFallbackTotal.Add(1)
 		return groupDefaultMultiplier

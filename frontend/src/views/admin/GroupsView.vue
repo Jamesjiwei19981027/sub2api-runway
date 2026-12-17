@@ -5263,13 +5263,7 @@ const handleDynamicRateSynced = (detail: GroupDynamicRateDetail) => {
       state: detail.state,
     },
   };
-  if (editingGroup.value && editingGroup.value.id === detail.group_id) {
-    editForm.rate_multiplier = detail.group_rate_multiplier;
-    editingGroup.value = {
-      ...editingGroup.value,
-      rate_multiplier: detail.group_rate_multiplier,
-    };
-  }
+  // Dynamic sync updates billing state only; preserve the manual group rate in the edit form.
   void loadGroups();
 };
 const deletingGroup = ref<AdminGroup | null>(null);
