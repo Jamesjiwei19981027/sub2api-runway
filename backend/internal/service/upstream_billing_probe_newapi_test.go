@@ -127,6 +127,9 @@ func TestUpstreamBillingProbe_NewAPIUsageDelta_AnchorThenSyncsAndFiresCallback(t
 	require.Nil(t, snap1.SyncedRateMultiplier)
 	require.InDelta(t, 200.0, snap1.Data["upstream_balance_usd"], 1e-6)
 	require.Empty(t, callbackAccounts)
+	// ResolveUpstreamProbeResolvedRate MUST reject awaiting-traffic placeholder snapshots!
+	_, hasResolved := ResolveUpstreamProbeResolvedRate(snap1)
+	require.False(t, hasResolved)
 
 	// 2nd probe: 2 minutes later, local standard cost = $1.00, upstream charged $0.130 (65000 quota units).
 	now = now.Add(2 * time.Minute)

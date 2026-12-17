@@ -1258,7 +1258,9 @@ export default {
         saveFailed: 'Failed to save dynamic rate configuration',
         syncFailed: 'Failed to sync dynamic rate',
         badge: 'Dynamic',
-        badgeTooltip: 'Upstream dynamic cost follow enabled: {min}x ~ {max}x (VIP floor {vip}x)'
+        badgeTooltip: 'Upstream dynamic cost follow enabled: {min}x ~ {max}x (VIP floor {vip}x)',
+        peakRateOverlapWarning: 'Notice: Group Peak Rate is also enabled and multiplies on top of the dynamic rate. If your upstream already applies peak pricing, disable Group Peak Rate to avoid double-charging.',
+        invalidRangeError: 'Public max rate cap must be greater than or equal to min rate'
       },
       modelAllowlist: {
         title: 'Model Allowlist',

@@ -2591,7 +2591,7 @@ onMounted(async () => {
     }
   }
 
-  load()
+  void load().then(() => refreshUpstreamBillingRates(true))
   loadUpstreamBillingProbeGlobalState()
   const [proxiesResult, groupsResult] = await Promise.allSettled([
     adminAPI.proxies.getAll(),

@@ -290,6 +290,17 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	highResolver.SetVIPFloorProvider(svc)
 	require.InDelta(t, 0.30, highResolver.Resolve(context.Background(), 8, 60, 0.10), 1e-9)
 
+	// Explicitly 0x (free internal/test user) MUST remain 0x in both billing and APIKeyService!
+	freeRepo := &dynamicRateUserGroupRatesRepoStub{rates: map[int64]float64{60: 0.0}}
+	freeResolver := newUserGroupRateResolver(freeRepo, nil, time.Minute, nil, "service.test")
+	freeResolver.SetVIPFloorProvider(svc)
+	require.Equal(t, 0.0, freeResolver.Resolve(context.Background(), 9, 60, 0.20))
+	freeKeySvc := &APIKeyService{userGroupRateRepo: freeRepo}
+	freeKeySvc.SetDynamicVIPFloorProvider(svc)
+	freeRates, err := freeKeySvc.GetUserGroupRates(context.Background(), 9)
+	require.NoError(t, err)
+	require.Equal(t, 0.0, freeRates[60])
+
 	// Cycle 2: upstream stays 0.130 -> confirm count = 2 -> group officially updates to 0.20, VIP floor = 0.15!
 	now = now.Add(1 * time.Minute)
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))

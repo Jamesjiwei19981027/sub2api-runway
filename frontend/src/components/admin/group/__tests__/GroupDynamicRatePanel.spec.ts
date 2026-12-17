@@ -160,4 +160,14 @@ describe('GroupDynamicRatePanel', () => {
     expect(wrapper.text()).toContain('admin.groups.dynamicRate.subscriptionUnsupported')
     expect((wrapper.find('input[type="checkbox"]').element as HTMLInputElement).disabled).toBe(true)
   })
+
+  it('shows peak-rate overlap warning when both dynamic rate and peak rate are enabled', async () => {
+    mockGetDynamicRate.mockResolvedValueOnce(sampleDetail)
+    const wrapper = mount(GroupDynamicRatePanel, {
+      props: { groupId: 10, subscriptionType: 'standard', peakRateEnabled: true }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="dynamic-rate-peak-warning"]').exists()).toBe(true)
+  })
 })

@@ -4,7 +4,7 @@
       <template #trigger>
         <span
           class="cursor-help border-b border-dotted border-gray-300 text-sm font-medium dark:border-dark-600"
-          :class="hasEffectiveRate ? 'font-mono text-gray-800 dark:text-gray-200' : statusClass || 'text-gray-400 dark:text-gray-500'"
+          :class="isNewAPIAwaitingTraffic ? 'text-sky-600 dark:text-sky-400' : (hasEffectiveRate ? 'font-mono text-gray-800 dark:text-gray-200' : statusClass || 'text-gray-400 dark:text-gray-500')"
           data-testid="upstream-billing-rate"
         >
           {{ primaryValue }}
@@ -106,7 +106,7 @@
     >
       {{ t('admin.accounts.upstreamBilling.tokenInflationBadge') }}
     </span>
-    <span v-if="hasEffectiveRate && statusLabel" :class="statusClass" class="whitespace-nowrap text-[10px] font-medium">
+    <span v-if="hasEffectiveRate && statusLabel && !isNewAPIAwaitingTraffic" :class="statusClass" class="whitespace-nowrap text-[10px] font-medium">
       {{ statusLabel }}
     </span>
     <button
@@ -154,6 +154,7 @@ const eligible = computed(() => props.account.type === 'apikey')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
 const data = computed(() => snapshot.value?.data)
 const isNewAPIProbe = computed(() => data.value?.probe_source === 'newapi_usage_delta')
+const isNewAPIAwaitingTraffic = computed(() => isNewAPIProbe.value && data.value?.newapi_awaiting_traffic === true)
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
 const nextProbeAt = computed(() => {
   const value = snapshot.value?.next_probe_at
@@ -243,6 +244,7 @@ const statusLabel = computed(() => {
   if (snapshot.value.status === 'unsupported') return t('admin.accounts.upstreamBilling.unsupported')
   if (stale.value) return t('admin.accounts.upstreamBilling.stale')
   if (snapshot.value.status === 'failed') return t('admin.accounts.upstreamBilling.failed')
+  if (isNewAPIAwaitingTraffic.value) return t('admin.accounts.upstreamBilling.newapiPendingBadge')
   return ''
 })
 const statusClass = computed(() => {
@@ -250,10 +252,16 @@ const statusClass = computed(() => {
   if (snapshot.value.status === 'unsupported') return 'text-gray-500 dark:text-gray-400'
   if (stale.value) return 'text-amber-600 dark:text-amber-400'
   if (snapshot.value.status === 'failed') return 'text-red-600 dark:text-red-400'
+  if (isNewAPIAwaitingTraffic.value) return 'text-sky-600 dark:text-sky-400'
   return ''
 })
 const hasEffectiveRate = computed(() => effectiveRate.value !== '-')
-const primaryValue = computed(() => hasEffectiveRate.value ? effectiveRate.value : statusLabel.value || '-')
+const primaryValue = computed(() => {
+  if (isNewAPIAwaitingTraffic.value && !stale.value && snapshot.value?.status === 'ok') {
+    return t('admin.accounts.upstreamBilling.newapiPendingBadge')
+  }
+  return hasEffectiveRate.value ? effectiveRate.value : statusLabel.value || '-'
+})
 const formatDate = (value?: string) => value
   ? new Date(value).toLocaleString(undefined, {
       month: '2-digit',

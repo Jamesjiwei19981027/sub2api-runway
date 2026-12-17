@@ -1149,6 +1149,9 @@ func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (ma
 	}
 	if s.dynamicVIPFloorProvider != nil && len(rates) > 0 {
 		for groupID, userRate := range rates {
+			if userRate <= 0 {
+				continue
+			}
 			floor := s.dynamicVIPFloorProvider.VIPFloorForGroup(groupID)
 			if floor > 0 && userRate < floor {
 				rates[groupID] = floor

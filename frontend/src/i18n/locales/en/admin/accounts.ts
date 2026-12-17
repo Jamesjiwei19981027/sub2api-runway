@@ -373,6 +373,7 @@ export default {
         batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed',
         probeSourceSub2API: 'Source: Sub2API billing endpoint',
         probeSourceNewAPI: 'Source: NewAPI/OneAPI zero-cost usage delta (keep upstream key dedicated to this site)',
+        newapiPendingBadge: 'Pending',
         newapiAwaitingTraffic: 'Baseline anchored; real multiplier will compute automatically after $0.05 traffic',
         upstreamBalance: 'Upstream balance: ${value}',
         newapiLastWindow: 'Last sample window: upstream ${upstream} / standard ${local} ({requests} reqs)',

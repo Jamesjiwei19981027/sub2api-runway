@@ -876,11 +876,23 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		}
 	}
 
-	// Apply transparent public rate update to groups table and invalidate all caches!
-	group.RateMultiplier = targetRate
-	if err := s.groupRepo.Update(ctx, group); err != nil {
+	// Re-read the latest group row right before writing so concurrent admin edits
+	// to unrelated fields (description, allowlist, video pricing, etc.) are never clobbered.
+	freshGroup, freshErr := s.groupRepo.GetByID(ctx, groupID)
+	if freshErr != nil {
+		if errors.Is(freshErr, ErrGroupNotFound) {
+			return nil
+		}
+		return freshErr
+	}
+	if !freshGroup.IsActive() || freshGroup.IsSubscriptionType() {
+		return nil
+	}
+	freshGroup.RateMultiplier = targetRate
+	if err := s.groupRepo.Update(ctx, freshGroup); err != nil {
 		return err
 	}
+	group = freshGroup
 	if s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
 	}

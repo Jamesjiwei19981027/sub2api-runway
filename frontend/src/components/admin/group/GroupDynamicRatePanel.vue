@@ -47,6 +47,13 @@
     </div>
 
     <div v-else-if="form.enabled && !disabledSubscription" class="space-y-3 rounded-lg border border-sky-100 bg-sky-50/40 p-3 dark:border-sky-900/40 dark:bg-sky-950/20">
+      <div
+        v-if="peakRateEnabled"
+        class="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
+        data-testid="dynamic-rate-peak-warning"
+      >
+        {{ t('admin.groups.dynamicRate.peakRateOverlapWarning') }}
+      </div>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label class="input-label">{{ t('admin.groups.dynamicRate.aggregation') }}</label>
@@ -262,6 +269,7 @@ import type { GroupDynamicRateConfig, GroupDynamicRateDetail } from '@/types'
 const props = defineProps<{
   groupId: number | null
   subscriptionType?: string
+  peakRateEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -275,6 +283,7 @@ const loading = ref(false)
 const saving = ref(false)
 const syncing = ref(false)
 const detail = ref<GroupDynamicRateDetail | null>(null)
+let loadSeq = 0
 
 const form = reactive<GroupDynamicRateConfig>({
   enabled: false,
@@ -336,26 +345,58 @@ const applyDetailToForm = (d: GroupDynamicRateDetail) => {
   Object.assign(form, d.config)
 }
 
+const toSafeFloat = (value: unknown, fallback: number): number => {
+  const num = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(num) ? num : fallback
+}
+
+const toSafeInt = (value: unknown, fallback: number): number => {
+  const num = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(num) ? Math.trunc(num) : fallback
+}
+
 const loadDetail = async (id: number) => {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const d = await adminAPI.groups.getDynamicRate(id)
+    if (seq !== loadSeq || props.groupId !== id) return
     applyDetailToForm(d)
   } catch (error) {
+    if (seq !== loadSeq || props.groupId !== id) return
     console.error('Failed to load group dynamic rate detail:', error)
     appStore.showError(extractApiErrorMessage(error, t('admin.groups.dynamicRate.loadFailed')))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
 const handleSave = async () => {
   if (!props.groupId) return
+  const payload: GroupDynamicRateConfig = {
+    enabled: Boolean(form.enabled),
+    upstream_aggregation: form.upstream_aggregation === 'avg' ? 'avg' : 'max',
+    markup_multiplier: toSafeFloat(form.markup_multiplier, 1.5),
+    vip_min_markup: toSafeFloat(form.vip_min_markup, 0),
+    min_rate: toSafeFloat(form.min_rate, 0.1),
+    max_rate: toSafeFloat(form.max_rate, 0.35),
+    step: toSafeFloat(form.step, 0.01),
+    min_change_percent: toSafeFloat(form.min_change_percent, 0),
+    cooldown_minutes: toSafeInt(form.cooldown_minutes, 0),
+    confirm_cycles: toSafeInt(form.confirm_cycles, 1),
+    auto_enable_account_probes: Boolean(form.auto_enable_account_probes)
+  }
+  if (payload.enabled && payload.max_rate < payload.min_rate) {
+    appStore.showError(t('admin.groups.dynamicRate.invalidRangeError'))
+    return
+  }
   saving.value = true
   try {
     const updated = await adminAPI.groups.updateDynamicRate(props.groupId, {
-      ...form,
-      apply_now: form.enabled
+      ...payload,
+      apply_now: payload.enabled
     })
     applyDetailToForm(updated)
     appStore.showSuccess(t('admin.groups.dynamicRate.savedSuccess'))

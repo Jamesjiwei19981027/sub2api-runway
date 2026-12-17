@@ -1255,7 +1255,9 @@ export default {
         saveFailed: '保存动态倍率配置失败',
         syncFailed: '立即同步动态倍率失败',
         badge: '动态',
-        badgeTooltip: '已启用上游动态成本跟随：{min}x ~ {max}x（VIP保底 {vip}x）'
+        badgeTooltip: '已启用上游动态成本跟随：{min}x ~ {max}x（VIP保底 {vip}x）',
+        peakRateOverlapWarning: '提示：当前分组同时开启了「高峰时段倍率」，动态跟随会与高峰倍率叠加相乘；若上游本身已含高峰涨价，建议关闭分组高峰倍率避免重复加价。',
+        invalidRangeError: '公开封顶上限必须大于或等于公开保底倍率'
       },
       modelAllowlist: {
         title: '模型白名单',

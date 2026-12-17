@@ -37,7 +37,8 @@ func (r *userGroupRateResolver) SetVIPFloorProvider(provider GroupDynamicVIPFloo
 }
 
 func (r *userGroupRateResolver) applyVIPFloor(groupID int64, userRate, groupDefaultMultiplier float64) float64 {
-	if r == nil || groupID <= 0 {
+	// Explicitly 0x (free internal/test user) is always preserved as free.
+	if r == nil || groupID <= 0 || userRate <= 0 {
 		return userRate
 	}
 	r.floorMu.RLock()

@@ -15,6 +15,9 @@ func ResolveUpstreamProbeResolvedRate(snapshot *UpstreamBillingProbeSnapshot) (f
 	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusOK || snapshot.Data == nil {
 		return 0, false
 	}
+	if awaiting, ok := snapshot.Data["newapi_awaiting_traffic"].(bool); ok && awaiting {
+		return 0, false
+	}
 	return upstreamBillingProbeSyncRate(snapshot.Data)
 }
 

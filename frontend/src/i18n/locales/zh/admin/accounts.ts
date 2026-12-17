@@ -219,6 +219,7 @@ export default {
         batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个',
         probeSourceSub2API: '探测方式：Sub2API 计费接口',
         probeSourceNewAPI: '探测方式：NewAPI/OneAPI 零成本用量反推（请确保该上游 Key 仅本站独占）',
+        newapiPendingBadge: '待采样',
         newapiAwaitingTraffic: '已记录基准锚点，累计满 $0.05 流量后自动算出实测倍率',
         upstreamBalance: '上游剩余额度：${value}',
         newapiLastWindow: '最近采样窗口：上游实扣 ${upstream} / 官网原价 ${local}（{requests} 笔）',

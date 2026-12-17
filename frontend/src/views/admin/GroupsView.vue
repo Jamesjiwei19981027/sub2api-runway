@@ -3190,6 +3190,7 @@
           v-if="editingGroup"
           :group-id="editingGroup.id"
           :subscription-type="editForm.subscription_type"
+          :peak-rate-enabled="editForm.peak_rate_enabled"
           @synced="handleDynamicRateSynced"
         />
 
