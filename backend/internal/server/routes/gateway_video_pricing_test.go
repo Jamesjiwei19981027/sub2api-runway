@@ -207,43 +207,43 @@ func TestGatewayRoutesVideoPricingEstimateAndPublicDocsEndToEnd(t *testing.T) {
 		return w
 	}
 
-	// 1. Runway group: GET /v1/videos/pricing & root /videos/pricing return allowlisted models only.
+	// 1. Runway group: GET /v1/videos/pricing & root /videos/pricing return allowlisted models only with flat 1.0x pricing.
 	for _, path := range []string{"/v1/videos/pricing", "/videos/pricing"} {
 		w := doReq(http.MethodGet, path, runwayKey.Key, "")
 		require.Equal(t, http.StatusOK, w.Code, "path=%s body=%s", path, w.Body.String())
 		require.Len(t, gjson.GetBytes(w.Body.Bytes(), "models").Array(), 2)
-		require.InDelta(t, 1.25, gjson.GetBytes(w.Body.Bytes(), "effective_video_multiplier").Float(), 1e-9)
+		require.InDelta(t, 1.0, gjson.GetBytes(w.Body.Bytes(), "effective_video_multiplier").Float(), 1e-9)
 	}
 
-	// 2. Runway group: POST /v1/videos/estimate with official alias doubao-seedance-2-5 passes GroupModelAllowlist.
+	// 2. Runway group: POST /v1/videos/estimate with official alias doubao-seedance-2-5 passes GroupModelAllowlist (flat 8s * $0.40 = $3.20).
 	wEst := doReq(http.MethodPost, "/v1/videos/estimate", runwayKey.Key, `{"model":"doubao-seedance-2-5","resolution":"480p","duration":8}`)
 	require.Equal(t, http.StatusOK, wEst.Code, wEst.Body.String())
 	require.Equal(t, service.RunwayModelSeedance25, gjson.GetBytes(wEst.Body.Bytes(), "model").String())
-	require.InDelta(t, 4.00, gjson.GetBytes(wEst.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+	require.InDelta(t, 3.20, gjson.GetBytes(wEst.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
 
-	// 3. Runway group: POST /v1/videos/quote with Kling payload (model_name + mode=pro) works end-to-end.
+	// 3. Runway group: POST /v1/videos/quote with Kling payload (model_name + mode=pro) works end-to-end (flat 5s * $0.90 = $4.50).
 	wKling := doReq(http.MethodPost, "/v1/videos/quote", runwayKey.Key, `{"model_name":"kling-v4","mode":"pro","duration":"5"}`)
 	require.Equal(t, http.StatusOK, wKling.Code, wKling.Body.String())
 	require.Equal(t, service.RunwayModelKling4, gjson.GetBytes(wKling.Body.Bytes(), "model").String())
 	require.Equal(t, "1080p", gjson.GetBytes(wKling.Body.Bytes(), "resolution").String())
-	require.InDelta(t, 5.625, gjson.GetBytes(wKling.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+	require.InDelta(t, 4.50, gjson.GetBytes(wKling.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
 
-	// 4. Runway group: GET /v1/videos/estimate with alias passes middleware.
+	// 4. Runway group: GET /v1/videos/estimate with alias passes middleware (flat 10s * $0.60 = $6.00).
 	wGetEst := doReq(http.MethodGet, "/v1/videos/estimate?model=doubao-seedance-2-5&resolution=720p&duration=10", runwayKey.Key, "")
 	require.Equal(t, http.StatusOK, wGetEst.Code, wGetEst.Body.String())
-	require.InDelta(t, 7.50, gjson.GetBytes(wGetEst.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+	require.InDelta(t, 6.00, gjson.GetBytes(wGetEst.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
 
 	// 5. Runway group: disallowed model veo3_1 is blocked by GroupModelAllowlist middleware (404).
 	wBlocked := doReq(http.MethodPost, "/v1/videos/estimate", runwayKey.Key, `{"model":"veo3_1","resolution":"1080p","duration":8}`)
 	require.Equal(t, http.StatusNotFound, wBlocked.Code, wBlocked.Body.String())
 
-	// 6. Runway group: GET /v1/models and GET /v1/models/seedance-2-5 embed live pricing.
+	// 6. Runway group: GET /v1/models and GET /v1/models/seedance-2-5 embed live flat pricing.
 	wModels := doReq(http.MethodGet, "/v1/models", runwayKey.Key, "")
 	require.Equal(t, http.StatusOK, wModels.Code, wModels.Body.String())
 	require.Len(t, gjson.GetBytes(wModels.Body.Bytes(), "data").Array(), 2)
 	wSingle := doReq(http.MethodGet, "/v1/models/seedance-2-5", runwayKey.Key, "")
 	require.Equal(t, http.StatusOK, wSingle.Code, wSingle.Body.String())
-	require.InDelta(t, 0.50, gjson.GetBytes(wSingle.Body.Bytes(), "pricing.per_second_usd.480p").Float(), 1e-9)
+	require.InDelta(t, 0.40, gjson.GetBytes(wSingle.Body.Bytes(), "pricing.per_second_usd.480p").Float(), 1e-9)
 
 	// 7. Composite group: POST /v1/videos/estimate with alias passes GroupModelAllowlist + compositeTarget.
 	wCompEst := doReq(http.MethodPost, "/v1/videos/estimate", compositeKey.Key, `{"model":"doubao-seedance-2-5","resolution":"480p","duration":10}`)
@@ -256,7 +256,7 @@ func TestGatewayRoutesVideoPricingEstimateAndPublicDocsEndToEnd(t *testing.T) {
 	require.InDelta(t, 0.36, gjson.GetBytes(wCompPricing.Body.Bytes(), "models.0.effective_prices_usd_per_second.480p").Float(), 1e-9)
 
 	// 8. Public docs endpoints (/llms.txt & /api/v1/docs/catalog) expose minimum public group prices
-	// (0.36 from Composite vs 0.50 from Runway) and NEVER leak Exclusive group prices (0.01 / 4k).
+	// (0.36 from Composite vs 0.40 from Runway, and auto-cost 1.43 for 4k) and NEVER leak Exclusive group prices (0.01 / 0.02).
 	wLLMs := doReq(http.MethodGet, "/llms.txt", "", "")
 	require.Equal(t, http.StatusOK, wLLMs.Code)
 	require.Contains(t, wLLMs.Body.String(), "480p: $0.36/s")
@@ -280,6 +280,6 @@ func TestGatewayRoutesVideoPricingEstimateAndPublicDocsEndToEnd(t *testing.T) {
 	}
 	require.NotNil(t, seedanceDoc)
 	require.InDelta(t, 0.36, seedanceDoc.PricingUSDPerSecond["480p"], 1e-9)
-	_, leaked4k := seedanceDoc.PricingUSDPerSecond["4k"]
-	require.False(t, leaked4k, "exclusive group 4k rate must never appear in public catalog")
+	// 4k uses public auto-cost ($1.43/s), never the exclusive group's $0.02/s!
+	require.InDelta(t, 1.43, seedanceDoc.PricingUSDPerSecond["4k"], 1e-9)
 }

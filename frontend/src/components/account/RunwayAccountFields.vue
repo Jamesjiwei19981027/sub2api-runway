@@ -719,9 +719,16 @@
       >
         {{
           isZh
-            ? `折合单积分自有成本：$${computedCostPerCredit.toFixed(4)} / 积分（Seedance 2.5 720p 自有成本 ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s，1080p ≈ $${(computedCostPerCredit * 68).toFixed(3)}/s）`
-            : `Effective cost: $${computedCostPerCredit.toFixed(4)} / credit (Seedance 2.5 720p ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s, 1080p ≈ $${(computedCostPerCredit * 68).toFixed(3)}/s)`
+            ? `折合单积分自有成本：$${computedCostPerCredit.toFixed(4)} / 积分（每 100 积分 $${(computedCostPerCredit * 100).toFixed(2)} · Seedance 2.5 720p 自有成本 ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s）`
+            : `Effective cost: $${computedCostPerCredit.toFixed(4)} / credit ($${(computedCostPerCredit * 100).toFixed(2)}/100 credits · Seedance 2.5 720p ≈ $${(computedCostPerCredit * 30).toFixed(3)}/s)`
         }}
+      </p>
+      <p
+        v-if="costAnomalyWarning"
+        class="mt-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-300"
+        data-testid="runway-cost-anomaly-warning"
+      >
+        {{ costAnomalyWarning }}
       </p>
       <p v-else class="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
         {{
@@ -841,6 +848,7 @@ import {
   type RunwayMetadata,
   type RunwayWorkspaceInfo
 } from '@/api/admin/runway'
+import { getRunwayCostConfig } from '@/api/admin/dashboard'
 import {
   ALL_RUNWAY_MODEL_IDS,
   RUNWAY_PROVIDERS,
@@ -965,6 +973,27 @@ const computedCostPerCredit = computed<number | null>(() => {
   const credits = Number(costTotalCreditsInput.value)
   if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(credits) || credits <= 0) return null
   return cost / credits
+})
+
+const globalDefaultCostPerCredit = ref(0.01)
+
+// 防手抖护栏：对照真实全局默认单积分进货成本（未拉到时回退 $0.01/积分），偏离 >3x 或 <0.2x 时醒目预警。
+const costAnomalyWarning = computed<string>(() => {
+  const perCredit = computedCostPerCredit.value
+  if (perCredit == null || perCredit <= 0) return ''
+  const baseline = globalDefaultCostPerCredit.value > 0 ? globalDefaultCostPerCredit.value : 0.01
+  const ratio = perCredit / baseline
+  if (ratio > 3.0) {
+    return isZh.value
+      ? `注意：当前单积分成本（$${(perCredit * 100).toFixed(2)}/百积分）高于全局默认基准（$${(baseline * 100).toFixed(2)}/百积分）约 ${ratio.toFixed(1)} 倍，请确认是否多输了 0，以免拉高自动核算售价。`
+      : `Warning: unit cost ($${(perCredit * 100).toFixed(2)}/100 credits) is ${ratio.toFixed(1)}x above the global baseline ($${(baseline * 100).toFixed(2)}). Please verify no extra zero was entered.`
+  }
+  if (ratio < 0.2) {
+    return isZh.value
+      ? `注意：当前单积分成本（$${(perCredit * 100).toFixed(2)}/百积分）低于全局默认基准（$${(baseline * 100).toFixed(2)}/百积分）5 倍以上，请核对买号成本与总积分是否填写正确。`
+      : `Warning: unit cost ($${(perCredit * 100).toFixed(2)}/100 credits) is unusually low (<0.2x of global baseline $${(baseline * 100).toFixed(2)}). Please verify the entered cost and credits.`
+  }
+  return ''
 })
 
 const emitCostBasisFromInputs = () => {
@@ -1190,6 +1219,17 @@ onMounted(() => {
     window.addEventListener('message', handleWindowMessage)
     window.addEventListener('focus', handleWindowFocus)
     pingUserscriptHelper()
+  }
+  if (typeof getRunwayCostConfig === 'function') {
+    void getRunwayCostConfig()
+      .then((cfg) => {
+        if (cfg && Number.isFinite(cfg.default_cost_per_credit_usd) && cfg.default_cost_per_credit_usd > 0) {
+          globalDefaultCostPerCredit.value = cfg.default_cost_per_credit_usd
+        }
+      })
+      .catch(() => {
+        // Keep $0.01/credit fallback silently
+      })
   }
 })
 

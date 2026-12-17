@@ -286,7 +286,7 @@
             class="mt-2.5 rounded-lg border border-emerald-200 bg-white p-2.5 text-xs dark:border-emerald-800/60 dark:bg-dark-900"
             @click.stop
           >
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-3 gap-2">
               <div>
                 <label class="block text-[10px] text-gray-500 dark:text-gray-400">
                   {{ t('admin.dashboard.billingSplit.accountCostLabel') }}
@@ -313,8 +313,29 @@
                   data-testid="runway-default-credits-input"
                 />
               </div>
+              <div>
+                <label class="block text-[10px] text-gray-500 dark:text-gray-400">
+                  {{ isZhLocale ? '自动加价倍数 (x)' : 'Auto Markup (x)' }}
+                </label>
+                <input
+                  v-model.number="draftAutoMarkup"
+                  type="number"
+                  min="1"
+                  max="10"
+                  step="any"
+                  class="input mt-0.5 h-7 px-2 text-xs font-mono"
+                  data-testid="runway-default-markup-input"
+                />
+              </div>
             </div>
-            <p class="mt-1.5 text-[10px] text-gray-500 dark:text-gray-400">
+            <p class="mt-1.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+              {{
+                isZhLocale
+                  ? `全局默认卖价：$${formatPer10k(draftEffectivePer100)} 折合 / 10,000 积分（$${formatPer100(draftEffectivePer100)}/百积分，所有新建 Runway 分组自动生效）`
+                  : `Global default selling price: $${formatPer10k(draftEffectivePer100)} eq. / 10,000 credits ($${formatPer100(draftEffectivePer100)}/100 credits)`
+              }}
+            </p>
+            <p class="mt-1 text-[10px] text-gray-500 dark:text-gray-400">
               {{ t('admin.dashboard.billingSplit.costConfigHint') }}
             </p>
             <div class="mt-2 flex items-center justify-end gap-2">
@@ -381,16 +402,20 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import {
+  getRunwayPricingConfig,
   updateRunwayCostConfig,
+  updateRunwayPricingConfig,
   type BillingSplitCategoryStat,
   type BillingSplitResponse,
-  type RunwayGlobalCostConfig
+  type RunwayGlobalCostConfig,
+  type RunwayPricingRule
 } from '@/api/admin/dashboard'
 import { formatProfitMargin, formatSignedNetRevenue, netRevenueTextClass } from '@/utils/revenueFormat'
 
 export type DashboardBillingMode = '' | 'token' | 'image' | 'video'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isZhLocale = computed(() => locale.value.startsWith('zh'))
 const appStore = useAppStore()
 
 const props = withDefaults(
@@ -459,11 +484,54 @@ const editingCostConfig = ref(false)
 const savingCostConfig = ref(false)
 const draftAccountCost = ref(100)
 const draftTotalCredits = ref(10000)
+const draftAutoMarkup = ref(1.3)
+const initialAutoMarkup = ref(1.3)
+const loadedGlobalRule = ref<RunwayPricingRule | null>(null)
 
-const openCostEditor = () => {
+const draftEffectivePer100 = computed(() => {
+  const cost = Number(draftAccountCost.value)
+  const credits = Number(draftTotalCredits.value)
+  const markup = Math.max(1, Number(draftAutoMarkup.value) || 1.3)
+  if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(credits) || credits <= 0) return 0
+  const raw = (cost / credits) * 100 * markup
+  const step = loadedGlobalRule.value?.rounding_step_usd_100 ?? 0.05
+  let val = step > 0 ? Math.round(Math.ceil(raw / step - 1e-9) * step * 10000) / 10000 : Math.round(raw * 10000) / 10000
+  const minCap = loadedGlobalRule.value?.min_usd_per_100_credits ?? 0
+  const maxCap = loadedGlobalRule.value?.max_usd_per_100_credits ?? 0
+  if (minCap > 0 && val < minCap) val = minCap
+  if (maxCap > 0 && val > maxCap) val = maxCap
+  return val
+})
+
+const formatPer10k = (per100: number): string => {
+  if (!Number.isFinite(per100)) return '0'
+  const rounded = Math.round(per100 * 100 * 100) / 100
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '')
+}
+
+const formatPer100 = (per100: number): string => {
+  if (!Number.isFinite(per100)) return '0.00'
+  const rounded = Math.round(per100 * 10000) / 10000
+  const str = rounded.toFixed(4).replace(/0+$/, '')
+  const parts = str.split('.')
+  return !parts[1] || parts[1].length < 2 ? rounded.toFixed(2) : str
+}
+
+const openCostEditor = async () => {
   draftAccountCost.value = props.runwayCostConfig?.default_account_cost_usd ?? 100
   draftTotalCredits.value = props.runwayCostConfig?.default_total_credits ?? 10000
   editingCostConfig.value = !editingCostConfig.value
+  if (editingCostConfig.value && typeof getRunwayPricingConfig === 'function') {
+    try {
+      const pricing = await getRunwayPricingConfig()
+      loadedGlobalRule.value = pricing?.global_rule ?? null
+      const m = pricing?.global_rule?.markup_multiplier ?? 1.3
+      draftAutoMarkup.value = m
+      initialAutoMarkup.value = m
+    } catch {
+      // Keep default fallback markup silently if unavailable
+    }
+  }
 }
 
 const handleSaveCostConfig = async () => {
@@ -476,6 +544,22 @@ const handleSaveCostConfig = async () => {
       default_account_cost_usd: Number(draftAccountCost.value),
       default_total_credits: Math.round(Number(draftTotalCredits.value))
     })
+    if (
+      typeof updateRunwayPricingConfig === 'function' &&
+      Number.isFinite(draftAutoMarkup.value) &&
+      draftAutoMarkup.value >= 1 &&
+      Math.abs(draftAutoMarkup.value - initialAutoMarkup.value) > 1e-6
+    ) {
+      await updateRunwayPricingConfig({
+        mode: 'auto_cost',
+        markup_multiplier: Number(draftAutoMarkup.value),
+        cost_aggregation: loadedGlobalRule.value?.cost_aggregation || 'max',
+        rounding_step_usd_100: loadedGlobalRule.value?.rounding_step_usd_100 ?? 0.05,
+        min_usd_per_100_credits: loadedGlobalRule.value?.min_usd_per_100_credits ?? 0,
+        max_usd_per_100_credits: loadedGlobalRule.value?.max_usd_per_100_credits ?? 0
+      })
+      initialAutoMarkup.value = Number(draftAutoMarkup.value)
+    }
     emit('cost-config-updated', saved)
     editingCostConfig.value = false
     appStore.showSuccess(t('admin.dashboard.billingSplit.costConfigSaved'))

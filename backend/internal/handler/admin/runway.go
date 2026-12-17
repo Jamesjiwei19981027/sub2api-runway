@@ -393,6 +393,8 @@ func (h *AccountHandler) InspectAccountRunway(c *gin.Context) {
 	if _, saveErr := h.adminService.UpdateAccount(c.Request.Context(), accountID, updateInput); saveErr != nil {
 		slog.Warn("runway_account_inspect_persist_failed", "account_id", accountID, "error", saveErr)
 		result.Warnings = append(result.Warnings, "Live Runway credits were fetched, but saving the snapshot to the database failed")
+	} else if h.runwayAutoPricing != nil {
+		h.runwayAutoPricing.InvalidateAll()
 	}
 
 	response.Success(c, &runwayAccountInspectResponse{

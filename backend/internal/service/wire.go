@@ -884,6 +884,7 @@ var ProviderSet = wire.NewSet(
 	NewAdminService,
 	NewGatewayService,
 	NewOpenAIGatewayService,
+	ProvideRunwayAutoPricingService,
 	ProvideRunwayVideoService,
 	ProvideImageStorageSettingService,
 	ProvideImageTaskService,

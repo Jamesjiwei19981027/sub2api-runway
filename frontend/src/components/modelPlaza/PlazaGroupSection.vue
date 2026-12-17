@@ -10,13 +10,13 @@
           :name="group.name"
           :platform="group.platform as GroupPlatform"
           :subscription-type="(group.subscription_type || 'standard') as SubscriptionType"
-          :rate-multiplier="group.rate_multiplier"
-          :user-rate-multiplier="group.user_rate_multiplier ?? null"
-          :peak-rate-enabled="group.peak_rate_enabled"
+          :rate-multiplier="group.platform === 'runway' ? 1 : group.rate_multiplier"
+          :user-rate-multiplier="group.platform === 'runway' ? null : (group.user_rate_multiplier ?? null)"
+          :peak-rate-enabled="group.platform === 'runway' ? false : group.peak_rate_enabled"
           :peak-start="group.peak_start"
           :peak-end="group.peak_end"
           :peak-rate-multiplier="group.peak_rate_multiplier"
-          always-show-rate
+          :always-show-rate="group.platform !== 'runway'"
         />
         <span
           v-if="group.is_exclusive"

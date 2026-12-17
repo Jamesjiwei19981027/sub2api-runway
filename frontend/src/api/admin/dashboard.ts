@@ -382,6 +382,46 @@ export interface RunwayGlobalCostConfig {
   default_cost_per_credit_usd: number
 }
 
+export type RunwayPricingMode = 'inherit' | 'auto_cost' | 'fixed_credit'
+export type RunwayCostAggregation = 'max' | 'avg'
+
+export interface RunwayPricingRule {
+  mode: RunwayPricingMode
+  markup_multiplier?: number
+  cost_aggregation?: RunwayCostAggregation
+  rounding_step_usd_100?: number
+  fixed_usd_per_100_credits?: number
+  min_usd_per_100_credits?: number
+  max_usd_per_100_credits?: number
+}
+
+export interface RunwayModelPreviewItem {
+  model: string
+  display_name: string
+  provider: string
+  default_resolution: string
+  default_duration: number
+  resolutions: string[]
+  credits_per_second: Record<string, number>
+  prices_per_second_usd: Record<string, number>
+  pricing_sources: Record<string, string>
+  default_duration_cost_usd: number
+  default_duration_credits: number
+  default_duration_own_cost_usd: number
+  default_margin_percent: number
+  has_override: boolean
+}
+
+export interface RunwayGlobalPricingSummary {
+  cost_config: RunwayGlobalCostConfig
+  global_rule: RunwayPricingRule
+  base_cost_per_100_credits_usd: number
+  effective_usd_per_100_credits: number
+  estimated_margin_percent: number
+  is_below_cost: boolean
+  sample_models: RunwayModelPreviewItem[]
+}
+
 export interface BillingSplitCategoryStat {
   category: 'token' | 'image' | 'video'
   requests: number
@@ -480,6 +520,27 @@ export async function updateRunwayCostConfig(payload: {
   return data
 }
 
+/**
+ * Get global default Runway auto-cost pricing policy and sample model prices
+ */
+export async function getRunwayPricingConfig(): Promise<RunwayGlobalPricingSummary> {
+  const { data } = await apiClient.get<RunwayGlobalPricingSummary>('/admin/runway/pricing-config')
+  return data
+}
+
+/**
+ * Update global default Runway auto-cost pricing policy (and optionally global cost basis)
+ */
+export async function updateRunwayPricingConfig(
+  payload: RunwayPricingRule & {
+    default_account_cost_usd?: number
+    default_total_credits?: number
+  }
+): Promise<RunwayGlobalPricingSummary> {
+  const { data } = await apiClient.put<RunwayGlobalPricingSummary>('/admin/runway/pricing-config', payload)
+  return data
+}
+
 export const dashboardAPI = {
   getStats,
   getRealtimeMetrics,
@@ -490,6 +551,8 @@ export const dashboardAPI = {
   getBillingSplit,
   getRunwayCostConfig,
   updateRunwayCostConfig,
+  getRunwayPricingConfig,
+  updateRunwayPricingConfig,
   getSnapshotV2,
   getApiKeyUsageTrend,
   getUserUsageTrend,

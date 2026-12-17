@@ -74,17 +74,48 @@ type PlazaGroup struct {
 // 模型枚举来自渠道配置；token 模型的展示单价与阶梯由 BillingService 的阶梯表
 // 查询给出（与扣费走同一条解析链与计费函数），图片/按次模型沿用渠道/分组档位价。
 type ModelPlazaService struct {
-	channelRepo    ChannelRepository
-	groupRepo      GroupRepository
-	pricingService *PricingService
-	billingService *BillingService
-	resolver       *ModelPricingResolver
+	channelRepo       ChannelRepository
+	groupRepo         GroupRepository
+	pricingService    *PricingService
+	billingService    *BillingService
+	resolver          *ModelPricingResolver
+	runwayAutoPricing *RunwayAutoPricingService
 
 	publicVideoPricingTTL    time.Duration
 	publicVideoPricingMu     sync.RWMutex
 	publicVideoPricingCache  map[string]map[string]float64
 	publicVideoPricingExpiry time.Time
 	publicVideoPricingSF     singleflight.Group
+}
+
+// SetRunwayAutoPricingService attaches the zero-multiplier Runway auto-cost pricing service
+// and wires automatic cache invalidation for public video pricing.
+func (s *ModelPlazaService) SetRunwayAutoPricingService(svc *RunwayAutoPricingService) {
+	if s == nil {
+		return
+	}
+	s.runwayAutoPricing = svc
+	if svc != nil {
+		svc.RegisterInvalidateCallback(s.InvalidatePublicVideoPricingCache)
+	}
+}
+
+// InvalidatePublicVideoPricingCache clears the cached public video pricing catalog immediately.
+func (s *ModelPlazaService) InvalidatePublicVideoPricingCache() {
+	if s == nil {
+		return
+	}
+	s.publicVideoPricingMu.Lock()
+	s.publicVideoPricingCache = nil
+	s.publicVideoPricingExpiry = time.Time{}
+	s.publicVideoPricingMu.Unlock()
+}
+
+func (s *ModelPlazaService) resolveRunwaySnapshot(ctx context.Context, g *Group) RunwayGroupPricingSnapshot {
+	if s != nil && s.runwayAutoPricing != nil {
+		return s.runwayAutoPricing.ResolveGroupPricing(ctx, g)
+	}
+	return DefaultRunwayGroupPricingSnapshot(g)
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -136,6 +167,15 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	order := make([]int64, 0, len(groups))
 	for i := range groups {
 		g := &groups[i]
+		rateMult := g.RateMultiplier
+		videoIndep := g.VideoRateIndependent
+		videoMult := g.VideoRateMultiplier
+		if g.Platform == PlatformRunway {
+			// Runway 视频定价恒为一口价（1.0x，无文本/用户倍率叠加）。
+			rateMult = 1
+			videoIndep = true
+			videoMult = 1
+		}
 		byGroup[g.ID] = &PlazaGroup{
 			ID:                        g.ID,
 			Name:                      g.Name,
@@ -143,7 +183,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			I18n:                      g.I18n,
 			Platform:                  g.Platform,
 			SubscriptionType:          g.SubscriptionType,
-			RateMultiplier:            g.RateMultiplier,
+			RateMultiplier:            rateMult,
 			PeakRateEnabled:           g.PeakRateEnabled,
 			PeakStart:                 g.PeakStart,
 			PeakEnd:                   g.PeakEnd,
@@ -151,8 +191,8 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			IsExclusive:               g.IsExclusive,
 			ImageRateIndependent:      g.ImageRateIndependent,
 			ImageRateMultiplier:       g.ImageRateMultiplier,
-			VideoRateIndependent:      g.VideoRateIndependent,
-			VideoRateMultiplier:       g.VideoRateMultiplier,
+			VideoRateIndependent:      videoIndep,
+			VideoRateMultiplier:       videoMult,
 			LongContextPricingEnabled: g.LongContextPricingEnabled,
 		}
 		groupEnt[g.ID] = g
@@ -211,12 +251,18 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 	}
 
-	// 补充配置在分组 video_model_prices 中的视频模型（Runway 41 个模型 + Grok 视频模型），
-	// 使模型广场直接完整展示视频按秒分辨率分档单价，而不是仅展示渠道文本/生图模型。
+	// 补充视频模型（Runway 41 个自动成本核算/特价覆写模型 + Grok 视频模型），
+	// 使模型广场完整展示视频按秒分辨率分档一口价，哪怕 Runway 分组未手工填写静态单价表也能即刻展示。
 	for _, gid := range order {
 		g := groupEnt[gid]
 		pg := byGroup[gid]
-		if g == nil || pg == nil || len(g.VideoModelPrices) == 0 {
+		if g == nil || pg == nil {
+			continue
+		}
+		isRunway := g.Platform == PlatformRunway
+		isComposite := g.Platform == PlatformComposite
+		isGrok := g.Platform == PlatformGrok
+		if !isRunway && !isComposite && !isGrok {
 			continue
 		}
 		idx := modelIdx[gid]
@@ -246,30 +292,39 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			})
 		}
 
-		if g.Platform == PlatformRunway || g.Platform == PlatformComposite {
-			normPrices := NormalizeVideoModelPrices(g.VideoModelPrices)
-			for _, spec := range AllRunwayModelSpecs() {
-				if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
-					continue
-				}
-				intervals := make([]PricingInterval, 0, len(spec.Resolutions))
-				for i, res := range spec.Resolutions {
-					p := LookupVideoModelPrice(normPrices, spec.ID, res)
-					if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
+		if isRunway || isComposite {
+			snap := s.resolveRunwaySnapshot(ctx, g)
+			shouldExposeRunway := isRunway || CountRunwayOverrideModels(g.VideoModelPrices) > 0 || snap.TotalRunwayAccountCount > 0
+			if shouldExposeRunway {
+				normGroup := *g
+				normGroup.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
+				for _, spec := range AllRunwayModelSpecs() {
+					if allowlistOn && !g.ModelAllowlist.Allows(spec.ID) {
 						continue
 					}
-					v := *p
-					intervals = append(intervals, PricingInterval{
-						TierLabel:       res,
-						PerRequestPrice: &v,
-						SortOrder:       i,
-					})
+					perSec, _ := ResolveRunwayModelPricingWithSnapshot(spec, &normGroup, &snap)
+					if len(perSec) == 0 {
+						continue
+					}
+					intervals := make([]PricingInterval, 0, len(spec.Resolutions))
+					for i, res := range spec.Resolutions {
+						v, exists := perSec[res]
+						if !exists || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+							continue
+						}
+						val := v
+						intervals = append(intervals, PricingInterval{
+							TierLabel:       res,
+							PerRequestPrice: &val,
+							SortOrder:       i,
+						})
+					}
+					upsertVideoModel(PlatformRunway, spec.ID, intervals)
 				}
-				upsertVideoModel(PlatformRunway, spec.ID, intervals)
 			}
 		}
 
-		if g.Platform == PlatformGrok || g.Platform == PlatformComposite {
+		if (isGrok || isComposite) && len(g.VideoModelPrices) > 0 {
 			normPrices := NormalizeVideoModelPrices(g.VideoModelPrices)
 			for _, grokModel := range []string{VideoPriceFamilyGrokImagineVideo, VideoPriceFamilyGrokImagineVideo15} {
 				if allowlistOn && !g.ModelAllowlist.Allows(grokModel) {
@@ -366,7 +421,7 @@ func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[stri
 			// 查询失败时不写入空缓存，若存在历史快照则短暂兜底返回。
 			return stale, nil
 		}
-		result := computePublicVideoPricing(groups)
+		result := s.computePublicVideoPricing(queryCtx, groups)
 		ttl := s.publicVideoPricingTTL
 		if ttl <= 0 {
 			ttl = defaultPublicVideoPricingCacheTTL
@@ -383,7 +438,7 @@ func (s *ModelPlazaService) ListPublicVideoPricing(ctx context.Context) map[stri
 	return nil
 }
 
-func computePublicVideoPricing(groups []Group) map[string]map[string]float64 {
+func (s *ModelPlazaService) computePublicVideoPricing(ctx context.Context, groups []Group) map[string]map[string]float64 {
 	if len(groups) == 0 {
 		return nil
 	}
@@ -391,24 +446,24 @@ func computePublicVideoPricing(groups []Group) map[string]map[string]float64 {
 	result := make(map[string]map[string]float64)
 	for i := range groups {
 		g := &groups[i]
-		if g.IsExclusive || g.IsSubscriptionType() || len(g.VideoModelPrices) == 0 {
+		if g.IsExclusive || g.IsSubscriptionType() {
 			continue
 		}
 		if g.Platform != PlatformRunway && g.Platform != PlatformComposite {
 			continue
 		}
-		normGroup := *g
-		normGroup.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
-		if len(normGroup.VideoModelPrices) == 0 {
+		snap := s.resolveRunwaySnapshot(ctx, g)
+		if g.Platform == PlatformComposite && CountRunwayOverrideModels(g.VideoModelPrices) == 0 && snap.TotalRunwayAccountCount == 0 {
 			continue
 		}
-		effMult := EffectiveGroupVideoRateMultiplier(&normGroup, nil)
+		normGroup := *g
+		normGroup.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
 		allowlistOn := normGroup.ModelAllowlistEnabled()
 		for _, spec := range specs {
 			if allowlistOn && !normGroup.ModelAllowlist.Allows(spec.ID) {
 				continue
 			}
-			_, effMap := ResolveRunwayModelPricingForGroup(spec, &normGroup, effMult)
+			effMap, _ := ResolveRunwayModelPricingWithSnapshot(spec, &normGroup, &snap)
 			if len(effMap) == 0 {
 				continue
 			}

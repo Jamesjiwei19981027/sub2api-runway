@@ -239,6 +239,13 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
 	}
+	if g.Platform == service.PlatformRunway {
+		// Runway 视频定价恒为一口价（1.0x，无文本/用户专属倍率）。
+		dto.RateMultiplier = 1
+		dto.VideoRateIndependent = true
+		dto.VideoRateMultiplier = 1
+		return dto
+	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate
 	}

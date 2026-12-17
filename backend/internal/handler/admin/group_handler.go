@@ -26,6 +26,7 @@ type GroupHandler struct {
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
 	dynamicRateService   *service.GroupDynamicRateService
+	runwayAutoPricing    *service.RunwayAutoPricingService
 	cfg                  *config.Config
 }
 
@@ -740,6 +741,9 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.runwayAutoPricing != nil && (group.Platform == service.PlatformRunway || group.Platform == service.PlatformComposite) {
+		h.runwayAutoPricing.InvalidateGroup(group.ID)
+	}
 
 	if h.isSimpleMode() {
 		response.Success(c, groupForSimpleMode(group))
@@ -888,6 +892,9 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if h.runwayAutoPricing != nil && (group.Platform == service.PlatformRunway || group.Platform == service.PlatformComposite) {
+		h.runwayAutoPricing.InvalidateGroup(group.ID)
 	}
 
 	if h.isSimpleMode() {

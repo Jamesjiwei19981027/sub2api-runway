@@ -50,6 +50,7 @@ func ProvideAdminHandlers(
 	auditLogHandler *admin.AuditLogHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	groupDynamicRate *service.GroupDynamicRateService,
+	runwayAutoPricing *service.RunwayAutoPricingService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	opencodeGoUsage *service.OpenCodeGoUsageService,
 	claudeResetCredits *service.ClaudeResetCreditService,
@@ -58,8 +59,14 @@ func ProvideAdminHandlers(
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetOpenCodeGoUsageService(opencodeGoUsage)
 	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
+	accountHandler.SetRunwayAutoPricingService(runwayAutoPricing)
 	accountHandler.RunwayVideos = runwayVideos
 	groupHandler.SetGroupDynamicRateService(groupDynamicRate)
+	groupHandler.SetRunwayAutoPricingService(runwayAutoPricing)
+	settingHandler.SetRunwayAutoPricingService(runwayAutoPricing)
+	if runwayVideos != nil {
+		runwayVideos.SetAutoPricingService(runwayAutoPricing)
+	}
 	return &AdminHandlers{
 		Dashboard:              dashboardHandler,
 		User:                   userHandler,
@@ -118,12 +125,14 @@ func ProvideGatewayHandler(
 	settingService *service.SettingService,
 	coordinator *securityaudit.Coordinator,
 	geminiCachedContentService *service.GeminiCachedContentService,
+	runwayAutoPricing *service.RunwayAutoPricingService,
 ) *GatewayHandler {
 	h := NewGatewayHandler(gatewayService, openAIGatewayService, geminiCompatService, antigravityGatewayService,
 		userService, concurrencyService, billingCacheService, usageService, apiKeyService, usageRecordWorkerPool,
 		errorPassthroughService, contentModerationService, userMsgQueueService, cfg, settingService)
 	h.securityAuditCoordinator = coordinator
 	h.geminiCachedContentService = geminiCachedContentService
+	h.runwayAutoPricingService = runwayAutoPricing
 	return h
 }
 
@@ -213,8 +222,12 @@ func ProvideHandlers(
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 	groupDynamicRate *service.GroupDynamicRateService,
+	runwayAutoPricing *service.RunwayAutoPricingService,
 ) *Handlers {
 	apiKeyHandler.SetGroupDynamicRateService(groupDynamicRate)
+	if modelPlazaHandler != nil && modelPlazaHandler.plazaService != nil {
+		modelPlazaHandler.plazaService.SetRunwayAutoPricingService(runwayAutoPricing)
+	}
 	return &Handlers{
 		Auth:             authHandler,
 		User:             userHandler,

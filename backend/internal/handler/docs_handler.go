@@ -652,7 +652,7 @@ curl -sS -X POST "%s/v1/videos/estimate" \
 
 ## 6. Complete Video Model Catalog (%d Models)
 
-> Public standard rates below reflect active non-exclusive groups (`+"`cost = duration_seconds × USD/s`"+`). If your API key belongs to an exclusive group or has a custom rate multiplier, always verify exact per-key pricing via `+"`GET /v1/videos/pricing`"+` or `+"`POST /v1/videos/estimate`"+` (both 100%% free).
+> Public flat rates below reflect active non-exclusive groups (no text or user multiplier stacking). Because different groups may automatically price from their own active pool costs or carry promo overrides, always verify exact per-key cost via `+"`GET /v1/videos/pricing`"+` or `+"`POST /v1/videos/estimate`"+` (both 100%% free).
 
 | Model ID | Provider / Name | Official Aliases | Resolutions | Price (USD/s) | Duration (s) | Ratios | Image / End / Refs | Audio |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :---: |

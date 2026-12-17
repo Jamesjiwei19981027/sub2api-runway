@@ -351,11 +351,14 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.GET("/usage-summary", h.Admin.Group.GetUsageSummary)
 		groups.GET("/capacity-summary", h.Admin.Group.GetCapacitySummary)
 		groups.GET("/dynamic-rates", h.Admin.Group.ListDynamicRates)
+		groups.GET("/runway-pricing/summary", h.Admin.Group.ListRunwayPricingSummaries)
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
 		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/dynamic-rate", h.Admin.Group.GetDynamicRate)
 		groups.PUT("/:id/dynamic-rate", h.Admin.Group.UpdateDynamicRate)
 		groups.POST("/:id/dynamic-rate/sync", h.Admin.Group.SyncDynamicRateNow)
+		groups.GET("/:id/runway-pricing", h.Admin.Group.GetRunwayPricing)
+		groups.PUT("/:id/runway-pricing", h.Admin.Group.UpdateRunwayPricing)
 		groups.GET("/:id/model-allowlist-candidates", h.Admin.Group.GetGroupModelAllowlistCandidates)
 		groups.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
 		groups.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
@@ -538,6 +541,8 @@ func registerRunwayRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		runway.POST("/inspect", h.Admin.Account.RunwayInspect)
 		runway.GET("/cost-config", h.Admin.Setting.GetRunwayCostConfig)
 		runway.PUT("/cost-config", h.Admin.Setting.UpdateRunwayCostConfig)
+		runway.GET("/pricing-config", h.Admin.Setting.GetRunwayPricingConfig)
+		runway.PUT("/pricing-config", h.Admin.Setting.UpdateRunwayPricingConfig)
 	}
 }
 

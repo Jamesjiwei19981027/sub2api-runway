@@ -225,7 +225,7 @@ func TestRunwayVideoEstimatePricingAndModelsListPricing(t *testing.T) {
 		},
 	}
 
-	// 1. POST /v1/videos/estimate without prompt succeeds with exact zero-charge calculation (8s * 0.40 * 1.25 = 4.00).
+	// 1. POST /v1/videos/estimate without prompt succeeds with flat 1.0x override calculation (8s * 0.40 = 3.20; ignores text/video multipliers).
 	wPost := httptest.NewRecorder()
 	cPost, _ := gin.CreateTestContext(wPost)
 	cPost.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"480p","duration":8,"ratio":"16:9"}`))
@@ -241,32 +241,32 @@ func TestRunwayVideoEstimatePricingAndModelsListPricing(t *testing.T) {
 	require.Equal(t, "480p", quote.Resolution)
 	require.Equal(t, 8, quote.Duration)
 	require.InDelta(t, 0.40, quote.BasePricePerSecondUSD, 1e-9)
-	require.InDelta(t, 1.25, quote.EffectiveMultiplier, 1e-9)
-	require.InDelta(t, 0.50, quote.EffectivePricePerSecondUSD, 1e-9)
-	require.InDelta(t, 4.00, quote.EstimatedActualCostUSD, 1e-9)
-	require.InDelta(t, 0.75, quote.AvailableResolutionsUSDPerSecond["720p"], 1e-9)
+	require.InDelta(t, 1.0, quote.EffectiveMultiplier, 1e-9)
+	require.InDelta(t, 0.40, quote.EffectivePricePerSecondUSD, 1e-9)
+	require.InDelta(t, 3.20, quote.EstimatedActualCostUSD, 1e-9)
+	require.InDelta(t, 0.60, quote.AvailableResolutionsUSDPerSecond["720p"], 1e-9)
 
-	// 2. GET /v1/videos/estimate query syntax works identically.
+	// 2. GET /v1/videos/estimate query syntax works identically (10s * 0.60 = 6.00).
 	wGet := httptest.NewRecorder()
 	cGet, _ := gin.CreateTestContext(wGet)
 	cGet.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/estimate?model=doubao-seedance-2-5&resolution=720p&duration=10", nil)
 	cGet.Set(string(middleware.ContextKeyAPIKey), key)
 	h.RunwayVideoEstimate(cGet)
 	require.Equal(t, http.StatusOK, wGet.Code, wGet.Body.String())
-	require.InDelta(t, 7.50, gjson.GetBytes(wGet.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+	require.InDelta(t, 6.00, gjson.GetBytes(wGet.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
 
-	// 3. Unpriced resolution (4k) returns 400 RUNWAY_PRICE_REQUIRED along with available configured resolutions.
-	wUnpriced := httptest.NewRecorder()
-	cUnpriced, _ := gin.CreateTestContext(wUnpriced)
-	cUnpriced.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"4k","duration":8}`))
-	cUnpriced.Request.Header.Set("Content-Type", "application/json")
-	cUnpriced.Set(string(middleware.ContextKeyAPIKey), key)
-	h.RunwayVideoEstimate(cUnpriced)
-	require.Equal(t, http.StatusBadRequest, wUnpriced.Code, wUnpriced.Body.String())
-	require.Equal(t, "RUNWAY_PRICE_REQUIRED", gjson.GetBytes(wUnpriced.Body.Bytes(), "error.code").String())
-	require.InDelta(t, 0.50, gjson.GetBytes(wUnpriced.Body.Bytes(), "error.available_resolutions_usd_per_second.480p").Float(), 1e-9)
+	// 3. Unoverridden valid resolution (4k) automatically falls back to built-in auto-cost pricing (110 credits/s * 8s = 880 credits * $1.30/100 = $11.44).
+	wAuto4k := httptest.NewRecorder()
+	cAuto4k, _ := gin.CreateTestContext(wAuto4k)
+	cAuto4k.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/estimate", strings.NewReader(`{"model":"seedance-2-5","resolution":"4k","duration":8}`))
+	cAuto4k.Request.Header.Set("Content-Type", "application/json")
+	cAuto4k.Set(string(middleware.ContextKeyAPIKey), key)
+	h.RunwayVideoEstimate(cAuto4k)
+	require.Equal(t, http.StatusOK, wAuto4k.Code, wAuto4k.Body.String())
+	require.Equal(t, service.RunwayPricingModeAutoCost, gjson.GetBytes(wAuto4k.Body.Bytes(), "pricing_source").String())
+	require.InDelta(t, 11.44, gjson.GetBytes(wAuto4k.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
 
-	// 4. GET /v1/videos/pricing lists all priced models for the key's group.
+	// 4. GET /v1/videos/pricing lists all 41 Runway models with overrides merged over auto-cost defaults.
 	wPricing := httptest.NewRecorder()
 	cPricing, _ := gin.CreateTestContext(wPricing)
 	cPricing.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/pricing", nil)
@@ -276,20 +276,20 @@ func TestRunwayVideoEstimatePricingAndModelsListPricing(t *testing.T) {
 	var catalog service.RunwayVideoPricingCatalog
 	require.NoError(t, json.Unmarshal(wPricing.Body.Bytes(), &catalog))
 	require.True(t, catalog.DryRun)
-	require.Len(t, catalog.Models, 1)
+	require.Len(t, catalog.Models, len(service.AllRunwayModelSpecs()))
 	require.Equal(t, service.RunwayModelSeedance25, catalog.Models[0].Model)
-	require.InDelta(t, 0.50, catalog.Models[0].EffectivePricesUSDPerSecond["480p"], 1e-9)
+	require.InDelta(t, 0.40, catalog.Models[0].EffectivePricesUSDPerSecond["480p"], 1e-9)
 	require.NotNil(t, catalog.Models[0].DefaultDurationEstimateUSD)
-	require.InDelta(t, 3.75, *catalog.Models[0].DefaultDurationEstimateUSD, 1e-9)
+	require.InDelta(t, 3.00, *catalog.Models[0].DefaultDurationEstimateUSD, 1e-9)
 
-	// 5. GET /v1/models embeds live pricing.per_second_usd on Runway entries when API key context is present.
+	// 5. GET /v1/models embeds live flat pricing.per_second_usd on Runway entries when API key context is present.
 	wModels := httptest.NewRecorder()
 	cModels, _ := gin.CreateTestContext(wModels)
 	cModels.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	cModels.Set(string(middleware.ContextKeyAPIKey), key)
 	writeRunwayModelsList(cModels, []string{service.RunwayModelSeedance25})
 	require.Equal(t, http.StatusOK, wModels.Code)
-	require.InDelta(t, 0.50, gjson.GetBytes(wModels.Body.Bytes(), "data.0.pricing.per_second_usd.480p").Float(), 1e-9)
+	require.InDelta(t, 0.40, gjson.GetBytes(wModels.Body.Bytes(), "data.0.pricing.per_second_usd.480p").Float(), 1e-9)
 	require.Equal(t, "/v1/videos/estimate", gjson.GetBytes(wModels.Body.Bytes(), "data.0.pricing.estimate_endpoint").String())
 }
 
@@ -460,8 +460,8 @@ func TestRunwayVideoEstimateRound1VendorProtocolsPermissionsAndPrecision(t *test
 		require.Equal(t, http.StatusBadRequest, wBadFPS.Code)
 	})
 
-	// 3. Unpriced model returns empty JSON object {} (not null) for available_resolutions_usd_per_second.
-	t.Run("empty_available_resolutions_is_json_object", func(t *testing.T) {
+	// 3. Empty static video_model_prices succeeds seamlessly via automatic cost pricing (zero manual setup).
+	t.Run("empty_video_model_prices_uses_auto_cost", func(t *testing.T) {
 		emptyKey := newKey(true, 1.0, map[string]map[string]float64{}, nil)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -469,11 +469,12 @@ func TestRunwayVideoEstimateRound1VendorProtocolsPermissionsAndPrecision(t *test
 		c.Request.Header.Set("Content-Type", "application/json")
 		c.Set(string(middleware.ContextKeyAPIKey), emptyKey)
 		h.RunwayVideoEstimate(c)
-		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-		avail := gjson.GetBytes(w.Body.Bytes(), "error.available_resolutions_usd_per_second")
-		require.True(t, avail.Exists())
-		require.True(t, avail.IsObject(), "must be {} not null: %s", avail.Raw)
-		require.Equal(t, "{}", avail.Raw)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, service.RunwayPricingModeAutoCost, gjson.GetBytes(w.Body.Bytes(), "pricing_source").String())
+		require.InDelta(t, 1.95, gjson.GetBytes(w.Body.Bytes(), "estimated_actual_cost_usd").Float(), 1e-9)
+		avail := gjson.GetBytes(w.Body.Bytes(), "available_resolutions_usd_per_second")
+		require.True(t, avail.Exists() && avail.IsObject())
+		require.InDelta(t, 0.39, avail.Get("720p").Float(), 1e-9)
 	})
 
 	// 4. Permissions: disabled AllowImageGeneration and ModelAllowlist reject with 403.

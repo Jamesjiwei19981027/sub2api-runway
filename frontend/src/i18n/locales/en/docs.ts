@@ -65,7 +65,7 @@ export default {
       downloadEndpoint: 'Binary MP4 Download',
       supportedModelsLabel: 'Representative Models & Official Aliases',
       pricingCardTitle: 'Video Pricing Formula & Zero-Charge Pre-Flight Quote API',
-      pricingCardDesc: 'All video models are billed per second by resolution (duration_seconds × per_second_usd × effective_multiplier). Call either zero-charge endpoint below before submitting a task to verify exact costs without holding balance:',
+      pricingCardDesc: 'Video models use flat transparent pricing (no text or user multiplier stacking), derived automatically from active pool credits or promo overrides. Call either zero-charge endpoint below before submitting a task to verify exact costs for your API key without holding balance:',
       pricingListLabel: 'Full Video Rate Card for Your Key',
       estimateEndpointLabel: 'Zero-Charge Pre-Flight Cost Estimate (Dry-Run)',
       langCurl: 'cURL',

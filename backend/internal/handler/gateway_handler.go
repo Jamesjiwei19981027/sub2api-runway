@@ -54,6 +54,7 @@ type GatewayHandler struct {
 	securityAuditCoordinator  *securityaudit.Coordinator
 	// geminiCachedContentService 管理 Gemini 显式缓存；为 nil 时相关接口不可用。
 	geminiCachedContentService *service.GeminiCachedContentService
+	runwayAutoPricingService   *service.RunwayAutoPricingService
 	concurrencyHelper          *ConcurrencyHelper
 	userMsgQueueHelper         *UserMsgQueueHelper
 	maxAccountSwitches         int
@@ -1164,12 +1165,11 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	if apiKey != nil && apiKey.Group != nil {
 		groupID = &apiKey.Group.ID
 		platform = apiKey.Group.Platform
-		if (platform == service.PlatformRunway || platform == service.PlatformComposite) &&
-			!apiKey.Group.VideoRateIndependent && h.openAIGatewayService != nil {
-			resolvedRate := h.openAIGatewayService.ResolveUserGroupRateMultiplier(
-				c.Request.Context(), apiKey.UserID, apiKey.Group.ID, apiKey.Group.RateMultiplier,
-			)
-			c.Set("runway_listing_user_rate", resolvedRate)
+		if platform == service.PlatformRunway || platform == service.PlatformComposite {
+			if h.runwayAutoPricingService != nil {
+				snap := h.runwayAutoPricingService.ResolveGroupPricing(c.Request.Context(), apiKey.Group)
+				c.Set("runway_listing_pricing_snapshot", snap)
+			}
 		}
 	}
 	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
@@ -1389,12 +1389,12 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		return
 	}
 	if platform == service.PlatformComposite {
-		group, effMult := resolveRunwayListingGroupAndMultiplier(c)
+		group, pricingSnap := resolveRunwayListingGroupAndSnapshot(c)
 		orderedIDs := service.SortOpenAIModelIDsForListing(modelIDs)
 		models := make([]any, 0, len(orderedIDs))
 		for _, modelID := range orderedIDs {
 			if _, ok := service.LookupRunwayModelSpec(modelID); ok {
-				models = append(models, buildRunwayModelListItemWithGroup(modelID, group, effMult))
+				models = append(models, buildRunwayModelListItemWithSnapshot(modelID, group, pricingSnap))
 				continue
 			}
 			models = append(models, claude.Model{
@@ -1513,10 +1513,10 @@ type runwayModelListItem struct {
 }
 
 func buildRunwayModelListItem(modelID string) runwayModelListItem {
-	return buildRunwayModelListItemWithGroup(modelID, nil, 1)
+	return buildRunwayModelListItemWithSnapshot(modelID, nil, nil)
 }
 
-func buildRunwayModelListItemWithGroup(modelID string, group *service.Group, effectiveMultiplier float64) runwayModelListItem {
+func buildRunwayModelListItemWithSnapshot(modelID string, group *service.Group, pricingSnap *service.RunwayGroupPricingSnapshot) runwayModelListItem {
 	item := runwayModelListItem{
 		Model: openai.Model{
 			ID:          modelID,
@@ -1548,22 +1548,32 @@ func buildRunwayModelListItemWithGroup(modelID string, group *service.Group, eff
 		item.MaxDuration = spec.MaxDuration
 		item.DefaultDuration = spec.DefaultDuration
 		item.SupportsAudio = spec.SupportsAudio
-		if group != nil && len(group.VideoModelPrices) > 0 {
-			baseMap, effMap := service.ResolveRunwayModelPricingForGroup(spec, group, effectiveMultiplier)
+		if group != nil {
+			snap := pricingSnap
+			if snap == nil {
+				def := service.DefaultRunwayGroupPricingSnapshot(group)
+				snap = &def
+			}
+			effMap, _ := service.ResolveRunwayModelPricingWithSnapshot(spec, group, snap)
 			if len(effMap) > 0 {
 				var defEst *float64
-				if basePerSec, exists := baseMap[spec.DefaultResolution]; exists && spec.DefaultDuration > 0 {
-					total := service.QuantizeUsageBillingAmount(basePerSec * float64(spec.DefaultDuration))
-					v := service.QuantizeUsageBillingAmount(total * effectiveMultiplier)
-					defEst = &v
+				if spec.DefaultDuration > 0 {
+					if charge, err := service.ResolveRunwayChargeWithSnapshot(group, service.RunwayCreateRequest{
+						Model:           spec.ID,
+						Resolution:      spec.DefaultResolution,
+						DurationSeconds: spec.DefaultDuration,
+					}, snap); err == nil {
+						v := charge.ActualCost
+						defEst = &v
+					}
 				}
 				item.Pricing = &runwayModelListPricing{
 					BillingMode:                string(service.BillingModeVideo),
 					Unit:                       "usd_per_second",
-					EffectiveMultiplier:        effectiveMultiplier,
+					EffectiveMultiplier:        1,
 					PerSecondUSD:               effMap,
 					DefaultDurationEstimateUSD: defEst,
-					Formula:                    "duration_seconds * per_second_usd[resolution]",
+					Formula:                    "credits * usd_per_100_credits / 100 (or per-model override * duration_seconds)",
 					EstimateEndpoint:           "/v1/videos/estimate",
 				}
 			}
@@ -1572,28 +1582,31 @@ func buildRunwayModelListItemWithGroup(modelID string, group *service.Group, eff
 	return item
 }
 
-func resolveRunwayListingGroupAndMultiplier(c *gin.Context) (*service.Group, float64) {
+func resolveRunwayListingGroupAndSnapshot(c *gin.Context) (*service.Group, *service.RunwayGroupPricingSnapshot) {
 	if c == nil {
-		return nil, 1
+		return nil, nil
 	}
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok || apiKey == nil || apiKey.Group == nil {
-		return nil, 1
+		return nil, nil
 	}
-	var userRate *float64
-	if raw, exists := c.Get("runway_listing_user_rate"); exists {
-		if v, ok := raw.(float64); ok {
-			userRate = &v
+	if raw, exists := c.Get("runway_listing_pricing_snapshot"); exists {
+		if snap, ok := raw.(service.RunwayGroupPricingSnapshot); ok {
+			return apiKey.Group, &snap
+		}
+		if snapPtr, ok := raw.(*service.RunwayGroupPricingSnapshot); ok && snapPtr != nil {
+			return apiKey.Group, snapPtr
 		}
 	}
-	return apiKey.Group, service.EffectiveGroupVideoRateMultiplier(apiKey.Group, userRate)
+	def := service.DefaultRunwayGroupPricingSnapshot(apiKey.Group)
+	return apiKey.Group, &def
 }
 
 func writeRunwayModelsList(c *gin.Context, modelIDs []string) {
-	group, effMult := resolveRunwayListingGroupAndMultiplier(c)
+	group, pricingSnap := resolveRunwayListingGroupAndSnapshot(c)
 	models := make([]runwayModelListItem, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
-		models = append(models, buildRunwayModelListItemWithGroup(modelID, group, effMult))
+		models = append(models, buildRunwayModelListItemWithSnapshot(modelID, group, pricingSnap))
 	}
 	writeModelsListResponse(c, models)
 }

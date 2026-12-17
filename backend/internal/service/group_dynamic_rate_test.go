@@ -556,7 +556,8 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 	liveGroup := groupRepo.groups[50]
 	key := &APIKey{UserID: 99, GroupID: &liveGroup.ID, Group: liveGroup}
 
-	// Case 1: VideoRateIndependent = false -> video quote and actual billing both use VIP floored 0.15x
+	// Runway video pricing is strictly zero-multiplier flat rate (no VIP/user/text rate stacking):
+	// both quote and billing stay at flat 1.0x ($0.20/s * 5s = $1.00) regardless of text dynamic rate or VIP floor!
 	quote, err := videoSvc.QuoteVideoRequest(context.Background(), key, RunwayCreateRequest{
 		Model:           "happywan",
 		Resolution:      "720p",
@@ -564,9 +565,9 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 		Ratio:           "16:9",
 	})
 	require.NoError(t, err)
-	require.InDelta(t, 0.15, quote.EffectiveMultiplier, 1e-9)
-	require.InDelta(t, 1.0, quote.EstimatedTotalCostUSD, 1e-9)  // 0.20 * 5s
-	require.InDelta(t, 0.15, quote.EstimatedActualCostUSD, 1e-9) // 1.0 * 0.15
+	require.InDelta(t, 1.0, quote.EffectiveMultiplier, 1e-9)
+	require.InDelta(t, 1.0, quote.EstimatedTotalCostUSD, 1e-9)
+	require.InDelta(t, 1.0, quote.EstimatedActualCostUSD, 1e-9)
 
 	snap, err := runwayPrice(gw, context.Background(), key, RunwayCreateRequest{
 		Model:           "happywan",
@@ -577,9 +578,9 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 	require.NoError(t, err)
 	require.InDelta(t, quote.EstimatedActualCostUSD, snap.ActualCost, 1e-9)
 
-	// Case 2: VideoRateIndependent = true -> independent video rate (1.0x) is completely unaffected by token dynamic rate!
+	// Even when legacy VideoRateIndependent/VideoRateMultiplier fields are toggled, Runway video stays flat 1.0x!
 	liveGroup.VideoRateIndependent = true
-	liveGroup.VideoRateMultiplier = 1.0
+	liveGroup.VideoRateMultiplier = 0.5
 	quoteIndep, err := videoSvc.QuoteVideoRequest(context.Background(), key, RunwayCreateRequest{
 		Model:           "happywan",
 		Resolution:      "720p",
@@ -588,5 +589,6 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 	})
 	require.NoError(t, err)
 	require.InDelta(t, 1.0, quoteIndep.EffectiveMultiplier, 1e-9)
+	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
 	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
 }

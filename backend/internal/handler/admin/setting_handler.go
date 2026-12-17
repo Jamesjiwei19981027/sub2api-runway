@@ -62,6 +62,7 @@ type SettingHandler struct {
 	notificationEmailService *service.NotificationEmailService
 	totpService              *service.TotpService
 	userService              *service.UserService
+	runwayAutoPricing        *service.RunwayAutoPricingService
 }
 
 // NewSettingHandler 创建系统设置处理器
@@ -96,6 +97,11 @@ func (h *SettingHandler) SetAliyunCaptchaService(aliyunCaptchaService *service.A
 func (h *SettingHandler) SetStepUpDeps(totpService *service.TotpService, userService *service.UserService) {
 	h.totpService = totpService
 	h.userService = userService
+}
+
+// SetRunwayAutoPricingService wires the Runway automatic cost pricing engine.
+func (h *SettingHandler) SetRunwayAutoPricingService(svc *service.RunwayAutoPricingService) {
+	h.runwayAutoPricing = svc
 }
 
 // GetSettings 获取所有系统设置

@@ -471,14 +471,23 @@ function paidPerMillion(value: number | null | undefined, period: PlazaTimePrici
   return formatScaled(value * rate, PER_MILLION, MIN_DECIMALS)
 }
 
+/** Runway 视频模型始终为一口价（1.0x 零倍率，不受文本分组倍率或用户专属倍率影响）。 */
+function isRunwayFlatVideoModel(m: PlazaModel): boolean {
+  return billingMode(m) === BILLING_MODE_VIDEO && (m.platform === 'runway' || props.platform === 'runway')
+}
+
 /** 图片和视频分别使用对应的独立倍率开关。 */
 function usesIndependentMediaRate(m: PlazaModel): boolean {
+  if (isRunwayFlatVideoModel(m)) return true
   return (billingMode(m) === BILLING_MODE_IMAGE && props.imageRateIndependent === true) ||
     (billingMode(m) === BILLING_MODE_VIDEO && props.videoRateIndependent === true)
 }
 
-/** 非 token 行的生效倍率，图片和视频可分别覆盖通用倍率。 */
+/** 非 token 行的生效倍率，Runway 视频恒为 1.0x 一口价；图片和非 Runway 视频可分别覆盖通用倍率。 */
 function requestRate(m: PlazaModel): number {
+  if (isRunwayFlatVideoModel(m)) {
+    return 1
+  }
   if (billingMode(m) === BILLING_MODE_VIDEO && props.videoRateIndependent === true) {
     return Math.max(0, props.videoRateMultiplier ?? 1)
   }

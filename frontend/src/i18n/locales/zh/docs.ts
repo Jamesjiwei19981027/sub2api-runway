@@ -65,7 +65,7 @@ export default {
       downloadEndpoint: '直接下载 MP4',
       supportedModelsLabel: '典型模型与官方别名',
       pricingCardTitle: '视频计费公式与免费提交前估价接口（零扣费）',
-      pricingCardDesc: '所有视频模型按「时长(秒) × 分辨率按秒单价 × 生效倍率」精确计费。提交真实任务前，可先免费调用以下接口核实你当前 API Key 的实时价格与精确预估费用（不扣费、不冻结余额）：',
+      pricingCardDesc: '视频模型全员采用透明一口价（不叠加文本倍率或用户专属倍率），按模型实耗积分或特价单价实时核算。提交真实任务前，可随时免费调用以下接口查询你当前 API Key 所在分组的实时单价与精确预估费用（不扣费、不冻结余额）：',
       pricingListLabel: '查询当前 Key 全部视频价目表',
       estimateEndpointLabel: '提交前免费预估单次费用（Dry-Run）',
       langCurl: 'cURL',

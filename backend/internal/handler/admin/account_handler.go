@@ -71,6 +71,13 @@ type AccountHandler struct {
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
+	runwayAutoPricing       *service.RunwayAutoPricingService
+}
+
+// SetRunwayAutoPricingService wires the Runway automatic cost pricing service so account changes
+// immediately refresh live group cost pricing caches.
+func (h *AccountHandler) SetRunwayAutoPricingService(svc *service.RunwayAutoPricingService) {
+	h.runwayAutoPricing = svc
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
@@ -1102,6 +1109,9 @@ func (h *AccountHandler) Create(c *gin.Context) {
 	// 探测失败不影响账号创建响应。
 	h.scheduleOpenAIResponsesProbe(createdAccount)
 	h.scheduleGrokImportProbe(createdAccount)
+	if h.runwayAutoPricing != nil && createdAccount != nil && createdAccount.Platform == service.PlatformRunway {
+		h.runwayAutoPricing.InvalidateAll()
+	}
 	response.Success(c, result.Data)
 }
 
@@ -1226,6 +1236,9 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	if len(req.Credentials) > 0 || shouldRescheduleOpenAIResponsesProbeOnExtraUpdate(req.Extra) {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
+	if h.runwayAutoPricing != nil && account != nil && account.Platform == service.PlatformRunway {
+		h.runwayAutoPricing.InvalidateAll()
+	}
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
@@ -1286,6 +1299,9 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if h.runwayAutoPricing != nil {
+		h.runwayAutoPricing.InvalidateAll()
 	}
 
 	response.Success(c, gin.H{"message": "Account deleted successfully"})
@@ -1403,6 +1419,10 @@ func (h *AccountHandler) SyncFromCRS(c *gin.Context) {
 		// Provide detailed error message for CRS sync failures
 		response.InternalError(c, "CRS sync failed: "+err.Error())
 		return
+	}
+
+	if h.runwayAutoPricing != nil {
+		h.runwayAutoPricing.InvalidateAll()
 	}
 
 	response.Success(c, result)
@@ -1788,6 +1808,9 @@ func (h *AccountHandler) ClearError(c *gin.Context) {
 		if invalidateErr := h.tokenCacheInvalidator.InvalidateToken(c.Request.Context(), account); invalidateErr != nil {
 			log.Printf("[WARN] Failed to invalidate token cache for account %d: %v", accountID, invalidateErr)
 		}
+	}
+	if h.runwayAutoPricing != nil && account != nil && account.Platform == service.PlatformRunway {
+		h.runwayAutoPricing.InvalidateAll()
 	}
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
@@ -2416,6 +2439,10 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		return
 	}
 
+	if h.runwayAutoPricing != nil {
+		h.runwayAutoPricing.InvalidateAll()
+	}
+
 	response.Success(c, result)
 }
 
@@ -2821,6 +2848,10 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+
+	if h.runwayAutoPricing != nil && account != nil && account.Platform == service.PlatformRunway {
+		h.runwayAutoPricing.InvalidateAll()
 	}
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))

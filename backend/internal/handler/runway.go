@@ -229,8 +229,8 @@ func (h *OpenAIGatewayHandler) RunwayVideoEstimate(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, service.ErrRunwayPricing) {
 			spec, _ := service.LookupRunwayModelSpec(parsed.Model)
-			effMult := h.runwayVideo.ResolveEffectiveVideoMultiplier(c.Request.Context(), key)
-			_, avail := service.ResolveRunwayModelPricingForGroup(spec, key.Group, effMult)
+			snap := h.runwayVideo.ResolveGroupPricingSnapshot(c.Request.Context(), key.Group)
+			avail, _ := service.ResolveRunwayModelPricingWithSnapshot(spec, key.Group, &snap)
 			if avail == nil {
 				avail = map[string]float64{}
 			}

@@ -104,6 +104,41 @@ export function createVideoModelPricesForm(
   return form
 }
 
+export function getVideoModelPriceInput(
+  form: VideoModelPricesForm,
+  family: string,
+  resolution: string
+): string {
+  const normFamily = normalizeFamily(family)
+  const normRes = resolution.trim().toLowerCase()
+  const val = form[normFamily]?.[normRes]
+  if (val === null || val === undefined || val === '') return ''
+  return String(val)
+}
+
+export function setVideoModelPriceInput(
+  form: VideoModelPricesForm,
+  family: string,
+  resolution: string,
+  rawValue: string
+): void {
+  const normFamily = normalizeFamily(family)
+  const normRes = resolution.trim().toLowerCase()
+  if (!normFamily || !normRes) return
+  if (!form[normFamily]) {
+    form[normFamily] = emptyTiers(normFamily)
+  }
+  const trimmed = rawValue.trim()
+  if (trimmed === '') {
+    form[normFamily][normRes] = null
+    return
+  }
+  const parsed = Number(trimmed)
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    form[normFamily][normRes] = parsed
+  }
+}
+
 export function serializeVideoModelPrices(form: VideoModelPricesForm): VideoModelPrices {
   const result: VideoModelPrices = {}
   for (const [rawFamily, tiers] of Object.entries(form)) {

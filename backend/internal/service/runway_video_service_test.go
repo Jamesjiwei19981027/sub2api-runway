@@ -48,14 +48,28 @@ func TestRunwayDefaultResolutionAndIntegerDuration(t *testing.T) {
 	require.ErrorContains(t, err, "reference_audio")
 }
 
-func TestRunwayPriceRequiresExplicitResolution(t *testing.T) {
+func TestRunwayPriceUsesOverrideAndFallsBackToAutoCost(t *testing.T) {
 	key := runwayTestKey()
 	gateway := &OpenAIGatewayService{}
 	req := RunwayCreateRequest{Model: RunwayModelSeedance25, DurationSeconds: 5, Resolution: "720p"}
+	// 1. Explicit override in VideoModelPrices wins (flat 1.0x, no multiplier stacking).
 	price, err := runwayPrice(gateway, context.Background(), key, req)
 	require.NoError(t, err)
 	require.InDelta(t, 0.5, price.TotalCost, 1e-9)
+	require.InDelta(t, 0.5, price.ActualCost, 1e-9)
+	require.InDelta(t, 1.0, price.Multiplier, 1e-9)
+
+	// 2. Unconfigured valid resolution (1080p) automatically falls back to built-in auto-cost pricing
+	// (default $100/10,000 credits * 1.30x = $1.30/100 credits; 68 credits/s * 5s = 340 credits => $4.42).
 	req.Resolution = "1080p"
+	priceAuto, err := runwayPrice(gateway, context.Background(), key, req)
+	require.NoError(t, err)
+	require.InDelta(t, 4.42, priceAuto.TotalCost, 1e-9)
+	require.InDelta(t, 4.42, priceAuto.ActualCost, 1e-9)
+	require.InDelta(t, 1.0, priceAuto.Multiplier, 1e-9)
+
+	// 3. Invalid resolution still fails with ErrRunwayPricing.
+	req.Resolution = "unsupported"
 	_, err = runwayPrice(gateway, context.Background(), key, req)
 	require.ErrorIs(t, err, ErrRunwayPricing)
 }
@@ -74,12 +88,18 @@ func TestRunwaySeedance25FourKBilling(t *testing.T) {
 	require.ErrorIs(t, err, ErrRunwayPricing)
 }
 
-func TestRunwayKling4RequiresItsOwnPriceAndAccountOptIn(t *testing.T) {
+func TestRunwayKling4AutoCostOverrideAndAccountOptIn(t *testing.T) {
 	key := runwayTestKey()
 	gateway := &OpenAIGatewayService{}
 	req := RunwayCreateRequest{Model: RunwayModelKling4, DurationSeconds: 3, Resolution: "720p"}
-	_, err := runwayPrice(gateway, context.Background(), key, req)
-	require.ErrorIs(t, err, ErrRunwayPricing)
+	// Without override: auto-cost calculates exact rounded integer credits first:
+	// Kling 4.0 720p = 15.8 credits/s * 3s = 47.4 -> 47 credits * $1.30/100 = $0.611.
+	autoPrice, err := runwayPrice(gateway, context.Background(), key, req)
+	require.NoError(t, err)
+	require.InDelta(t, 0.611, autoPrice.ActualCost, 1e-9)
+	require.InDelta(t, 1.0, autoPrice.Multiplier, 1e-9)
+
+	// With explicit override: flat per-second override wins immediately (3s * $0.20 = $0.60).
 	key.Group.VideoModelPrices[VideoPriceFamilyRunwayKling4] = map[string]float64{"720p": 0.2}
 	price, err := runwayPrice(gateway, context.Background(), key, req)
 	require.NoError(t, err)

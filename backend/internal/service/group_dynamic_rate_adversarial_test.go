@@ -512,7 +512,7 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	userRates, err := apiKeySvc.GetUserGroupRates(context.Background(), 1)
 	require.NoError(t, err)
 	require.InDelta(t, 0.18, userRates[90], 1e-6)
-	// 5. Video zero-charge quote matches live rate with ZERO drift!
+	// 5. Video zero-charge quote is strictly flat 1.0x (isolated from text dynamic rate & VIP multipliers)!
 	key := &APIKey{UserID: 1, GroupID: &liveGroup.ID, Group: liveGroup}
 	quote, err := videoSvc.QuoteVideoRequest(context.Background(), key, RunwayCreateRequest{
 		Model: "happywan", Resolution: "720p", DurationSeconds: 5, Ratio: "16:9",
@@ -520,8 +520,8 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	require.NoError(t, err)
 	require.True(t, quote.DryRun)
 	require.False(t, quote.Billable)
-	require.InDelta(t, 0.18, quote.EffectiveMultiplier, 1e-6)
-	require.InDelta(t, 0.18, quote.EstimatedActualCostUSD, 1e-6)
+	require.InDelta(t, 1.0, quote.EffectiveMultiplier, 1e-6)
+	require.InDelta(t, 1.0, quote.EstimatedActualCostUSD, 1e-6)
 
 	// Step C: Upstream drops rate back to 0.052 -> next probe auto-recovers EVERYTHING!
 	now = now.Add(5 * time.Minute)

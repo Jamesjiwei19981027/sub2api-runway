@@ -115,6 +115,68 @@
       </template>
 
       <template #table>
+        <!-- Runway 视频全局默认定价快捷条（仅在存在 Runway 分组或筛选到 Runway 时出现） -->
+        <div
+          v-if="!authStore.isSimpleMode && runwayGlobalPricingSummary && showRunwayGlobalBanner"
+          class="mb-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-3.5 py-2.5 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20"
+          data-testid="groups-runway-global-banner"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 text-gray-700 dark:text-gray-200">
+              <span class="h-2 w-2 rounded-full bg-emerald-500" />
+              <span class="font-semibold">Runway 视频全局默认</span>
+              <span class="rounded bg-white/90 px-2 py-0.5 font-mono text-[11px] text-orange-600 dark:bg-dark-900/60 dark:text-orange-400">
+                折合成本 ${{ formatRunwayPer10k(runwayGlobalPricingSummary.base_cost_per_100_credits_usd) }}/万积分
+              </span>
+              <span class="text-gray-400">×</span>
+              <span class="rounded bg-white/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:bg-dark-900/60 dark:text-emerald-300">
+                {{ (runwayGlobalPricingSummary.global_rule.markup_multiplier ?? 1.3).toFixed(2) }}倍 → 卖 ${{ formatRunwayPer10k(runwayGlobalPricingSummary.effective_usd_per_100_credits) }}/万积分
+              </span>
+              <span class="font-mono text-[11px] text-green-600 dark:text-green-400">
+                (毛利 {{ runwayGlobalPricingSummary.estimated_margin_percent >= 0 ? '+' : '' }}{{ runwayGlobalPricingSummary.estimated_margin_percent.toFixed(1) }}%)
+              </span>
+            </div>
+            <button
+              type="button"
+              class="font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+              @click="toggleQuickGlobalRunwayEditor"
+            >
+              {{ showQuickGlobalRunwayEditor ? '收起' : '修改全局默认' }}
+            </button>
+          </div>
+          <div
+            v-if="showQuickGlobalRunwayEditor"
+            class="mt-2.5 flex flex-wrap items-end gap-2 border-t border-emerald-200/70 pt-2.5 dark:border-emerald-900/50"
+          >
+            <label class="block">
+              <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">默认买号成本 ($)</span>
+              <input v-model.number="quickGlobalRunwayCost" type="number" min="0" step="any" class="input h-8 w-28 font-mono text-xs" />
+            </label>
+            <label class="block">
+              <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">账号总积分</span>
+              <input v-model.number="quickGlobalRunwayCredits" type="number" min="1" step="1" class="input h-8 w-28 font-mono text-xs" />
+            </label>
+            <label class="block">
+              <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">默认倍率 (倍)</span>
+              <input v-model.number="quickGlobalRunwayMarkup" type="number" min="1" max="10" step="any" class="input h-8 w-24 font-mono text-xs" />
+            </label>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm h-8 text-xs"
+              :disabled="savingQuickGlobalRunway"
+              @click="saveQuickGlobalRunwayConfig"
+            >
+              {{ savingQuickGlobalRunway ? '保存中...' : '保存并同步全站' }}
+            </button>
+            <span
+              v-if="quickGlobalRunwayPreview"
+              class="w-full font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
+              data-testid="groups-runway-global-preview"
+            >
+              预览：折合成本 ${{ formatRunwayPer10k(quickGlobalRunwayPreview.costPer100) }}/万积分 × {{ quickGlobalRunwayPreview.markup.toFixed(2) }}倍 → 卖 ${{ formatRunwayPer10k(quickGlobalRunwayPreview.sellPer100) }}/万积分
+            </span>
+          </div>
+        </div>
         <DataTable
           :columns="columns"
           :data="groups"
@@ -262,7 +324,44 @@
           </template>
 
           <template #cell-rate_multiplier="{ row, value }">
-            <div class="inline-flex items-center gap-1.5">
+            <div v-if="row.platform === 'runway'" class="inline-flex flex-wrap items-center gap-1.5">
+              <template v-if="runwayPricingSummariesMap[row.id]">
+                <span
+                  class="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+                  :title="
+                    runwayPricingSummariesMap[row.id].effective_mode === 'fixed_credit'
+                      ? `固定售价（折合 $${runwayPricingSummariesMap[row.id].effective_usd_per_100_credits.toFixed(4).replace(/0+$/, '').replace(/\.$/, '.00')}/百积分 · 账号成本 $${formatRunwayPer10k(runwayPricingSummariesMap[row.id].base_cost_per_100_credits_usd)}/万积分）`
+                      : `按成本 ${(runwayPricingSummariesMap[row.id].effective_rule?.markup_multiplier ?? 1.3).toFixed(2)} 倍自动定价（账号成本 $${formatRunwayPer10k(runwayPricingSummariesMap[row.id].base_cost_per_100_credits_usd)}/万积分）`
+                  "
+                >
+                  ${{ formatRunwayPer10k(runwayPricingSummariesMap[row.id].effective_usd_per_100_credits) }}/万积分
+                </span>
+                <span
+                  class="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                  :class="
+                    runwayPricingSummariesMap[row.id].is_below_cost
+                      ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                      : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
+                  "
+                >
+                  {{
+                    runwayPricingSummariesMap[row.id].effective_usd_per_100_credits === 0 && runwayPricingSummariesMap[row.id].is_below_cost
+                      ? '倒贴 (-100%)'
+                      : runwayPricingSummariesMap[row.id].effective_usd_per_100_credits === 0
+                        ? '$0'
+                        : `${runwayPricingSummariesMap[row.id].estimated_margin_percent >= 0 ? '+' : ''}${runwayPricingSummariesMap[row.id].estimated_margin_percent.toFixed(1)}%`
+                  }}
+                </span>
+                <span
+                  v-if="runwayPricingSummariesMap[row.id].override_model_count > 0"
+                  class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                >
+                  含 {{ runwayPricingSummariesMap[row.id].override_model_count }} 项覆写
+                </span>
+              </template>
+              <span v-else class="text-xs text-emerald-600 dark:text-emerald-400">自动定价</span>
+            </div>
+            <div v-else class="inline-flex items-center gap-1.5">
               <span class="text-sm text-gray-700 dark:text-gray-300"
                 >{{ value }}x</span
               >
@@ -436,7 +535,7 @@
                 }}</span>
               </button>
               <button
-                v-if="!authStore.isSimpleMode"
+                v-if="!authStore.isSimpleMode && row.platform !== 'runway'"
                 data-testid="group-rate-multipliers"
                 @click="handleRateMultipliers(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-purple-600 dark:hover:bg-dark-700 dark:hover:text-purple-400"
@@ -626,7 +725,7 @@
           <p class="input-hint">{{ t("admin.groups.copyAccounts.hint") }}</p>
         </div>
         <template v-if="!authStore.isSimpleMode">
-        <div>
+        <div v-if="createForm.platform !== 'runway'">
           <label class="input-label">{{
             t("admin.groups.form.rateMultiplier")
           }}</label>
@@ -1070,9 +1169,28 @@
           </p>
         </div>
 
-        <!-- 视频生成计费配置（仅 Grok 平台） -->
+        <!-- Runway 视频自动成本定价（零倍率一口价，彻底取代 100+ 静态填表与倍率反除套娃） -->
         <div
-          v-if="supportsVideoPricingPlatform(createForm.platform)"
+          v-if="createForm.platform === 'runway' || createForm.platform === 'composite'"
+          class="border-t pt-4 space-y-3"
+        >
+          <label v-if="createForm.platform === 'runway'" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="createForm.allow_image_generation" type="checkbox" class="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500" />
+            <span>{{ t(videoPricingI18nKey("title")) }} · Runway</span>
+          </label>
+          <GroupRunwayAutoPricingPanel
+            mode="create"
+            v-model:rule="createRunwayPricingRule"
+            :video-model-prices="createForm.video_model_prices"
+            :global-summary="runwayGlobalPricingSummary"
+            :loading="runwayPricingLoading"
+            @global-updated="handleRunwayGlobalSummaryUpdated"
+          />
+        </div>
+
+        <!-- 视频生成计费配置（仅 Grok 平台；不再混入 Runway 41 个模型） -->
+        <div
+          v-if="createForm.platform === 'grok'"
           class="border-t pt-4"
         >
           <label
@@ -1083,10 +1201,6 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t(videoPricingI18nKey("description")) }}
           </p>
-          <label v-if="createForm.platform === 'runway'" class="mb-4 flex items-center gap-2 text-sm">
-            <input v-model="createForm.allow_image_generation" type="checkbox" class="rounded border-gray-300" />
-            {{ t(videoPricingI18nKey("title")) }} · Runway
-          </label>
           <div class="mb-4">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -1158,120 +1272,15 @@
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
             </p>
-            <div
-              v-if="createForm.platform === 'runway' || createForm.platform === 'composite'"
-              class="mt-3 space-y-2.5 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
-            >
-              <!-- 按账号总价一键推算 -->
-              <div
-                class="rounded-md border border-primary-200/70 bg-white/80 p-2.5 dark:border-primary-800/50 dark:bg-dark-900/50"
-                data-testid="create-runway-budget-calculator"
-              >
-                <div class="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
-                  <span class="font-medium text-gray-800 dark:text-gray-200">
-                    {{ runwayPricingUiText.budgetCalcTitle }}
-                  </span>
-                  <span class="text-[11px] text-gray-500 dark:text-gray-400">
-                    {{ runwayPricingUiText.effectiveMultiplierLabel }}: {{ createRunwayBudgetSummary.effectiveMultiplier }}x
-                  </span>
-                </div>
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.accountCreditsLabel }}
-                    </span>
-                    <input
-                      v-model.number="createRunwayAccountCredits"
-                      type="number"
-                      step="1"
-                      min="1"
-                      data-testid="create-runway-account-credits"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.targetTotalUsdLabel }}
-                    </span>
-                    <input
-                      v-model.number="createRunwayTargetTotalUsd"
-                      type="number"
-                      step="any"
-                      min="0"
-                      data-testid="create-runway-target-total"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.opsCostPerSecLabel }}
-                    </span>
-                    <input
-                      v-model.number="createRunwayOpsPerSec"
-                      type="number"
-                      step="any"
-                      min="0"
-                      data-testid="create-runway-ops-per-sec"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    data-testid="create-runway-apply-budget"
-                    class="btn btn-primary btn-sm whitespace-nowrap text-xs"
-                    :disabled="!createRunwayBudgetSummary.valid"
-                    @click="fillCreateRunwayPricesByBudget"
-                  >
-                    {{ runwayPricingUiText.applyBudgetPricing }}
-                  </button>
-                </div>
-                <p
-                  v-if="createRunwayBudgetSummary.valid"
-                  class="mt-1.5 text-[11px] text-gray-600 dark:text-gray-400"
-                >
-                  {{ runwayPricingUiText.budgetPreview(createRunwayBudgetSummary, createRunwayAccountCredits || 0) }}
-                </p>
-              </div>
-
-              <!-- 筛选 + 按每 100 积分单价微调 -->
-              <div class="flex flex-wrap items-center gap-2">
-                <input
-                  v-model="createVideoPriceSearch"
-                  type="search"
-                  :placeholder="runwayPricingUiText.searchPlaceholder"
-                  class="input min-w-[12rem] flex-1 text-xs"
-                />
-                <div class="flex items-center gap-1.5">
-                  <input
-                    v-model.number="createRunwayUsdPer100Credits"
-                    type="number"
-                    step="any"
-                    min="0"
-                    :placeholder="runwayPricingUiText.usdPer100Placeholder"
-                    class="input w-36 text-xs"
-                  />
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
-                    @click="fillCreateRunwayPrices"
-                  >
-                    {{ runwayPricingUiText.applyCreditsPricing }}
-                  </button>
-                </div>
-              </div>
-            </div>
             <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
               <div
-                v-for="family in videoModelPriceFamilyRows(createForm.video_model_prices, createForm.platform, createVideoPriceSearch)"
+                v-for="family in videoModelPriceFamilyRows(createForm.video_model_prices, 'grok')"
                 :key="family.key"
                 class="grid gap-2 sm:items-end"
                 :class="videoModelPriceGridClass(family.key)"
               >
                 <div class="min-w-0 pb-1 font-mono text-xs text-gray-700 dark:text-gray-300">
                   <div>{{ family.label }}</div>
-                  <div v-if="family.modelId && family.platform === 'runway'" class="truncate text-[11px] text-gray-400">
-                    {{ family.modelId }}
-                  </div>
                 </div>
                 <label
                   v-for="resolution in videoModelPriceResolutions(family.key)"
@@ -1615,7 +1624,10 @@
         </div>
 
 
-        <div class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
+        <div
+          v-if="createForm.platform !== 'runway'"
+          class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400"
+        >
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
               <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.title") }}</h4>
@@ -2402,7 +2414,7 @@
             {{ t("admin.groups.copyAccounts.hintEdit") }}
           </p>
         </div>
-        <div>
+        <div v-if="editForm.platform !== 'runway'">
           <label class="input-label">{{
             t("admin.groups.form.rateMultiplier")
           }}</label>
@@ -2847,9 +2859,32 @@
           </p>
         </div>
 
-        <!-- 视频生成计费配置（仅 Grok 平台） -->
+        <!-- Runway 视频自动成本定价（零倍率一口价，彻底取代 100+ 静态填表与倍率反除套娃） -->
         <div
-          v-if="supportsVideoPricingPlatform(editForm.platform)"
+          v-if="editForm.platform === 'runway' || editForm.platform === 'composite'"
+          class="border-t pt-4 space-y-3"
+        >
+          <label v-if="editForm.platform === 'runway'" class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input v-model="editForm.allow_image_generation" type="checkbox" class="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500" />
+            <span>{{ t(videoPricingI18nKey("title")) }} · Runway</span>
+          </label>
+          <GroupRunwayAutoPricingPanel
+            mode="edit"
+            :group-id="editingGroup?.id ?? null"
+            v-model:rule="editRunwayPricingRule"
+            :video-model-prices="editForm.video_model_prices"
+            :global-summary="runwayGlobalPricingSummary"
+            :group-detail="editRunwayPricingDetail"
+            :loading="runwayPricingLoading"
+            :clearing-legacy="clearingRunwayLegacy"
+            @clear-legacy-overrides="handleClearEditRunwayLegacyOverrides"
+            @global-updated="handleRunwayGlobalSummaryUpdated"
+          />
+        </div>
+
+        <!-- 视频生成计费配置（仅 Grok 平台；不再混入 Runway 41 个模型） -->
+        <div
+          v-if="editForm.platform === 'grok'"
           class="border-t pt-4"
         >
           <label
@@ -2860,10 +2895,6 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
             {{ t(videoPricingI18nKey("description")) }}
           </p>
-          <label v-if="editForm.platform === 'runway'" class="mb-4 flex items-center gap-2 text-sm">
-            <input v-model="editForm.allow_image_generation" type="checkbox" class="rounded border-gray-300" />
-            {{ t(videoPricingI18nKey("title")) }} · Runway
-          </label>
           <div class="mb-4">
             <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
               <input
@@ -2935,120 +2966,15 @@
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
             </p>
-            <div
-              v-if="editForm.platform === 'runway' || editForm.platform === 'composite'"
-              class="mt-3 space-y-2.5 rounded-md bg-gray-50 p-2.5 dark:bg-dark-800/60"
-            >
-              <!-- 按账号总价一键推算 -->
-              <div
-                class="rounded-md border border-primary-200/70 bg-white/80 p-2.5 dark:border-primary-800/50 dark:bg-dark-900/50"
-                data-testid="edit-runway-budget-calculator"
-              >
-                <div class="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
-                  <span class="font-medium text-gray-800 dark:text-gray-200">
-                    {{ runwayPricingUiText.budgetCalcTitle }}
-                  </span>
-                  <span class="text-[11px] text-gray-500 dark:text-gray-400">
-                    {{ runwayPricingUiText.effectiveMultiplierLabel }}: {{ editRunwayBudgetSummary.effectiveMultiplier }}x
-                  </span>
-                </div>
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.accountCreditsLabel }}
-                    </span>
-                    <input
-                      v-model.number="editRunwayAccountCredits"
-                      type="number"
-                      step="1"
-                      min="1"
-                      data-testid="edit-runway-account-credits"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.targetTotalUsdLabel }}
-                    </span>
-                    <input
-                      v-model.number="editRunwayTargetTotalUsd"
-                      type="number"
-                      step="any"
-                      min="0"
-                      data-testid="edit-runway-target-total"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <label class="block">
-                    <span class="mb-0.5 block text-[11px] text-gray-500 dark:text-gray-400">
-                      {{ runwayPricingUiText.opsCostPerSecLabel }}
-                    </span>
-                    <input
-                      v-model.number="editRunwayOpsPerSec"
-                      type="number"
-                      step="any"
-                      min="0"
-                      data-testid="edit-runway-ops-per-sec"
-                      class="input text-xs"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    data-testid="edit-runway-apply-budget"
-                    class="btn btn-primary btn-sm whitespace-nowrap text-xs"
-                    :disabled="!editRunwayBudgetSummary.valid"
-                    @click="fillEditRunwayPricesByBudget"
-                  >
-                    {{ runwayPricingUiText.applyBudgetPricing }}
-                  </button>
-                </div>
-                <p
-                  v-if="editRunwayBudgetSummary.valid"
-                  class="mt-1.5 text-[11px] text-gray-600 dark:text-gray-400"
-                >
-                  {{ runwayPricingUiText.budgetPreview(editRunwayBudgetSummary, editRunwayAccountCredits || 0) }}
-                </p>
-              </div>
-
-              <!-- 筛选 + 按每 100 积分单价微调 -->
-              <div class="flex flex-wrap items-center gap-2">
-                <input
-                  v-model="editVideoPriceSearch"
-                  type="search"
-                  :placeholder="runwayPricingUiText.searchPlaceholder"
-                  class="input min-w-[12rem] flex-1 text-xs"
-                />
-                <div class="flex items-center gap-1.5">
-                  <input
-                    v-model.number="editRunwayUsdPer100Credits"
-                    type="number"
-                    step="any"
-                    min="0"
-                    :placeholder="runwayPricingUiText.usdPer100Placeholder"
-                    class="input w-36 text-xs"
-                  />
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm whitespace-nowrap text-xs"
-                    @click="fillEditRunwayPrices"
-                  >
-                    {{ runwayPricingUiText.applyCreditsPricing }}
-                  </button>
-                </div>
-              </div>
-            </div>
             <div class="mt-3 max-h-80 space-y-3 overflow-y-auto pr-1">
               <div
-                v-for="family in videoModelPriceFamilyRows(editForm.video_model_prices, editForm.platform, editVideoPriceSearch)"
+                v-for="family in videoModelPriceFamilyRows(editForm.video_model_prices, 'grok')"
                 :key="family.key"
                 class="grid gap-2 sm:items-end"
                 :class="videoModelPriceGridClass(family.key)"
               >
                 <div class="min-w-0 pb-1 font-mono text-xs text-gray-700 dark:text-gray-300">
                   <div>{{ family.label }}</div>
-                  <div v-if="family.modelId && family.platform === 'runway'" class="truncate text-[11px] text-gray-400">
-                    {{ family.modelId }}
-                  </div>
                 </div>
                 <label
                   v-for="resolution in videoModelPriceResolutions(family.key)"
@@ -3185,9 +3111,9 @@
           </div>
         </div>
 
-        <!-- 上游动态成本跟随（公开浮动倍率） -->
+        <!-- 上游动态成本跟随（公开浮动倍率，纯 Runway 零倍率分组无需展示） -->
         <GroupDynamicRatePanel
-          v-if="editingGroup"
+          v-if="editingGroup && editForm.platform !== 'runway'"
           :group-id="editingGroup.id"
           :subscription-type="editForm.subscription_type"
           :peak-rate-enabled="editForm.peak_rate_enabled"
@@ -3411,7 +3337,10 @@
         />
 
 
-        <div class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
+        <div
+          v-if="editForm.platform !== 'runway'"
+          class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400"
+        >
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
               <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.title") }}</h4>
@@ -4604,6 +4533,15 @@ import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupDynamicRatePanel from "@/components/admin/group/GroupDynamicRatePanel.vue";
+import GroupRunwayAutoPricingPanel from "@/components/admin/group/GroupRunwayAutoPricingPanel.vue";
+import type {
+  RunwayGlobalPricingSummary,
+  RunwayPricingRule,
+} from "@/api/admin/dashboard";
+import type {
+  RunwayGroupPricingDetail,
+  RunwayGroupPricingSnapshot,
+} from "@/api/admin/groups";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -4672,19 +4610,14 @@ import {
   getVideoPricePlaceholder,
   imagePricingI18nKey,
   supportsImagePricingPlatform,
-  supportsVideoPricingPlatform,
   videoPricingI18nKey,
 } from "./groupsImagePricing";
 import {
-  applyRunwayAccountBudgetPricing,
-  applyRunwayCreditsPricing,
-  calculateRunwayAccountBudget,
   createVideoModelPricesForm,
   serializeVideoModelPrices,
   videoModelPriceFamilyRows,
   videoModelPriceGridClass,
   videoModelPriceResolutions,
-  type RunwayAccountBudgetSummary,
 } from "./groupsVideoModelPricing";
 
 const supportsLivePlatform = (platform: string): boolean =>
@@ -4761,105 +4694,169 @@ const groupPricingToAPI = (
       time_pricing: null,
     }));
 
-const { t, locale } = useI18n();
+const { t } = useI18n();
 
-const createVideoPriceSearch = ref("");
-const editVideoPriceSearch = ref("");
-const createRunwayUsdPer100Credits = ref<number | null>(3.8);
-const editRunwayUsdPer100Credits = ref<number | null>(3.8);
-const createRunwayAccountCredits = ref<number | null>(10000);
-const createRunwayTargetTotalUsd = ref<number | null>(380);
-const createRunwayOpsPerSec = ref<number | null>(0);
-const editRunwayAccountCredits = ref<number | null>(10000);
-const editRunwayTargetTotalUsd = ref<number | null>(380);
-const editRunwayOpsPerSec = ref<number | null>(0);
+const runwayGlobalPricingSummary = ref<RunwayGlobalPricingSummary | null>(null);
+const runwayPricingSummariesMap = ref<Record<number, RunwayGroupPricingSnapshot>>({});
+const showQuickGlobalRunwayEditor = ref(false);
+const savingQuickGlobalRunway = ref(false);
+const quickGlobalRunwayCost = ref(100);
+const quickGlobalRunwayCredits = ref(10000);
+const quickGlobalRunwayMarkup = ref(1.3);
 
-const resolveRunwayEffectiveVideoMultiplier = (form: {
-  rate_multiplier?: number | string | null;
-  video_rate_independent?: boolean;
-  video_rate_multiplier?: number | string | null;
-}): number => {
-  const raw = form.video_rate_independent
-    ? form.video_rate_multiplier
-    : form.rate_multiplier;
-  const num = Number(raw);
-  return Number.isFinite(num) && num > 0 ? num : 1;
-};
-
-const createRunwayBudgetSummary = computed(() =>
-  calculateRunwayAccountBudget({
-    accountCredits: createRunwayAccountCredits.value ?? 0,
-    targetAccountTotalUsd: createRunwayTargetTotalUsd.value ?? 0,
-    opsCostPerSecond: createRunwayOpsPerSec.value ?? 0,
-    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(createForm),
-  }),
-);
-const editRunwayBudgetSummary = computed(() =>
-  calculateRunwayAccountBudget({
-    accountCredits: editRunwayAccountCredits.value ?? 0,
-    targetAccountTotalUsd: editRunwayTargetTotalUsd.value ?? 0,
-    opsCostPerSecond: editRunwayOpsPerSec.value ?? 0,
-    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(editForm),
-  }),
+const showRunwayGlobalBanner = computed(
+  () =>
+    filters.platform === "runway" ||
+    groups.value.some((g) => g.platform === "runway") ||
+    Object.keys(runwayPricingSummariesMap.value).length > 0,
 );
 
-const runwayPricingUiText = computed(() =>
-  locale.value.startsWith("zh")
-    ? {
-        budgetCalcTitle: "按账号总价一键推算 41 个模型单价（自动折算当前倍率）",
-        effectiveMultiplierLabel: "当前生效视频倍率",
-        accountCreditsLabel: "单账号总积分",
-        targetTotalUsdLabel: "账号目标总价（平台 $）",
-        opsCostPerSecLabel: "每秒附加运维费 ($/s，选填)",
-        applyBudgetPricing: "按账号总价一键推算",
-        budgetPreview: (s: RunwayAccountBudgetSummary, credits: number) =>
-          `推算：每 100 积分实收 $${s.finalUsdPer100Credits}（表内基准 $${s.baseUsdPer100Credits}）· Seedance 2.5 720p 实收 $${s.seedance720FinalPerSecond}/s、1080p $${s.seedance1080FinalPerSecond}/s（跑满 ${credits.toLocaleString()} 积分总实收 ≈ $${s.seedance720TotalRevenue}）`,
-        searchPlaceholder: "筛选模型（如 seedance / kling / veo / gen4 / wan）...",
-        usdPer100Placeholder: "USD / 100 积分",
-        applyCreditsPricing: "按积分单价一键填充",
-      }
-    : {
-        budgetCalcTitle: "Auto-calculate all 41 models from account total target price",
-        effectiveMultiplierLabel: "Effective video multiplier",
-        accountCreditsLabel: "Account total credits",
-        targetTotalUsdLabel: "Target account total ($)",
-        opsCostPerSecLabel: "Extra ops fee ($/s, optional)",
-        applyBudgetPricing: "Fill by account total",
-        budgetPreview: (s: RunwayAccountBudgetSummary, credits: number) =>
-          `Rate: $${s.finalUsdPer100Credits}/100 credits (table base $${s.baseUsdPer100Credits}) · Seedance 2.5 720p $${s.seedance720FinalPerSecond}/s, 1080p $${s.seedance1080FinalPerSecond}/s (${credits.toLocaleString()} credits ≈ $${s.seedance720TotalRevenue})`,
-        searchPlaceholder: "Filter models (e.g. seedance / kling / veo / gen4)...",
-        usdPer100Placeholder: "USD / 100 credits",
-        applyCreditsPricing: "Fill by credits rate",
-      },
-);
-const fillCreateRunwayPrices = () => {
-  if (createRunwayUsdPer100Credits.value === null) return;
-  applyRunwayCreditsPricing(createForm.video_model_prices, createRunwayUsdPer100Credits.value);
+const formatRunwayPer10k = (per100: number | null | undefined): string => {
+  const n = Number(per100);
+  if (!Number.isFinite(n)) return "0";
+  const rounded = Math.round(n * 100 * 100) / 100;
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(2).replace(/0$/, "");
 };
-const fillEditRunwayPrices = () => {
-  if (editRunwayUsdPer100Credits.value === null) return;
-  applyRunwayCreditsPricing(editForm.video_model_prices, editRunwayUsdPer100Credits.value);
-};
-const fillCreateRunwayPricesByBudget = () => {
-  const { summary } = applyRunwayAccountBudgetPricing(createForm.video_model_prices, {
-    accountCredits: createRunwayAccountCredits.value ?? 0,
-    targetAccountTotalUsd: createRunwayTargetTotalUsd.value ?? 0,
-    opsCostPerSecond: createRunwayOpsPerSec.value ?? 0,
-    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(createForm),
-  });
-  if (summary.valid) {
-    createRunwayUsdPer100Credits.value = summary.baseUsdPer100Credits;
+
+const quickGlobalRunwayPreview = computed(() => {
+  const cost = Number(quickGlobalRunwayCost.value);
+  const credits = Number(quickGlobalRunwayCredits.value);
+  const markup = Number(quickGlobalRunwayMarkup.value);
+  if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(credits) || credits < 1) {
+    return null;
+  }
+  const safeMarkup = Number.isFinite(markup) && markup >= 1 ? Math.min(10, markup) : 1.3;
+  const costPer100 = (cost / Math.round(credits)) * 100;
+  const step = runwayGlobalPricingSummary.value?.global_rule.rounding_step_usd_100 ?? 0.05;
+  const raw = costPer100 * safeMarkup;
+  let sellPer100 = step > 0 ? Math.round(Math.ceil(raw / step - 1e-9) * step * 10000) / 10000 : Math.round(raw * 10000) / 10000;
+  const minCap = runwayGlobalPricingSummary.value?.global_rule.min_usd_per_100_credits ?? 0;
+  const maxCap = runwayGlobalPricingSummary.value?.global_rule.max_usd_per_100_credits ?? 0;
+  if (minCap > 0 && sellPer100 < minCap) sellPer100 = minCap;
+  if (maxCap > 0 && sellPer100 > maxCap) sellPer100 = maxCap;
+  return { costPer100, markup: safeMarkup, sellPer100 };
+});
+
+const toggleQuickGlobalRunwayEditor = () => {
+  showQuickGlobalRunwayEditor.value = !showQuickGlobalRunwayEditor.value;
+  if (showQuickGlobalRunwayEditor.value && runwayGlobalPricingSummary.value) {
+    quickGlobalRunwayCost.value = runwayGlobalPricingSummary.value.cost_config.default_account_cost_usd;
+    quickGlobalRunwayCredits.value = runwayGlobalPricingSummary.value.cost_config.default_total_credits;
+    quickGlobalRunwayMarkup.value = runwayGlobalPricingSummary.value.global_rule.markup_multiplier ?? 1.3;
   }
 };
-const fillEditRunwayPricesByBudget = () => {
-  const { summary } = applyRunwayAccountBudgetPricing(editForm.video_model_prices, {
-    accountCredits: editRunwayAccountCredits.value ?? 0,
-    targetAccountTotalUsd: editRunwayTargetTotalUsd.value ?? 0,
-    opsCostPerSecond: editRunwayOpsPerSec.value ?? 0,
-    effectiveMultiplier: resolveRunwayEffectiveVideoMultiplier(editForm),
-  });
-  if (summary.valid) {
-    editRunwayUsdPer100Credits.value = summary.baseUsdPer100Credits;
+
+const saveQuickGlobalRunwayConfig = async () => {
+  const cost = Number(quickGlobalRunwayCost.value);
+  const credits = Math.round(Number(quickGlobalRunwayCredits.value));
+  const markup = Number(quickGlobalRunwayMarkup.value);
+  if (!Number.isFinite(cost) || cost < 0) {
+    appStore.showError("默认买号成本不能小于 0");
+    return;
+  }
+  if (!Number.isFinite(credits) || credits < 1) {
+    appStore.showError("账号总积分必须大于等于 1");
+    return;
+  }
+  if (!Number.isFinite(markup) || markup < 1 || markup > 10) {
+    appStore.showError("默认倍率必须在 1.0 到 10.0 之间");
+    return;
+  }
+  savingQuickGlobalRunway.value = true;
+  try {
+    const existingRule = runwayGlobalPricingSummary.value?.global_rule;
+    const updated = await adminAPI.dashboard.updateRunwayPricingConfig({
+      mode: "auto_cost",
+      markup_multiplier: markup,
+      cost_aggregation: existingRule?.cost_aggregation || "max",
+      rounding_step_usd_100: existingRule?.rounding_step_usd_100 ?? 0.05,
+      min_usd_per_100_credits: existingRule?.min_usd_per_100_credits ?? 0,
+      max_usd_per_100_credits: existingRule?.max_usd_per_100_credits ?? 0,
+      default_account_cost_usd: cost,
+      default_total_credits: credits,
+    });
+    handleRunwayGlobalSummaryUpdated(updated);
+    showQuickGlobalRunwayEditor.value = false;
+    appStore.showSuccess("已更新全局 Runway 自动成本定价并同步全部继承分组");
+  } catch (error: any) {
+    appStore.showError(extractApiErrorMessage(error, "保存全局 Runway 自动成本定价失败"));
+  } finally {
+    savingQuickGlobalRunway.value = false;
+  }
+};
+const runwayPricingLoading = ref(false);
+const editRunwayPricingLoaded = ref(false);
+const clearingRunwayLegacy = ref(false);
+const createRunwayPricingRule = ref<RunwayPricingRule>({ mode: "inherit" });
+const editRunwayPricingRule = ref<RunwayPricingRule>({ mode: "inherit" });
+const editRunwayPricingDetail = ref<RunwayGroupPricingDetail | null>(null);
+
+const loadRunwayGlobalPricingSummary = async () => {
+  try {
+    runwayGlobalPricingSummary.value = await adminAPI.dashboard.getRunwayPricingConfig();
+  } catch (error) {
+    console.error("Failed to load global Runway pricing config:", error);
+  }
+};
+
+const loadRunwayPricingSummaries = async () => {
+  try {
+    runwayPricingSummariesMap.value = await adminAPI.groups.listRunwayPricingSummaries();
+  } catch (error) {
+    console.error("Failed to load group Runway pricing summaries:", error);
+  }
+};
+
+const loadEditRunwayPricingDetail = async (groupId: number) => {
+  runwayPricingLoading.value = true;
+  editRunwayPricingLoaded.value = false;
+  try {
+    const detail = await adminAPI.groups.getRunwayPricing(groupId);
+    if (editingGroup.value?.id !== groupId) return;
+    editRunwayPricingDetail.value = detail;
+    editRunwayPricingRule.value = { ...detail.snapshot.configured_rule };
+    editRunwayPricingLoaded.value = true;
+  } catch (error) {
+    console.error("Failed to load group Runway pricing detail:", error);
+    if (editingGroup.value?.id === groupId) {
+      editRunwayPricingDetail.value = null;
+      editRunwayPricingRule.value = { mode: "inherit" };
+    }
+  } finally {
+    runwayPricingLoading.value = false;
+  }
+};
+
+const handleRunwayGlobalSummaryUpdated = (summary: RunwayGlobalPricingSummary) => {
+  runwayGlobalPricingSummary.value = summary;
+  void loadRunwayPricingSummaries();
+  if (editingGroup.value && (editForm.platform === "runway" || editForm.platform === "composite")) {
+    void loadEditRunwayPricingDetail(editingGroup.value.id);
+  }
+};
+
+const handleClearEditRunwayLegacyOverrides = async () => {
+  if (!editingGroup.value) return;
+  clearingRunwayLegacy.value = true;
+  try {
+    const detail = await adminAPI.groups.updateRunwayPricing(editingGroup.value.id, {
+      ...editRunwayPricingRule.value,
+      clear_model_overrides: true,
+    });
+    editRunwayPricingDetail.value = detail;
+    editRunwayPricingRule.value = { ...detail.snapshot.configured_rule };
+    // Sync form video_model_prices with remaining (non-Runway) overrides
+    const updatedGroup = await adminAPI.groups.getById(editingGroup.value.id);
+    editForm.video_model_prices = createVideoModelPricesForm(updatedGroup.video_model_prices);
+    editForm.video_rate_independent = false;
+    editForm.video_rate_multiplier = 1;
+    void loadRunwayPricingSummaries();
+    appStore.showSuccess("已清空旧版静态单价格子，全面切换至成本自动核算");
+  } catch (error: any) {
+    appStore.showError(extractApiErrorMessage(error, "清理旧版价格表失败"));
+  } finally {
+    clearingRunwayLegacy.value = false;
   }
 };
 const appStore = useAppStore();
@@ -6213,6 +6210,10 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 
 const openCreateModal = () => {
   showCreateModal.value = true;
+  createRunwayPricingRule.value = { mode: "inherit" };
+  if (!runwayGlobalPricingSummary.value && !authStore.isSimpleMode) {
+    void loadRunwayGlobalPricingSummary();
+  }
   loadModelAllowlistCandidates("create", 0, createForm.platform);
 };
 
@@ -6490,10 +6491,32 @@ const handleCreateGroup = async () => {
           platform: createForm.platform,
         }
       : requestData;
-    await adminAPI.groups.create(payload);
-    appStore.showSuccess(t("admin.groups.groupCreated"));
+    const createdGroup = await adminAPI.groups.create(payload);
+    let runwayPricingSaveFailed = false;
+    if (
+      !authStore.isSimpleMode &&
+      createdGroup?.id &&
+      (createForm.platform === "runway" || createForm.platform === "composite") &&
+      createRunwayPricingRule.value.mode !== "inherit"
+    ) {
+      try {
+        await adminAPI.groups.updateRunwayPricing(createdGroup.id, createRunwayPricingRule.value);
+      } catch (pricingErr: unknown) {
+        runwayPricingSaveFailed = true;
+        console.error("Failed to save Runway pricing rule after group creation:", pricingErr);
+        appStore.showError(
+          extractApiErrorMessage(pricingErr, "分组已创建，但 Runway 定价规则保存失败，请点击编辑重新保存"),
+        );
+      }
+    }
+    if (!runwayPricingSaveFailed) {
+      appStore.showSuccess(t("admin.groups.groupCreated"));
+    }
     closeCreateModal();
     loadGroups();
+    if (!authStore.isSimpleMode) {
+      void loadRunwayPricingSummaries();
+    }
     // Only advance tour if active, on submit step, and creation succeeded
     if (onboardingStore.isCurrentStep('[data-tour="group-form-submit"]')) {
       onboardingStore.nextStep(500);
@@ -6553,6 +6576,15 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.video_model_prices = createVideoModelPricesForm(
     group.video_model_prices,
   );
+  if (!authStore.isSimpleMode && (group.platform === "runway" || group.platform === "composite")) {
+    if (!runwayGlobalPricingSummary.value) {
+      void loadRunwayGlobalPricingSummary();
+    }
+    void loadEditRunwayPricingDetail(group.id);
+  } else {
+    editRunwayPricingDetail.value = null;
+    editRunwayPricingRule.value = { mode: "inherit" };
+  }
   editForm.web_search_price_per_call = group.web_search_price_per_call ?? null;
   editForm.search_price_per_1k = group.search_price_per_1k ?? null;
   editForm.audio_realtime_price_per_min = group.audio_realtime_price_per_min ?? null;
@@ -6855,9 +6887,19 @@ const handleUpdateGroup = async () => {
         }
       : payload;
     await adminAPI.groups.update(editingGroup.value.id, requestData);
+    if (
+      !authStore.isSimpleMode &&
+      editRunwayPricingLoaded.value &&
+      (editForm.platform === "runway" || editForm.platform === "composite")
+    ) {
+      await adminAPI.groups.updateRunwayPricing(editingGroup.value.id, editRunwayPricingRule.value);
+    }
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
     loadGroups();
+    if (!authStore.isSimpleMode) {
+      void loadRunwayPricingSummaries();
+    }
   } catch (error: any) {
     appStore.showError(
       extractApiErrorMessage(error, t("admin.groups.failedToUpdate")),
@@ -7191,7 +7233,16 @@ watch(
       createForm.require_oauth_only = false;
       createForm.require_privacy_set = false;
     }
-    createForm.allow_image_generation = defaultAllowImageGenerationForPlatform(newVal);
+    createForm.allow_image_generation =
+      newVal === "runway" ? true : defaultAllowImageGenerationForPlatform(newVal);
+    if (newVal === "runway") {
+      createForm.rate_multiplier = 1.0;
+      createForm.video_rate_independent = false;
+      createForm.video_rate_multiplier = 1;
+    }
+    if ((newVal === "runway" || newVal === "composite") && !runwayGlobalPricingSummary.value && !authStore.isSimpleMode) {
+      void loadRunwayGlobalPricingSummary();
+    }
     resetDisabledBatchImagePricing(createForm);
     resetModelAllowlistState(createModelAllowlistState);
     loadModelAllowlistCandidates("create", 0, newVal);
@@ -7349,6 +7400,8 @@ onMounted(() => {
   loadGroups();
   if (!authStore.isSimpleMode) {
     void loadDynamicRates();
+    void loadRunwayPricingSummaries();
+    void loadRunwayGlobalPricingSummary();
     void loadLiveCapability();
     loadModelAllowlistCandidates("create", 0, createForm.platform);
   }

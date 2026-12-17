@@ -496,6 +496,78 @@ export async function syncDynamicRateNow(id: number): Promise<GroupDynamicRateDe
   return data
 }
 
+import type {
+  RunwayGlobalCostConfig,
+  RunwayModelPreviewItem,
+  RunwayPricingRule
+} from './dashboard'
+
+export interface RunwayCostAccountSample {
+  account_id: number
+  account_name: string
+  status: string
+  schedulable: boolean
+  credits_remaining?: number | null
+  cost_per_credit_usd: number
+  cost_per_100_credits_usd: number
+  cost_source: 'account' | 'global_default'
+  included_in_pool: boolean
+  exclude_reason?: string
+  cost_anomaly: boolean
+  cost_anomaly_ratio?: number
+}
+
+export interface RunwayGroupPricingSnapshot {
+  group_id: number
+  group_name?: string
+  configured_rule: RunwayPricingRule
+  effective_rule: RunwayPricingRule
+  effective_mode: 'auto_cost' | 'fixed_credit'
+  inherited_from_global: boolean
+  global_cost_config: RunwayGlobalCostConfig
+  base_cost_per_credit_usd: number
+  base_cost_per_100_credits_usd: number
+  cost_source: 'group_accounts' | 'global_default'
+  active_account_count: number
+  total_runway_account_count: number
+  has_cost_anomaly: boolean
+  raw_usd_per_100_credits: number
+  effective_usd_per_100_credits: number
+  effective_usd_per_credit: number
+  estimated_margin_percent: number
+  is_below_cost: boolean
+  override_model_count: number
+  legacy_static_grid_detected: boolean
+  accounts?: RunwayCostAccountSample[]
+}
+
+export interface RunwayGroupPricingDetail {
+  snapshot: RunwayGroupPricingSnapshot
+  global_rule: RunwayPricingRule
+  overrides?: Record<string, Record<string, number>>
+  models: RunwayModelPreviewItem[]
+}
+
+export async function listRunwayPricingSummaries(): Promise<Record<number, RunwayGroupPricingSnapshot>> {
+  const { data } = await apiClient.get<Record<number, RunwayGroupPricingSnapshot> | null>(
+    '/admin/groups/runway-pricing/summary'
+  )
+  return data || {}
+}
+
+export async function getRunwayPricing(id: number): Promise<RunwayGroupPricingDetail> {
+  const { data } = await apiClient.get<RunwayGroupPricingDetail>(`/admin/groups/${id}/runway-pricing`)
+  return data
+}
+
+export async function updateRunwayPricing(
+  id: number,
+  payload: RunwayPricingRule & { clear_model_overrides?: boolean }
+): Promise<RunwayGroupPricingDetail> {
+  const { data } = await apiClient.put<RunwayGroupPricingDetail>(`/admin/groups/${id}/runway-pricing`, payload)
+  return data
+}
+
 export const groupsAPI = {
   list,
   getAll,
@@ -528,7 +600,10 @@ export const groupsAPI = {
   listDynamicRates,
   getDynamicRate,
   updateDynamicRate,
-  syncDynamicRateNow
+  syncDynamicRateNow,
+  listRunwayPricingSummaries,
+  getRunwayPricing,
+  updateRunwayPricing
 }
 
 export default groupsAPI

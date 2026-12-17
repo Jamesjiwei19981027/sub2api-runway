@@ -83,6 +83,7 @@ type RunwayVideoService struct {
 	mediaFallbackKeyOnce sync.Once
 	mediaFallbackKey     []byte
 	policyPenalty        *PolicyPenaltyService
+	autoPricing          *RunwayAutoPricingService
 	creditCapMu          sync.Mutex
 	creditCaps           map[int64]runwayAccountCreditCap
 }
@@ -127,6 +128,23 @@ func (s *RunwayVideoService) SetPolicyPenaltyService(p *PolicyPenaltyService) {
 	s.policyPenalty = p
 }
 
+// SetAutoPricingService attaches the zero-multiplier automatic cost pricing service.
+func (s *RunwayVideoService) SetAutoPricingService(p *RunwayAutoPricingService) {
+	if s == nil {
+		return
+	}
+	s.autoPricing = p
+}
+
+// ResolveGroupPricingSnapshot returns the live zero-multiplier Runway pricing snapshot
+// for group, falling back to built-in default auto-cost settings when unconfigured.
+func (s *RunwayVideoService) ResolveGroupPricingSnapshot(ctx context.Context, group *Group) RunwayGroupPricingSnapshot {
+	if s != nil && s.autoPricing != nil {
+		return s.autoPricing.ResolveGroupPricing(ctx, group)
+	}
+	return DefaultRunwayGroupPricingSnapshot(group)
+}
+
 func (s *RunwayVideoService) penaltyService() *PolicyPenaltyService {
 	if s != nil && s.policyPenalty != nil {
 		return s.policyPenalty
@@ -134,13 +152,13 @@ func (s *RunwayVideoService) penaltyService() *PolicyPenaltyService {
 	return DefaultPolicyPenaltyService()
 }
 
-// EstimateVideoCost computes the expected 1x USD price of a parsed Runway video request
-// so pre-audit policy rejections can charge the exact request base cost * multiplier.
+// EstimateVideoCost computes the expected flat 1x USD price of a parsed Runway video request
+// so pre-audit policy rejections charge the exact same amount as normal submission.
 func (s *RunwayVideoService) EstimateVideoCost(ctx context.Context, key *APIKey, req RunwayCreateRequest) (float64, bool) {
-	if s == nil || s.gateway == nil || key == nil || key.Group == nil {
+	if s == nil || key == nil || key.Group == nil {
 		return 0, false
 	}
-	snap, err := runwayPrice(s.gateway, ctx, key, req)
+	snap, err := s.priceRequest(ctx, key, req)
 	if err != nil || snap.ActualCost <= 0 {
 		return 0, false
 	}
@@ -213,34 +231,49 @@ func RunwayWorkspaceIDFromCredentials(credentials map[string]any) string {
 	return id
 }
 
-func runwayPrice(gateway *OpenAIGatewayService, ctx context.Context, key *APIKey, req RunwayCreateRequest) (RunwayPriceSnapshot, error) {
+func runwayPrice(_ *OpenAIGatewayService, _ context.Context, key *APIKey, req RunwayCreateRequest) (RunwayPriceSnapshot, error) {
 	var p RunwayPriceSnapshot
 	if key == nil || key.Group == nil {
 		return p, ErrRunwayPricing
 	}
-	price := LookupVideoModelPrice(key.Group.VideoModelPrices, req.Model, req.Resolution)
-	if price == nil || *price < 0 || math.IsNaN(*price) || math.IsInf(*price, 0) {
+	pricingSnap := DefaultRunwayGroupPricingSnapshot(key.Group)
+	charge, err := ResolveRunwayChargeWithSnapshot(key.Group, req, &pricingSnap)
+	if err != nil {
+		return p, err
+	}
+	return RunwayPriceSnapshot{
+		TotalCost:  charge.TotalCost,
+		ActualCost: charge.ActualCost,
+		Multiplier: charge.Multiplier,
+	}, nil
+}
+
+func (s *RunwayVideoService) priceRequest(ctx context.Context, key *APIKey, req RunwayCreateRequest) (RunwayPriceSnapshot, error) {
+	var p RunwayPriceSnapshot
+	if key == nil || key.Group == nil {
 		return p, ErrRunwayPricing
 	}
-	multiplier := key.Group.RateMultiplier
-	if gateway != nil {
-		multiplier = gateway.ResolveUserGroupRateMultiplier(ctx, key.UserID, key.Group.ID, key.Group.RateMultiplier)
+	pricingSnap := s.ResolveGroupPricingSnapshot(ctx, key.Group)
+	charge, err := ResolveRunwayChargeWithSnapshot(key.Group, req, &pricingSnap)
+	if err != nil {
+		return p, err
 	}
-	multiplier = resolveVideoRateMultiplier(key, multiplier)
-	if multiplier < 0 || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
-		return p, ErrRunwayPricing
-	}
-	p.TotalCost = QuantizeUsageBillingAmount(*price * float64(req.DurationSeconds))
-	p.ActualCost = QuantizeUsageBillingAmount(p.TotalCost * multiplier)
-	p.Multiplier = multiplier
-	return p, nil
+	return RunwayPriceSnapshot{
+		TotalCost:  charge.TotalCost,
+		ActualCost: charge.ActualCost,
+		Multiplier: charge.Multiplier,
+	}, nil
 }
 
 // EffectiveGroupVideoRateMultiplier returns the effective multiplier applied to
-// video model per-second prices for a group (respecting independent video multiplier
-// and optional user-specific group rate override).
+// video model per-second prices for a group.
+// Runway video pricing is strictly flat (1.0x, zero multiplier, no VIP/user rate overrides);
+// non-Runway platforms (e.g. Grok) retain their configured group/independent video multiplier.
 func EffectiveGroupVideoRateMultiplier(g *Group, userRate *float64) float64 {
 	if g == nil {
+		return 1
+	}
+	if g.Platform == PlatformRunway {
 		return 1
 	}
 	if g.VideoRateIndependent {
@@ -259,34 +292,27 @@ func EffectiveGroupVideoRateMultiplier(g *Group, userRate *float64) float64 {
 	return rate
 }
 
-// ResolveRunwayModelPricingForGroup resolves configured base and effective per-second
-// USD prices across all resolutions of spec for a group.
+// ResolveRunwayModelPricingForGroup resolves flat 1.0x per-second USD prices across all
+// supported resolutions of spec for a group using default auto-cost fallback when no
+// per-model override is present.
 func ResolveRunwayModelPricingForGroup(
 	spec RunwayModelSpec,
 	group *Group,
-	effectiveMultiplier float64,
+	_ float64,
 ) (basePerSec map[string]float64, effectivePerSec map[string]float64) {
-	if group == nil || len(group.VideoModelPrices) == 0 {
+	if group == nil {
 		return nil, nil
 	}
-	if effectiveMultiplier < 0 || math.IsNaN(effectiveMultiplier) || math.IsInf(effectiveMultiplier, 0) {
-		effectiveMultiplier = 0
+	snap := DefaultRunwayGroupPricingSnapshot(group)
+	perSec, _ := ResolveRunwayModelPricingWithSnapshot(spec, group, &snap)
+	if len(perSec) == 0 {
+		return nil, nil
 	}
-	for _, res := range spec.Resolutions {
-		p := LookupVideoModelPrice(group.VideoModelPrices, spec.ID, res)
-		if p == nil || *p < 0 || math.IsNaN(*p) || math.IsInf(*p, 0) {
-			continue
-		}
-		if basePerSec == nil {
-			basePerSec = make(map[string]float64, len(spec.Resolutions))
-			effectivePerSec = make(map[string]float64, len(spec.Resolutions))
-		}
-		baseVal := QuantizeUsageBillingAmount(*p)
-		effVal := QuantizeUsageBillingAmount(*p * effectiveMultiplier)
-		basePerSec[res] = baseVal
-		effectivePerSec[res] = effVal
+	eff := make(map[string]float64, len(perSec))
+	for k, v := range perSec {
+		eff[k] = v
 	}
-	return basePerSec, effectivePerSec
+	return perSec, eff
 }
 
 // RunwayVideoQuote is a zero-charge pre-flight cost estimate returned by
@@ -301,6 +327,8 @@ type RunwayVideoQuote struct {
 	Duration                         int                `json:"duration"`
 	Ratio                            string             `json:"ratio"`
 	PricingUnit                      string             `json:"pricing_unit"`
+	PricingSource                    string             `json:"pricing_source,omitempty"`
+	USDPer100Credits                 float64            `json:"usd_per_100_credits,omitempty"`
 	BasePricePerSecondUSD            float64            `json:"base_price_per_second_usd"`
 	EffectiveMultiplier              float64            `json:"effective_multiplier"`
 	EffectivePricePerSecondUSD       float64            `json:"effective_price_per_second_usd"`
@@ -315,29 +343,32 @@ type RunwayVideoQuote struct {
 
 // RunwayVideoPricingModelItem describes one priced video model for an API key's group.
 type RunwayVideoPricingModelItem struct {
-	Model                      string             `json:"model"`
-	DisplayName                string             `json:"display_name"`
-	Provider                   string             `json:"provider"`
-	Aliases                    []string           `json:"aliases,omitempty"`
-	Resolutions                []string           `json:"resolutions"`
-	DefaultResolution          string             `json:"default_resolution"`
-	Ratios                     []string           `json:"ratios"`
-	DefaultRatio               string             `json:"default_ratio"`
-	MinDuration                int                `json:"min_duration"`
-	MaxDuration                int                `json:"max_duration"`
-	AllowedDurations           []int              `json:"allowed_durations,omitempty"`
-	DefaultDuration            int                `json:"default_duration"`
-	SupportsAudio              bool               `json:"supports_audio"`
-	BasePricesUSDPerSecond     map[string]float64 `json:"base_prices_usd_per_second"`
+	Model                       string             `json:"model"`
+	DisplayName                 string             `json:"display_name"`
+	Provider                    string             `json:"provider"`
+	Aliases                     []string           `json:"aliases,omitempty"`
+	Resolutions                 []string           `json:"resolutions"`
+	DefaultResolution           string             `json:"default_resolution"`
+	Ratios                      []string           `json:"ratios"`
+	DefaultRatio                string             `json:"default_ratio"`
+	MinDuration                 int                `json:"min_duration"`
+	MaxDuration                 int                `json:"max_duration"`
+	AllowedDurations            []int              `json:"allowed_durations,omitempty"`
+	DefaultDuration             int                `json:"default_duration"`
+	SupportsAudio               bool               `json:"supports_audio"`
+	PricingSources              map[string]string  `json:"pricing_sources,omitempty"`
+	BasePricesUSDPerSecond      map[string]float64 `json:"base_prices_usd_per_second"`
 	EffectivePricesUSDPerSecond map[string]float64 `json:"effective_prices_usd_per_second"`
-	EffectiveMultiplier        float64            `json:"effective_multiplier"`
-	DefaultDurationEstimateUSD *float64           `json:"default_duration_estimate_usd,omitempty"`
+	EffectiveMultiplier         float64            `json:"effective_multiplier"`
+	DefaultDurationEstimateUSD  *float64           `json:"default_duration_estimate_usd,omitempty"`
 }
 
 // RunwayVideoPricingCatalog is the live video rate card returned by GET /v1/videos/pricing.
 type RunwayVideoPricingCatalog struct {
 	DryRun                   bool                          `json:"dry_run"`
 	PricingUnit              string                        `json:"pricing_unit"`
+	PricingMode              string                        `json:"pricing_mode,omitempty"`
+	USDPer100Credits         float64                       `json:"usd_per_100_credits,omitempty"`
 	Formula                  string                        `json:"formula"`
 	EstimateEndpoint         string                        `json:"estimate_endpoint"`
 	GroupID                  int64                         `json:"group_id"`
@@ -349,16 +380,9 @@ type RunwayVideoPricingCatalog struct {
 	Models                   []RunwayVideoPricingModelItem `json:"models"`
 }
 
-// ResolveEffectiveVideoMultiplier returns the exact video billing multiplier for key.
-func (s *RunwayVideoService) ResolveEffectiveVideoMultiplier(ctx context.Context, key *APIKey) float64 {
-	if key == nil || key.Group == nil {
-		return 1
-	}
-	baseRate := key.Group.RateMultiplier
-	if s != nil && s.gateway != nil {
-		baseRate = s.gateway.ResolveUserGroupRateMultiplier(ctx, key.UserID, key.Group.ID, key.Group.RateMultiplier)
-	}
-	return resolveVideoRateMultiplier(key, baseRate)
+// ResolveEffectiveVideoMultiplier returns the exact Runway video billing multiplier (always 1.0 flat).
+func (s *RunwayVideoService) ResolveEffectiveVideoMultiplier(_ context.Context, _ *APIKey) float64 {
+	return 1
 }
 
 // QuoteVideoRequest computes an exact zero-charge cost estimate using the same pricing
@@ -371,24 +395,15 @@ func (s *RunwayVideoService) QuoteVideoRequest(ctx context.Context, key *APIKey,
 	if !ok {
 		return nil, infraerrors.BadRequest("RUNWAY_UNSUPPORTED", fmt.Sprintf("Unsupported Runway model: %s", req.Model))
 	}
-	var gw *OpenAIGatewayService
-	if s != nil {
-		gw = s.gateway
-	}
-	snap, err := runwayPrice(gw, ctx, key, req)
+	pricingSnap := s.ResolveGroupPricingSnapshot(ctx, key.Group)
+	charge, err := ResolveRunwayChargeWithSnapshot(key.Group, req, &pricingSnap)
 	if err != nil {
 		return nil, err
 	}
-	basePtr := LookupVideoModelPrice(key.Group.VideoModelPrices, req.Model, req.Resolution)
-	basePerSec := 0.0
-	if basePtr != nil {
-		basePerSec = QuantizeUsageBillingAmount(*basePtr)
-	}
-	effPerSec := QuantizeUsageBillingAmount(basePerSec * snap.Multiplier)
-	_, availEff := ResolveRunwayModelPricingForGroup(spec, key.Group, snap.Multiplier)
-	credits := RunwayCreditsForResolution(spec.ID, req.DurationSeconds, req.Resolution)
-	if credits < 0 {
-		credits = 0
+	availEff, _ := ResolveRunwayModelPricingWithSnapshot(spec, key.Group, &pricingSnap)
+	unit := "usd_per_credit"
+	if charge.PricingSource == "model_override" {
+		unit = "usd_per_second"
 	}
 	return &RunwayVideoQuote{
 		DryRun:                           true,
@@ -396,29 +411,31 @@ func (s *RunwayVideoService) QuoteVideoRequest(ctx context.Context, key *APIKey,
 		Model:                            spec.ID,
 		DisplayName:                      spec.DisplayName,
 		Provider:                         spec.Provider,
-		Resolution:                       req.Resolution,
-		Duration:                         req.DurationSeconds,
+		Resolution:                       charge.Resolution,
+		Duration:                         charge.DurationSeconds,
 		Ratio:                            req.Ratio,
-		PricingUnit:                      "usd_per_second",
-		BasePricePerSecondUSD:            basePerSec,
-		EffectiveMultiplier:              snap.Multiplier,
-		EffectivePricePerSecondUSD:       effPerSec,
-		EstimatedTotalCostUSD:            snap.TotalCost,
-		EstimatedActualCostUSD:           snap.ActualCost,
-		Formula:                          fmt.Sprintf("%ds * $%s/s * %gx = $%s", req.DurationSeconds, formatCompactUSD(basePerSec), snap.Multiplier, formatCompactUSD(snap.ActualCost)),
-		UpstreamCredits:                  credits,
+		PricingUnit:                      unit,
+		PricingSource:                    charge.PricingSource,
+		USDPer100Credits:                 charge.EffectiveUSDPer100Credits,
+		BasePricePerSecondUSD:            charge.BasePricePerSecondUSD,
+		EffectiveMultiplier:              1,
+		EffectivePricePerSecondUSD:       charge.EffectivePricePerSecondUSD,
+		EstimatedTotalCostUSD:            charge.TotalCost,
+		EstimatedActualCostUSD:           charge.ActualCost,
+		Formula:                          charge.Formula,
+		UpstreamCredits:                  charge.TotalCredits,
 		GroupID:                          key.Group.ID,
 		GroupName:                        key.Group.Name,
 		AvailableResolutionsUSDPerSecond: availEff,
 	}, nil
 }
 
-// ListVideoPricingForKey returns all configured video model per-second prices for key's group.
+// ListVideoPricingForKey returns all live flat-rate Runway video model prices for key's group.
 func (s *RunwayVideoService) ListVideoPricingForKey(ctx context.Context, key *APIKey) (*RunwayVideoPricingCatalog, error) {
 	if key == nil || key.Group == nil {
 		return nil, ErrRunwayPricing
 	}
-	effMult := s.ResolveEffectiveVideoMultiplier(ctx, key)
+	pricingSnap := s.ResolveGroupPricingSnapshot(ctx, key.Group)
 	specs := AllRunwayModelSpecs()
 	items := make([]RunwayVideoPricingModelItem, 0, len(specs))
 	allowlistOn := key.Group.ModelAllowlistEnabled()
@@ -426,21 +443,30 @@ func (s *RunwayVideoService) ListVideoPricingForKey(ctx context.Context, key *AP
 		if allowlistOn && !key.Group.ModelAllowlist.Allows(spec.ID) {
 			continue
 		}
-		baseMap, effMap := ResolveRunwayModelPricingForGroup(spec, key.Group, effMult)
-		if len(effMap) == 0 {
+		perSecMap, sourceMap := ResolveRunwayModelPricingWithSnapshot(spec, key.Group, &pricingSnap)
+		if len(perSecMap) == 0 {
 			continue
 		}
-		pricedRes := make([]string, 0, len(effMap))
+		baseMap := make(map[string]float64, len(perSecMap))
+		for k, v := range perSecMap {
+			baseMap[k] = v
+		}
+		pricedRes := make([]string, 0, len(perSecMap))
 		for _, res := range spec.Resolutions {
-			if _, ok := effMap[res]; ok {
+			if _, ok := perSecMap[res]; ok {
 				pricedRes = append(pricedRes, res)
 			}
 		}
 		var defaultEst *float64
-		if defBase, ok := baseMap[spec.DefaultResolution]; ok && spec.DefaultDuration > 0 {
-			total := QuantizeUsageBillingAmount(defBase * float64(spec.DefaultDuration))
-			v := QuantizeUsageBillingAmount(total * effMult)
-			defaultEst = &v
+		if spec.DefaultDuration > 0 {
+			if charge, err := ResolveRunwayChargeWithSnapshot(key.Group, RunwayCreateRequest{
+				Model:           spec.ID,
+				Resolution:      spec.DefaultResolution,
+				DurationSeconds: spec.DefaultDuration,
+			}, &pricingSnap); err == nil {
+				v := charge.ActualCost
+				defaultEst = &v
+			}
 		}
 		items = append(items, RunwayVideoPricingModelItem{
 			Model:                       spec.ID,
@@ -456,23 +482,26 @@ func (s *RunwayVideoService) ListVideoPricingForKey(ctx context.Context, key *AP
 			AllowedDurations:            append([]int(nil), spec.AllowedDurations...),
 			DefaultDuration:             spec.DefaultDuration,
 			SupportsAudio:               spec.SupportsAudio,
+			PricingSources:              sourceMap,
 			BasePricesUSDPerSecond:      baseMap,
-			EffectivePricesUSDPerSecond: effMap,
-			EffectiveMultiplier:         effMult,
+			EffectivePricesUSDPerSecond: perSecMap,
+			EffectiveMultiplier:         1,
 			DefaultDurationEstimateUSD:  defaultEst,
 		})
 	}
 	return &RunwayVideoPricingCatalog{
 		DryRun:                   true,
 		PricingUnit:              "usd_per_second",
-		Formula:                  "duration_seconds * effective_price_per_second_usd",
+		PricingMode:              pricingSnap.EffectiveMode,
+		USDPer100Credits:         pricingSnap.EffectiveUSDPer100Credits,
+		Formula:                  "credits * usd_per_100_credits / 100 (or per-model override * duration_seconds)",
 		EstimateEndpoint:         "/v1/videos/estimate",
 		GroupID:                  key.Group.ID,
 		GroupName:                key.Group.Name,
 		GroupPlatform:            key.Group.Platform,
-		RateMultiplier:           key.Group.RateMultiplier,
-		EffectiveVideoMultiplier: effMult,
-		VideoRateIndependent:     key.Group.VideoRateIndependent,
+		RateMultiplier:           1,
+		EffectiveVideoMultiplier: 1,
+		VideoRateIndependent:     true,
 		Models:                   items,
 	}, nil
 }
@@ -634,7 +663,7 @@ func (s *RunwayVideoService) Create(ctx context.Context, key *APIKey, body []byt
 	if !errors.Is(err, ErrRunwayTaskNotFound) {
 		return nil, err
 	}
-	price, err := runwayPrice(s.gateway, ctx, key, req)
+	price, err := s.priceRequest(ctx, key, req)
 	if err != nil {
 		return nil, err
 	}
