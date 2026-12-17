@@ -309,3 +309,101 @@ func TestGatewayHandlerKeyBillingInfoSharesBillingResolverCacheByPlatform(t *tes
 		})
 	}
 }
+
+type stubDynamicEffectiveProvider struct {
+	effective map[int64]float64
+	vipFloor  map[int64]float64
+}
+
+func (p *stubDynamicEffectiveProvider) VIPFloorForGroup(groupID int64) float64 {
+	return p.vipFloor[groupID]
+}
+
+func (p *stubDynamicEffectiveProvider) EffectiveRateForGroup(groupID int64, displayRate float64) float64 {
+	if v, ok := p.effective[groupID]; ok && v > displayRate {
+		return v
+	}
+	return displayRate
+}
+
+func TestGatewayHandlerKeyBillingInfoHidesDynamicRateAndVIPFloor(t *testing.T) {
+	groupID := int64(7)
+	provider := &stubDynamicEffectiveProvider{
+		effective: map[int64]float64{groupID: 0.25},
+		vipFloor:  map[int64]float64{groupID: 0.18},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		platform string
+	}{
+		{name: "openai", platform: service.PlatformOpenAI},
+		{name: "anthropic", platform: service.PlatformAnthropic},
+	} {
+		t.Run(tc.name+"_normal_user", func(t *testing.T) {
+			repo := &keyBillingUserGroupRateRepo{}
+			gw := newKeyBillingGatewayService(repo)
+			ogw := newKeyBillingOpenAIGatewayService(repo)
+			gw.SetDynamicVIPFloorProvider(provider)
+			ogw.SetDynamicVIPFloorProvider(provider)
+			h := &GatewayHandler{gatewayService: gw, openAIGatewayService: ogw}
+			apiKey := &service.APIKey{
+				UserID:  21,
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: tc.platform, RateMultiplier: 0.10},
+			}
+
+			// Billing path uses dynamic effective rate (0.25)
+			if tc.platform == service.PlatformOpenAI {
+				require.Equal(t, 0.25, ogw.ResolveUserGroupRateMultiplier(context.Background(), 21, groupID, 0.10))
+			} else {
+				require.Equal(t, 0.25, gw.ResolveUserGroupRateMultiplier(context.Background(), 21, groupID, 0.10))
+			}
+
+			// User-facing /v1/sub2api/billing MUST return static display rate 0.10, never leaking 0.25
+			c, w := newKeyBillingContext(apiKey)
+			h.KeyBillingInfo(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var got keyBillingInfoResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+			require.Equal(t, 0.10, got.GroupRateMultiplier)
+			require.Nil(t, got.UserRateMultiplier)
+			require.Equal(t, 0.10, got.ResolvedRateMultiplier)
+			require.Equal(t, 0.10, got.EffectiveRateMultiplier)
+		})
+
+		t.Run(tc.name+"_vip_user", func(t *testing.T) {
+			vipRate := 0.12
+			repo := &keyBillingUserGroupRateRepo{rate: &vipRate}
+			gw := newKeyBillingGatewayService(repo)
+			ogw := newKeyBillingOpenAIGatewayService(repo)
+			gw.SetDynamicVIPFloorProvider(provider)
+			ogw.SetDynamicVIPFloorProvider(provider)
+			h := &GatewayHandler{gatewayService: gw, openAIGatewayService: ogw}
+			apiKey := &service.APIKey{
+				UserID:  22,
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: tc.platform, RateMultiplier: 0.10},
+			}
+
+			// Billing path enforces VIP floor (0.18)
+			if tc.platform == service.PlatformOpenAI {
+				require.Equal(t, 0.18, ogw.ResolveUserGroupRateMultiplier(context.Background(), 22, groupID, 0.10))
+			} else {
+				require.Equal(t, 0.18, gw.ResolveUserGroupRateMultiplier(context.Background(), 22, groupID, 0.10))
+			}
+
+			// User-facing /v1/sub2api/billing MUST return configured VIP display rate 0.12, never leaking floor 0.18
+			c, w := newKeyBillingContext(apiKey)
+			h.KeyBillingInfo(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var got keyBillingInfoResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+			require.Equal(t, 0.10, got.GroupRateMultiplier)
+			require.NotNil(t, got.UserRateMultiplier)
+			require.Equal(t, 0.12, *got.UserRateMultiplier)
+			require.Equal(t, 0.12, got.ResolvedRateMultiplier)
+			require.Equal(t, 0.12, got.EffectiveRateMultiplier)
+		})
+	}
+}

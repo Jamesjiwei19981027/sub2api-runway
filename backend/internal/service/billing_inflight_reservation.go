@@ -495,8 +495,12 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 	}
 	if apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
 		rate = apiKey.Group.RateMultiplier
-		if d.userGroupRate != nil && apiKey.User != nil {
-			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
+		if d.userGroupRate != nil {
+			var userID int64
+			if apiKey.User != nil {
+				userID = apiKey.User.ID
+			}
+			rate = d.userGroupRate(ctx, userID, *apiKey.GroupID, rate)
 		}
 	}
 	return computePeakAwareMultipliers(apiKey, rate, timezone.Now())

@@ -67,7 +67,7 @@
           <input
             v-model.number="form.step"
             type="number"
-            step="0.001"
+            step="any"
             min="0.0001"
             max="1"
             class="input"
@@ -80,7 +80,7 @@
           <input
             v-model.number="form.markup_multiplier"
             type="number"
-            step="0.05"
+            step="any"
             min="1"
             max="10"
             class="input"
@@ -94,7 +94,7 @@
           <input
             v-model.number="form.vip_min_markup"
             type="number"
-            step="0.05"
+            step="any"
             min="0"
             max="10"
             class="input"
@@ -106,7 +106,7 @@
           <input
             v-model.number="form.min_rate"
             type="number"
-            step="0.01"
+            step="any"
             min="0.0001"
             max="100"
             class="input"
@@ -117,7 +117,7 @@
           <input
             v-model.number="form.max_rate"
             type="number"
-            step="0.01"
+            step="any"
             min="0.0001"
             max="100"
             class="input"
@@ -128,7 +128,7 @@
           <input
             v-model.number="form.min_change_percent"
             type="number"
-            step="0.5"
+            step="any"
             min="0"
             max="100"
             class="input"
@@ -169,6 +169,22 @@
         <span>{{ t('admin.groups.dynamicRate.autoEnableProbes') }}</span>
       </label>
 
+      <!-- Decoupled Display vs Live Dynamic Billing Summary -->
+      <div class="grid grid-cols-2 gap-2 rounded-md border border-sky-200/70 bg-white p-2.5 text-xs dark:border-sky-800/50 dark:bg-dark-800/80">
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.groups.dynamicRate.previewDisplayRate') }}</div>
+          <div class="mt-0.5 font-mono text-sm font-semibold text-gray-800 dark:text-gray-100" data-testid="dynamic-rate-display-value">
+            {{ effectiveDisplayRate > 0 ? `${formatMultiplier(effectiveDisplayRate)}x` : '-' }}
+          </div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.groups.dynamicRate.previewCurrentBilling') }}</div>
+          <div class="mt-0.5 font-mono text-sm font-semibold text-sky-600 dark:text-sky-400" data-testid="dynamic-rate-current-billing">
+            {{ currentBillingRate > 0 ? `${formatMultiplier(currentBillingRate)}x` : '-' }}
+          </div>
+        </div>
+      </div>
+
       <!-- Live Formula Preview -->
       <div class="grid grid-cols-2 gap-2 rounded-md bg-white/80 p-2.5 text-xs dark:bg-dark-800/70 sm:grid-cols-4">
         <div>
@@ -179,7 +195,7 @@
         </div>
         <div>
           <div class="text-gray-500 dark:text-gray-400">{{ t('admin.groups.dynamicRate.previewTarget') }}</div>
-          <div class="mt-0.5 font-mono text-sm font-semibold text-sky-600 dark:text-sky-400">
+          <div class="mt-0.5 font-mono text-sm font-semibold text-sky-600 dark:text-sky-400" data-testid="dynamic-rate-preview-target">
             {{ computedTargetRate > 0 ? `${formatMultiplier(computedTargetRate)}x` : '-' }}
           </div>
         </div>
@@ -270,6 +286,7 @@ const props = defineProps<{
   groupId: number | null
   subscriptionType?: string
   peakRateEnabled?: boolean
+  displayRate?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -321,12 +338,37 @@ const roundUpStep = (value: number, step: number) => {
   return Math.round(units * s * 10000) / 10000
 }
 
+const effectiveDisplayRate = computed(() => {
+  if (props.displayRate !== undefined && props.displayRate !== null) {
+    const propVal = Number(props.displayRate)
+    if (Number.isFinite(propVal) && propVal >= 0) return Math.round(propVal * 10000) / 10000
+  }
+  const serverVal = Number(detail.value?.group_rate_multiplier)
+  return Number.isFinite(serverVal) && serverVal >= 0 ? Math.round(serverVal * 10000) / 10000 : 0
+})
+
+const currentBillingRate = computed(() => {
+  const display = effectiveDisplayRate.value
+  const stateRate = Number(detail.value?.state?.current_rate)
+  if (!form.enabled || !Number.isFinite(stateRate) || stateRate <= 0) {
+    return display
+  }
+  return Math.max(display, Math.round(stateRate * 10000) / 10000)
+})
+
 const computedTargetRate = computed(() => {
   const refRate = previewUpstreamRef.value
   if (refRate <= 0) return 0
+  const floor = Math.max(form.min_rate || 0.0001, effectiveDisplayRate.value)
   const stepped = roundUpStep(refRate * (form.markup_multiplier || 1), form.step)
-  const clamped = Math.min(form.max_rate || stepped, Math.max(form.min_rate || 0.0001, stepped))
-  return Math.round(clamped * 10000) / 10000
+  let target = stepped
+  if (form.max_rate > 0 && target > form.max_rate) {
+    target = form.max_rate
+  }
+  if (target < floor) {
+    target = floor
+  }
+  return Math.round(target * 10000) / 10000
 })
 
 const computedVipFloorRate = computed(() => {

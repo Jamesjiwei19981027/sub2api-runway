@@ -56,6 +56,15 @@ type GroupDynamicVIPFloorProvider interface {
 	VIPFloorForGroup(groupID int64) float64
 }
 
+// GroupDynamicEffectiveRateProvider extends GroupDynamicVIPFloorProvider with
+// live decoupled effective billing rate lookup. The group's stored RateMultiplier
+// remains the static display rate (and lower-bound floor), while dynamic cost
+// following adjusts only the internal billing rate without mutating the group row.
+type GroupDynamicEffectiveRateProvider interface {
+	GroupDynamicVIPFloorProvider
+	EffectiveRateForGroup(groupID int64, displayRate float64) float64
+}
+
 // GroupDynamicRateConfig defines the admin-configured, transparent cost-following
 // pricing policy for a single group.
 type GroupDynamicRateConfig struct {
@@ -261,21 +270,34 @@ func roundUpToStep(value, step float64) float64 {
 	return roundFloat4(ceiled * step)
 }
 
-// ComputeGroupDynamicRateTarget computes the public selling multiplier and the
+// ComputeGroupDynamicRateTarget computes the dynamic billing multiplier and the
 // VIP/user-specific protective floor multiplier from an upstream reference rate.
 // Both values are guaranteed finite, bounded by [MinRate, MaxRate] / [0, targetRate].
 func ComputeGroupDynamicRateTarget(cfg GroupDynamicRateConfig, upstreamRef float64) (targetRate float64, vipFloorRate float64) {
+	return ComputeGroupDynamicRateTargetWithFloor(cfg, upstreamRef, 0)
+}
+
+// ComputeGroupDynamicRateTargetWithFloor computes the decoupled dynamic billing
+// multiplier using max(cfg.MinRate, displayRate) as the non-decreasing floor:
+// when upstream is cheap, billing stays at displayRate (the group's static rate
+// box); when upstream rises above displayRate, billing floats up up to MaxRate
+// and falls back down to displayRate when upstream cools down.
+func ComputeGroupDynamicRateTargetWithFloor(cfg GroupDynamicRateConfig, upstreamRef float64, displayRate float64) (targetRate float64, vipFloorRate float64) {
 	if upstreamRef <= 0 || math.IsNaN(upstreamRef) || math.IsInf(upstreamRef, 0) {
 		return 0, 0
+	}
+	floor := cfg.MinRate
+	if !math.IsNaN(displayRate) && !math.IsInf(displayRate, 0) && displayRate > floor {
+		floor = roundFloat4(displayRate)
 	}
 	rawTarget := upstreamRef * cfg.MarkupMultiplier
 	steppedTarget := roundUpToStep(rawTarget, cfg.Step)
 	targetRate = steppedTarget
-	if targetRate < cfg.MinRate {
-		targetRate = cfg.MinRate
-	}
-	if targetRate > cfg.MaxRate {
+	if cfg.MaxRate > 0 && targetRate > cfg.MaxRate {
 		targetRate = cfg.MaxRate
+	}
+	if targetRate < floor {
+		targetRate = floor
 	}
 	targetRate = roundFloat4(targetRate)
 
@@ -286,7 +308,7 @@ func ComputeGroupDynamicRateTarget(cfg GroupDynamicRateConfig, upstreamRef float
 		if vipFloorRate > targetRate {
 			vipFloorRate = targetRate
 		}
-		if vipFloorRate > cfg.MaxRate {
+		if cfg.MaxRate > 0 && cfg.MaxRate >= floor && vipFloorRate > cfg.MaxRate {
 			vipFloorRate = cfg.MaxRate
 		}
 		vipFloorRate = roundFloat4(vipFloorRate)
@@ -372,9 +394,7 @@ func ProvideGroupDynamicRateService(
 	if openAIGatewayService != nil {
 		openAIGatewayService.SetDynamicVIPFloorProvider(svc)
 	}
-	if apiKeyService != nil {
-		apiKeyService.SetDynamicVIPFloorProvider(svc)
-	}
+	_ = apiKeyService // User-facing rate APIs stay bound to static display rates; only gateway billing applies dynamic adjustments.
 	if probeService != nil {
 		probeService.SetOnAccountRateUpdated(func(ctx context.Context, accountID int64) {
 			svc.EvaluateForAccount(ctx, accountID)
@@ -396,6 +416,11 @@ func (s *GroupDynamicRateService) Start() {
 	s.started = true
 	s.wg.Add(1)
 	s.mu.Unlock()
+	// Warm in-memory cache synchronously before returning so request #1 immediately
+	// enforces decoupled dynamic billing rates and VIP floor protection with zero cold-start gap.
+	loadCtx, cancel := context.WithTimeout(s.parentCtx, 5*time.Second)
+	_ = s.ensureLoaded(loadCtx)
+	cancel()
 	go s.runLoop()
 }
 
@@ -480,11 +505,33 @@ func (s *GroupDynamicRateService) tryAcquireLeaderLock(ctx context.Context, key 
 	return func() {}, true, nil
 }
 
+// EffectiveRateForGroup returns the live internal billing multiplier for groupID
+// when dynamic cost following is enabled, floored at displayRate (the group's
+// static rate_multiplier box). When dynamic following is disabled or uncalibrated,
+// displayRate is returned unchanged.
+func (s *GroupDynamicRateService) EffectiveRateForGroup(groupID int64, displayRate float64) float64 {
+	if s == nil || groupID <= 0 {
+		return displayRate
+	}
+	s.mu.RLock()
+	entry := s.entries[groupID]
+	if entry == nil || !entry.Config.Enabled {
+		s.mu.RUnlock()
+		return displayRate
+	}
+	currentRate := entry.State.CurrentRate
+	s.mu.RUnlock()
+	if currentRate <= 0 || math.IsNaN(currentRate) || math.IsInf(currentRate, 0) {
+		return displayRate
+	}
+	if !math.IsNaN(displayRate) && !math.IsInf(displayRate, 0) && displayRate > 0 && currentRate < displayRate {
+		return displayRate
+	}
+	return currentRate
+}
+
 // VIPFloorForGroup returns the active VIP protective multiplier floor for groupID
 // (0 when dynamic cost-follow or VIP floor protection is inactive).
-// The returned floor is always capped by the group's live public rate so user-facing
-// rate endpoints (/api/v1/groups/rates) and billing stay 100% consistent even during
-// pending confirm/cooldown windows.
 func (s *GroupDynamicRateService) VIPFloorForGroup(groupID int64) float64 {
 	if s == nil || groupID <= 0 {
 		return 0
@@ -507,36 +554,29 @@ func (s *GroupDynamicRateService) VIPFloorForGroup(groupID int64) float64 {
 	return floor
 }
 
-// GetPublicDynamicRates returns the public, user-safe dynamic rate metadata for
-// all enabled groups (never exposes upstream cost ratios).
-func (s *GroupDynamicRateService) GetPublicDynamicRates(ctx context.Context) (map[int64]PublicGroupDynamicRate, error) {
-	if s == nil {
-		return map[int64]PublicGroupDynamicRate{}, nil
+// GetPublicDynamicRates is intentionally empty because dynamic rate adjustments
+// are admin-only and decoupled from user-facing static display multipliers.
+func (s *GroupDynamicRateService) GetPublicDynamicRates(_ context.Context) (map[int64]PublicGroupDynamicRate, error) {
+	return map[int64]PublicGroupDynamicRate{}, nil
+}
+
+// ShouldRedactUserUsageRate reports whether usage logs belonging to groupID must
+// hide their internal RateMultiplier field on non-admin user endpoints so dynamic
+// billing multipliers (past or present) are never exposed to regular users.
+func (s *GroupDynamicRateService) ShouldRedactUserUsageRate(ctx context.Context, groupID int64) bool {
+	if s == nil || groupID <= 0 {
+		return false
 	}
-	if err := s.ensureLoaded(ctx); err != nil {
-		return nil, err
-	}
+	_ = s.ensureLoaded(ctx)
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make(map[int64]PublicGroupDynamicRate, len(s.entries))
-	for groupID, entry := range s.entries {
-		if entry == nil || !entry.Config.Enabled {
-			continue
-		}
-		vipFloor := entry.State.VIPFloorRate
-		if entry.State.CurrentRate > 0 && vipFloor > entry.State.CurrentRate {
-			vipFloor = entry.State.CurrentRate
-		}
-		out[groupID] = PublicGroupDynamicRate{
-			Enabled:        true,
-			CurrentRate:    entry.State.CurrentRate,
-			MinRate:        entry.Config.MinRate,
-			MaxRate:        entry.Config.MaxRate,
-			VIPFloorRate:   vipFloor,
-			LastAdjustedAt: cloneTimePtr(entry.State.LastAdjustedAt),
-		}
+	entry := s.entries[groupID]
+	if entry == nil {
+		s.mu.RUnlock()
+		return false
 	}
-	return out, nil
+	redact := entry.Config.Enabled || entry.State.LastAdjustedAt != nil || len(entry.State.RecentEvents) > 0
+	s.mu.RUnlock()
+	return redact
 }
 
 // ListEntries returns all configured dynamic-rate entries for admin overview.
@@ -577,7 +617,7 @@ func (s *GroupDynamicRateService) GetGroupDetail(ctx context.Context, groupID in
 	if existing != nil {
 		cfg = existing.Config
 		state = existing.State
-		if state.CurrentRate <= 0 {
+		if !cfg.Enabled || state.CurrentRate <= 0 || state.CurrentRate < group.RateMultiplier {
 			state.CurrentRate = group.RateMultiplier
 		}
 	}
@@ -587,7 +627,7 @@ func (s *GroupDynamicRateService) GetGroupDetail(ctx context.Context, groupID in
 	if err != nil {
 		return nil, err
 	}
-	previewTarget, previewVIP := ComputeGroupDynamicRateTarget(cfg, refRate)
+	previewTarget, previewVIP := ComputeGroupDynamicRateTargetWithFloor(cfg, refRate, group.RateMultiplier)
 	return &GroupDynamicRateDetail{
 		GroupID:               group.ID,
 		GroupName:             group.Name,
@@ -642,11 +682,13 @@ func (s *GroupDynamicRateService) SaveGroupConfig(
 		s.entries[groupID] = entry
 	}
 	entry.Config = cfg
-	entry.State.CurrentRate = group.RateMultiplier
 	if !cfg.Enabled {
+		entry.State.CurrentRate = group.RateMultiplier
 		entry.State.VIPFloorRate = 0
 		entry.State.PendingTargetRate = 0
 		entry.State.PendingConfirmCount = 0
+	} else if entry.State.CurrentRate <= 0 || entry.State.CurrentRate < group.RateMultiplier {
+		entry.State.CurrentRate = group.RateMultiplier
 	}
 	snapshotMap := s.cloneAllLocked()
 	s.mu.Unlock()
@@ -693,6 +735,36 @@ func (s *GroupDynamicRateService) SyncGroupNow(ctx context.Context, groupID int6
 		return nil, err
 	}
 	return s.GetGroupDetail(ctx, groupID)
+}
+
+// OnGroupDisplayRateUpdated re-evaluates an enabled dynamic-rate group immediately
+// after an admin manually edits its static display rate (group.RateMultiplier),
+// keeping the live billing rate aligned with the updated floor without mutating
+// group.RateMultiplier.
+func (s *GroupDynamicRateService) OnGroupDisplayRateUpdated(ctx context.Context, groupID int64) {
+	if s == nil || groupID <= 0 || s.groupRepo == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	evalCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s.evalMu.Lock()
+	defer s.evalMu.Unlock()
+	if err := s.reloadFromStore(evalCtx); err != nil {
+		return
+	}
+	s.mu.RLock()
+	entry := s.entries[groupID]
+	enabled := entry != nil && entry.Config.Enabled
+	s.mu.RUnlock()
+	if !enabled {
+		return
+	}
+	if err := s.evaluateGroupLocked(evalCtx, groupID, "group_update", true); err != nil {
+		slog.Warn("group_dynamic_rate_group_update_eval_failed", "group_id", groupID, "error", err)
+	}
 }
 
 // EvaluateForAccount immediately re-evaluates all enabled dynamic-rate groups
@@ -798,32 +870,44 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		return err
 	}
 
+	displayRate := roundFloat4(group.RateMultiplier)
+	oldEffectiveRate := roundFloat4(entry.State.CurrentRate)
+	if oldEffectiveRate <= 0 {
+		oldEffectiveRate = displayRate
+	}
+
 	entry.State.LastEvaluatedAt = &now
 	entry.State.LastUpstreamRefRate = refRate
 	entry.State.LastUpstreamAccountCount = activeCount
-	entry.State.CurrentRate = group.RateMultiplier
 
 	if activeCount == 0 || refRate <= 0 {
+		if displayRate > 0 && oldEffectiveRate < displayRate {
+			entry.State.CurrentRate = displayRate
+			entry.State.LastAdjustedAt = &now
+			entry.State.LastAdjustmentReason = fmt.Sprintf("display_floor_raised: %.4f -> %.4f (no active upstream samples)", oldEffectiveRate, displayRate)
+		} else {
+			entry.State.CurrentRate = oldEffectiveRate
+		}
 		entry.State.PendingTargetRate = 0
 		entry.State.PendingConfirmCount = 0
 		return s.saveEntryLocked(ctx, entry)
 	}
+	entry.State.CurrentRate = oldEffectiveRate
 
-	targetRate, vipFloor := ComputeGroupDynamicRateTarget(entry.Config, refRate)
+	targetRate, vipFloor := ComputeGroupDynamicRateTargetWithFloor(entry.Config, refRate, displayRate)
 	if targetRate <= 0 {
 		return s.saveEntryLocked(ctx, entry)
 	}
 
-	oldGroupRate := roundFloat4(group.RateMultiplier)
 	oldVIPFloor := roundFloat4(entry.State.VIPFloorRate)
 
-	groupRateChanged := !equalBillingMultiplier(oldGroupRate, targetRate)
+	groupRateChanged := !equalBillingMultiplier(oldEffectiveRate, targetRate)
 	vipFloorChanged := !equalBillingMultiplier(oldVIPFloor, vipFloor)
 
 	if !groupRateChanged {
 		entry.State.PendingTargetRate = 0
 		entry.State.PendingConfirmCount = 0
-		// Even when public group rate stays at min_rate, always refresh VIP protective floor immediately!
+		// Even when dynamic billing rate stays at the display/min floor, always refresh VIP protective floor immediately!
 		if vipFloorChanged {
 			entry.State.VIPFloorRate = vipFloor
 			entry.State.LastAdjustmentReason = fmt.Sprintf("vip_floor_updated: %.4f -> %.4f (upstream=%.4f)", oldVIPFloor, vipFloor, refRate)
@@ -832,8 +916,8 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 	}
 
 	// Relative change threshold check (bypassed on manual force sync).
-	if !force && entry.Config.MinChangePercent > 0 && oldGroupRate > 0 {
-		relPct := math.Abs(targetRate-oldGroupRate) / oldGroupRate * 100.0
+	if !force && entry.Config.MinChangePercent > 0 && oldEffectiveRate > 0 {
+		relPct := math.Abs(targetRate-oldEffectiveRate) / oldEffectiveRate * 100.0
 		if relPct+1e-9 < entry.Config.MinChangePercent {
 			entry.State.PendingTargetRate = 0
 			entry.State.PendingConfirmCount = 0
@@ -860,8 +944,8 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 	// Consecutive confirmation cycles check (bypassed on manual force sync).
 	if !force && entry.Config.ConfirmCycles > 1 {
 		sameDirection := entry.State.PendingConfirmCount > 0 &&
-			((entry.State.PendingTargetRate > oldGroupRate && targetRate > oldGroupRate) ||
-				(entry.State.PendingTargetRate < oldGroupRate && targetRate < oldGroupRate))
+			((entry.State.PendingTargetRate > oldEffectiveRate && targetRate > oldEffectiveRate) ||
+				(entry.State.PendingTargetRate < oldEffectiveRate && targetRate < oldEffectiveRate))
 		if sameDirection {
 			entry.State.PendingConfirmCount++
 		} else {
@@ -876,29 +960,10 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		}
 	}
 
-	// Re-read the latest group row right before writing so concurrent admin edits
-	// to unrelated fields (description, allowlist, video pricing, etc.) are never clobbered.
-	freshGroup, freshErr := s.groupRepo.GetByID(ctx, groupID)
-	if freshErr != nil {
-		if errors.Is(freshErr, ErrGroupNotFound) {
-			return nil
-		}
-		return freshErr
-	}
-	if !freshGroup.IsActive() || freshGroup.IsSubscriptionType() {
-		return nil
-	}
-	freshGroup.RateMultiplier = targetRate
-	if err := s.groupRepo.Update(ctx, freshGroup); err != nil {
-		return err
-	}
-	group = freshGroup
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
-	}
-
-	reason := fmt.Sprintf("upstream_%s=%.4f -> rate %.4f -> %.4f (vip_floor %.4f)",
-		entry.Config.UpstreamAggregation, refRate, oldGroupRate, targetRate, vipFloor)
+	// Dynamic billing rate is intentionally decoupled from group.RateMultiplier:
+	// never overwrite the group's static display rate box in the groups table.
+	reason := fmt.Sprintf("upstream_%s=%.4f -> billing_rate %.4f -> %.4f (display %.4f, vip_floor %.4f)",
+		entry.Config.UpstreamAggregation, refRate, oldEffectiveRate, targetRate, displayRate, vipFloor)
 	entry.State.CurrentRate = targetRate
 	entry.State.VIPFloorRate = vipFloor
 	entry.State.PendingTargetRate = 0
@@ -907,7 +972,7 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 	entry.State.LastAdjustmentReason = reason
 	entry.State.RecentEvents = append([]GroupDynamicRateEvent{{
 		Timestamp:       now,
-		OldRate:         oldGroupRate,
+		OldRate:         oldEffectiveRate,
 		NewRate:         targetRate,
 		OldVIPFloor:     oldVIPFloor,
 		NewVIPFloor:     vipFloor,
@@ -924,7 +989,8 @@ func (s *GroupDynamicRateService) evaluateGroupLocked(ctx context.Context, group
 		"group_id", groupID,
 		"group_name", group.Name,
 		"trigger", trigger,
-		"old_rate", oldGroupRate,
+		"display_rate", displayRate,
+		"old_rate", oldEffectiveRate,
 		"new_rate", targetRate,
 		"vip_floor_rate", vipFloor,
 		"upstream_ref_rate", refRate,

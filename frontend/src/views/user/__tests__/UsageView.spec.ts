@@ -160,7 +160,7 @@ function mountUsageView() {
         DateRangePicker: true,
         Icon: true,
         UsageStatsCards: chartStub,
-        UsageTable: { ...chartStub, props: ['columns'] },
+        UsageTable: { ...chartStub, props: ['columns', 'showRateMultiplier'] },
         UserErrorRequestsTable: chartStub,
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
@@ -618,6 +618,41 @@ describe('user UsageView', () => {
     expect(csvContent).toContain('Image')
     expect(csvContent).not.toContain(',Token,0,0,0,0,')
 
+    window.URL.createObjectURL = originalCreateObjectURL
+    window.URL.revokeObjectURL = originalRevokeObjectURL
+    vi.unstubAllGlobals()
+    clickSpy.mockRestore()
+  })
+
+  it('hides rate multiplier in UsageTable tooltip and blanks redacted dynamic-group rate in CSV export', async () => {
+    query.mockResolvedValue({
+      items: [{ ...usageLog, rate_multiplier: 0, total_cost: 0.1, actual_cost: 0.012 }],
+      total: 1,
+      pages: 1,
+    })
+    const wrapper = mountUsageView()
+    await flushPromises()
+
+    expect(wrapper.findComponent(UsageTable).props('showRateMultiplier')).toBe(false)
+
+    let csvContent = ''
+    const OriginalBlob = globalThis.Blob
+    class CaptureBlob extends OriginalBlob {
+      constructor(parts: BlobPart[], options?: BlobPropertyBag) {
+        super(parts, options)
+        csvContent = parts.map((part) => String(part)).join('')
+      }
+    }
+    vi.stubGlobal('Blob', CaptureBlob)
+    const originalCreateObjectURL = window.URL.createObjectURL
+    const originalRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:redacted-rate') as typeof window.URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    await (wrapper.vm as any).exportToCSV()
+
+    expect(csvContent).toContain(',4,,0.01200000,0.10000000,12,345')
     window.URL.createObjectURL = originalCreateObjectURL
     window.URL.revokeObjectURL = originalRevokeObjectURL
     vi.unstubAllGlobals()

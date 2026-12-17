@@ -1136,8 +1136,8 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	return allowed, user.RestrictPublicGroups, nil
 }
 
-// GetUserGroupRates 获取用户的专属分组倍率配置（如分组启用动态成本保护且
-// 触发 VIP 保底线，则实时返回抬升后的有效倍率，保证前端展示与实际扣费一致）。
+// GetUserGroupRates 获取用户的专属分组倍率配置（返回静态配置的专属倍率；
+// 动态成本跟随与 VIP 保底线仅在网关实时计费时内部生效，不对普通用户界面暴露）。
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
 	if s.userGroupRateRepo == nil {
@@ -1146,17 +1146,6 @@ func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (ma
 	rates, err := s.userGroupRateRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user group rates: %w", err)
-	}
-	if s.dynamicVIPFloorProvider != nil && len(rates) > 0 {
-		for groupID, userRate := range rates {
-			if userRate <= 0 {
-				continue
-			}
-			floor := s.dynamicVIPFloorProvider.VIPFloorForGroup(groupID)
-			if floor > 0 && userRate < floor {
-				rates[groupID] = floor
-			}
-		}
 	}
 	return rates, nil
 }

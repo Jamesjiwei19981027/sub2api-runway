@@ -225,6 +225,7 @@ func ProvideHandlers(
 	runwayAutoPricing *service.RunwayAutoPricingService,
 ) *Handlers {
 	apiKeyHandler.SetGroupDynamicRateService(groupDynamicRate)
+	usageHandler.SetGroupDynamicRateService(groupDynamicRate)
 	if modelPlazaHandler != nil && modelPlazaHandler.plazaService != nil {
 		modelPlazaHandler.plazaService.SetRunwayAutoPricingService(runwayAutoPricing)
 	}

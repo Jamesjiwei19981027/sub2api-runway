@@ -46,10 +46,31 @@ type userGroupStat struct {
 
 // UsageHandler handles usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	opsService     *service.OpsService
-	settingService *service.SettingService
+	usageService       *service.UsageService
+	apiKeyService      *service.APIKeyService
+	opsService         *service.OpsService
+	settingService     *service.SettingService
+	dynamicRateService *service.GroupDynamicRateService
+}
+
+// SetGroupDynamicRateService attaches the dynamic-rate service so non-admin usage
+// responses never expose internal dynamic billing multipliers for dynamic-rate groups.
+func (h *UsageHandler) SetGroupDynamicRateService(svc *service.GroupDynamicRateService) {
+	if h == nil {
+		return
+	}
+	h.dynamicRateService = svc
+}
+
+func (h *UsageHandler) redactUserUsageLog(c *gin.Context, record *service.UsageLog) *dto.UsageLog {
+	out := dto.UsageLogFromService(record).Localized(c.GetHeader("Accept-Language"))
+	if out == nil || record == nil || record.GroupID == nil || h.dynamicRateService == nil {
+		return out
+	}
+	if h.dynamicRateService.ShouldRedactUserUsageRate(c.Request.Context(), *record.GroupID) {
+		out.RateMultiplier = 0
+	}
+	return out
 }
 
 // NewUsageHandler creates a new UsageHandler
@@ -254,7 +275,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
-		out = append(out, *dto.UsageLogFromService(&records[i]).Localized(c.GetHeader("Accept-Language")))
+		out = append(out, *h.redactUserUsageLog(c, &records[i]))
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -400,7 +421,7 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.UsageLogFromService(record).Localized(c.GetHeader("Accept-Language")))
+	response.Success(c, h.redactUserUsageLog(c, record))
 }
 
 // Stats handles getting usage statistics

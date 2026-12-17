@@ -367,21 +367,12 @@ func (h *APIKeyHandler) GetUserGroupRates(c *gin.Context) {
 	response.Success(c, rates)
 }
 
-// GetDynamicGroupRates 获取各启用了动态成本跟随的分组公开浮动倍率区间与实时状态
+// GetDynamicGroupRates 保留兼容路由但不再向普通用户暴露内部动态倍率调整状态（仅管理员可见）。
 // GET /api/v1/groups/dynamic-rates
 func (h *APIKeyHandler) GetDynamicGroupRates(c *gin.Context) {
 	if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if h.dynamicRateService == nil {
-		response.Success(c, map[int64]service.PublicGroupDynamicRate{})
-		return
-	}
-	rates, err := h.dynamicRateService.GetPublicDynamicRates(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Success(c, rates)
+	response.Success(c, map[int64]service.PublicGroupDynamicRate{})
 }

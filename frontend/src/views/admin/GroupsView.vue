@@ -361,22 +361,30 @@
               </template>
               <span v-else class="text-xs text-emerald-600 dark:text-emerald-400">自动定价</span>
             </div>
-            <div v-else class="inline-flex items-center gap-1.5">
+            <div v-else class="inline-flex flex-wrap items-center gap-1.5">
               <span class="text-sm text-gray-700 dark:text-gray-300"
                 >{{ value }}x</span
               >
               <span
                 v-if="dynamicRatesMap[row.id]?.config?.enabled"
-                class="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                data-testid="group-dynamic-billing-badge"
+                class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                :class="
+                  effectiveDynamicBillingRate(row) > (Number(row.rate_multiplier) || 0)
+                    ? 'bg-sky-100 text-sky-700 ring-1 ring-sky-300/70 dark:bg-sky-900/40 dark:text-sky-300 dark:ring-sky-700/60'
+                    : 'bg-sky-50 text-sky-700 dark:bg-sky-900/25 dark:text-sky-300'
+                "
                 :title="
                   t('admin.groups.dynamicRate.badgeTooltip', {
-                    min: dynamicRatesMap[row.id]?.config?.min_rate,
+                    display: row.rate_multiplier,
+                    actual: effectiveDynamicBillingRate(row),
+                    min: Math.max(dynamicRatesMap[row.id]?.config?.min_rate ?? 0, Number(row.rate_multiplier) || 0),
                     max: dynamicRatesMap[row.id]?.config?.max_rate,
                     vip: dynamicRatesMap[row.id]?.state?.vip_floor_rate ?? 0
                   })
                 "
               >
-                {{ t("admin.groups.dynamicRate.badge") }}
+                {{ t("admin.groups.dynamicRate.badge", { rate: effectiveDynamicBillingRate(row) }) }}
               </span>
             </div>
           </template>
@@ -3111,12 +3119,13 @@
           </div>
         </div>
 
-        <!-- 上游动态成本跟随（公开浮动倍率，纯 Runway 零倍率分组无需展示） -->
+        <!-- 上游动态成本跟随（内部实扣倍率，仅管理员可见，不改写上方费率倍数框） -->
         <GroupDynamicRatePanel
           v-if="editingGroup && editForm.platform !== 'runway'"
           :group-id="editingGroup.id"
           :subscription-type="editForm.subscription_type"
           :peak-rate-enabled="editForm.peak_rate_enabled"
+          :display-rate="editForm.rate_multiplier"
           @synced="handleDynamicRateSynced"
         />
 
@@ -5254,6 +5263,13 @@ const loadDynamicRates = async () => {
     console.error("Failed to load dynamic group rates:", error);
   }
 };
+const effectiveDynamicBillingRate = (row: AdminGroup): number => {
+  const displayRate = Number(row.rate_multiplier) || 0;
+  const entry = dynamicRatesMap.value[row.id];
+  if (!entry?.config?.enabled) return displayRate;
+  const current = Number(entry.state?.current_rate) || 0;
+  return Math.round(Math.max(displayRate, current) * 10000) / 10000;
+};
 const handleDynamicRateSynced = (detail: GroupDynamicRateDetail) => {
   dynamicRatesMap.value = {
     ...dynamicRatesMap.value,
@@ -5263,14 +5279,6 @@ const handleDynamicRateSynced = (detail: GroupDynamicRateDetail) => {
       state: detail.state,
     },
   };
-  if (editingGroup.value && editingGroup.value.id === detail.group_id) {
-    editForm.rate_multiplier = detail.group_rate_multiplier;
-    editingGroup.value = {
-      ...editingGroup.value,
-      rate_multiplier: detail.group_rate_multiplier,
-    };
-  }
-  void loadGroups();
 };
 const deletingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
@@ -6516,6 +6524,7 @@ const handleCreateGroup = async () => {
     loadGroups();
     if (!authStore.isSimpleMode) {
       void loadRunwayPricingSummaries();
+      void loadDynamicRates();
     }
     // Only advance tour if active, on submit step, and creation succeeded
     if (onboardingStore.isCurrentStep('[data-tour="group-form-submit"]')) {
@@ -6899,6 +6908,7 @@ const handleUpdateGroup = async () => {
     loadGroups();
     if (!authStore.isSimpleMode) {
       void loadRunwayPricingSummaries();
+      void loadDynamicRates();
     }
   } catch (error: any) {
     appStore.showError(

@@ -30,7 +30,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
 const sampleDetail = {
   group_id: 10,
   group_name: 'Plus Pool',
-  group_rate_multiplier: 0.2,
+  group_rate_multiplier: 0.1,
   config: {
     enabled: true,
     upstream_aggregation: 'max' as const,
@@ -121,6 +121,8 @@ describe('GroupDynamicRatePanel', () => {
     await flushPromises()
 
     expect(mockGetDynamicRate).toHaveBeenCalledWith(10)
+    expect(wrapper.get('[data-testid="dynamic-rate-display-value"]').text()).toBe('0.10x')
+    expect(wrapper.get('[data-testid="dynamic-rate-current-billing"]').text()).toBe('0.20x')
     expect(wrapper.text()).toContain('0.13x')
     expect(wrapper.text()).toContain('0.20x')
     expect(wrapper.text()).toContain('0.15x')
@@ -128,10 +130,10 @@ describe('GroupDynamicRatePanel', () => {
     expect(wrapper.text()).toContain('$211.04')
     expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.tokenInflationBadge')
 
-    // Switch aggregation to avg -> (0.13 + 0.05) / 2 = 0.09 -> 0.09 * 1.5 = 0.135 -> 0.14x, VIP floor 0.09*1.15=0.1035->0.11x
+    // Switch aggregation to avg -> (0.13 + 0.05) / 2 = 0.09 -> 0.09 * 1.5 = 0.135 -> 0.14x (above display 0.10x), VIP floor 0.11x
     await wrapper.find('select').setValue('avg')
     expect(wrapper.text()).toContain('0.09x')
-    expect(wrapper.text()).toContain('0.14x')
+    expect(wrapper.get('[data-testid="dynamic-rate-preview-target"]').text()).toBe('0.14x')
     expect(wrapper.text()).toContain('0.11x')
 
     const buttons = wrapper.findAll('button')
@@ -169,5 +171,21 @@ describe('GroupDynamicRatePanel', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="dynamic-rate-peak-warning"]').exists()).toBe(true)
+  })
+
+  it('floors computed target rate at static displayRate when upstream is cheap', async () => {
+    mockGetDynamicRate.mockResolvedValueOnce({
+      ...sampleDetail,
+      group_rate_multiplier: 0.15,
+      config: { ...sampleDetail.config, upstream_aggregation: 'avg' as const, min_rate: 0.1 }
+    })
+    const wrapper = mount(GroupDynamicRatePanel, {
+      props: { groupId: 10, subscriptionType: 'standard', displayRate: 0.15 }
+    })
+    await flushPromises()
+
+    // avg upstream = 0.09 -> 0.09 * 1.5 = 0.135 -> 0.14x, but floored at static displayRate 0.15x!
+    expect(wrapper.get('[data-testid="dynamic-rate-display-value"]').text()).toBe('0.15x')
+    expect(wrapper.get('[data-testid="dynamic-rate-preview-target"]').text()).toBe('0.15x')
   })
 })

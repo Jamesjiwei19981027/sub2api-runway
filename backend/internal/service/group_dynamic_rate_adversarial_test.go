@@ -273,16 +273,15 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	require.InDelta(t, 0.10, groupRepo.groups[60].RateMultiplier, 1e-9)
 	require.InDelta(t, 0.10, svc.VIPFloorForGroup(60), 1e-9)
 
-	// Both VIP resolver AND APIKeyService.GetUserGroupRates return exact same capped 0.10!
+	// Billing resolver applies VIP floor 0.10, while user-facing APIKeyService keeps showing VIP's configured 0.05!
 	vipRepo := &dynamicRateUserGroupRatesRepoStub{rates: map[int64]float64{60: 0.05}}
 	vipResolver := newUserGroupRateResolver(vipRepo, nil, time.Minute, nil, "service.test")
 	vipResolver.SetVIPFloorProvider(svc)
 	require.InDelta(t, 0.10, vipResolver.Resolve(context.Background(), 7, 60, 0.10), 1e-9)
 	apiKeySvc := &APIKeyService{userGroupRateRepo: vipRepo}
-	apiKeySvc.SetDynamicVIPFloorProvider(svc)
 	userRatesPending, err := apiKeySvc.GetUserGroupRates(context.Background(), 7)
 	require.NoError(t, err)
-	require.InDelta(t, 0.10, userRatesPending[60], 1e-9)
+	require.InDelta(t, 0.05, userRatesPending[60], 1e-9)
 
 	// High-custom-rate user (0.30 > group 0.10) is NEVER downgraded!
 	highRepo := &dynamicRateUserGroupRatesRepoStub{rates: map[int64]float64{60: 0.30}}
@@ -301,19 +300,21 @@ func TestAdversarialR2_FlappingProtection_Cooldown_ConfirmCycles_VIPTightening_A
 	require.NoError(t, err)
 	require.Equal(t, 0.0, freeRates[60])
 
-	// Cycle 2: upstream stays 0.130 -> confirm count = 2 -> group officially updates to 0.20, VIP floor = 0.15!
+	// Cycle 2: upstream stays 0.130 -> confirm count = 2 -> live billing rate updates to 0.20 (static display stays 0.10), VIP floor = 0.15!
 	now = now.Add(1 * time.Minute)
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.20, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, svc.EffectiveRateForGroup(60, groupRepo.groups[60].RateMultiplier), 1e-9)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(60), 1e-9)
-	require.InDelta(t, 0.15, vipResolver.Resolve(context.Background(), 7, 60, 0.20), 1e-9)
+	require.InDelta(t, 0.15, vipResolver.Resolve(context.Background(), 7, 60, 0.10), 1e-9)
 
 	// Immediately 2 minutes later (within 10-min cooldown), upstream drops back to 0.052 -> blocked by cooldown!
 	now = now.Add(2 * time.Minute)
 	drop := 0.052
 	acc.RateMultiplier = &drop
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.20, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[60].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, svc.EffectiveRateForGroup(60, groupRepo.groups[60].RateMultiplier), 1e-9)
 
 	// Event ring-buffer cap test: 35 manual syncs oscillating rates -> RecentEvents strictly <= 20!
 	for i := 0; i < 35; i++ {
@@ -456,11 +457,16 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	openAIGW := &OpenAIGatewayService{
 		userGroupRateResolver: newUserGroupRateResolver(vipRepo, nil, 10*time.Minute, nil, "service.test"),
 	}
+	normalRepo := &dynamicRateUserGroupRatesRepoStub{rates: map[int64]float64{}}
+	normalGW := &OpenAIGatewayService{
+		userGroupRateResolver: newUserGroupRateResolver(normalRepo, nil, 10*time.Minute, nil, "service.test"),
+	}
 	apiKeySvc := &APIKeyService{userGroupRateRepo: vipRepo}
 
 	dynSvc := NewGroupDynamicRateService(settingRepo, groupRepo, liveGroupAccounts, invalidator, probeSvc)
 	dynSvc.now = func() time.Time { return now }
 	openAIGW.SetDynamicVIPFloorProvider(dynSvc)
+	normalGW.SetDynamicVIPFloorProvider(dynSvc)
 	apiKeySvc.SetDynamicVIPFloorProvider(dynSvc)
 	probeSvc.SetOnAccountRateUpdated(func(ctx context.Context, accountID int64) {
 		dynSvc.EvaluateForAccount(ctx, accountID)
@@ -497,21 +503,21 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	_, err = probeSvc.ProbeAccount(context.Background(), acc.ID)
 	require.NoError(t, err)
 
-	// Assert EVERYTHING updated automatically:
+	// Assert EVERYTHING updated automatically without touching static display rate:
 	// 1. Account rate_multiplier: 0.052 -> 0.150
 	storedAcc, _ := probeAccountRepo.GetByID(context.Background(), acc.ID)
 	require.InDelta(t, 0.150, storedAcc.BillingRateMultiplier(), 1e-6)
-	// 2. Group public rate_multiplier: 0.10 -> ceil(0.150 * 1.5, 0.01) = 0.23
+	// 2. Group static display rate stays 0.10, while live dynamic billing rate floats up to ceil(0.150 * 1.5, 0.01) = 0.23!
 	liveGroup, _ := groupRepo.GetByID(context.Background(), 90)
-	require.InDelta(t, 0.23, liveGroup.RateMultiplier, 1e-6)
-	// 3. Auth cache invalidated!
-	require.Contains(t, invalidator.groupIDs, int64(90))
-	// 4. VIP floor lifted: ceil(0.150 * 1.15, 0.01) = 0.18 (VIP pays 0.18 instead of 0.08 -> no loss, modest margin!)
+	require.InDelta(t, 0.10, liveGroup.RateMultiplier, 1e-6)
+	require.InDelta(t, 0.23, dynSvc.EffectiveRateForGroup(90, liveGroup.RateMultiplier), 1e-6)
+	// 3. Regular user billing gets 0.23 immediately; VIP user billing gets floor 0.18 while user-facing API keeps static 0.08!
+	require.InDelta(t, 0.23, normalGW.ResolveUserGroupRateMultiplier(context.Background(), 2, 90, liveGroup.RateMultiplier), 1e-6)
 	require.InDelta(t, 0.18, dynSvc.VIPFloorForGroup(90), 1e-6)
 	require.InDelta(t, 0.18, openAIGW.ResolveUserGroupRateMultiplier(context.Background(), 1, 90, liveGroup.RateMultiplier), 1e-6)
 	userRates, err := apiKeySvc.GetUserGroupRates(context.Background(), 1)
 	require.NoError(t, err)
-	require.InDelta(t, 0.18, userRates[90], 1e-6)
+	require.InDelta(t, 0.08, userRates[90], 1e-6)
 	// 5. Video zero-charge quote is strictly flat 1.0x (isolated from text dynamic rate & VIP multipliers)!
 	key := &APIKey{UserID: 1, GroupID: &liveGroup.ID, Group: liveGroup}
 	quote, err := videoSvc.QuoteVideoRequest(context.Background(), key, RunwayCreateRequest{
@@ -523,7 +529,7 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 	require.InDelta(t, 1.0, quote.EffectiveMultiplier, 1e-6)
 	require.InDelta(t, 1.0, quote.EstimatedActualCostUSD, 1e-6)
 
-	// Step C: Upstream drops rate back to 0.052 -> next probe auto-recovers EVERYTHING!
+	// Step C: Upstream drops rate back to 0.052 -> next probe auto-recovers billing back to static floor 0.10!
 	now = now.Add(5 * time.Minute)
 	usedQuota += 0.052 * newAPIQuotaUnitsPerUSD
 	usageStub.stats = &usagestats.UsageStats{TotalRequests: 6, TotalCost: 1.00}
@@ -532,6 +538,8 @@ func TestAdversarialR3_FullAutonomousChain_UpstreamChangeAutoPropagatesToGroupBi
 
 	liveGroupRecovered, _ := groupRepo.GetByID(context.Background(), 90)
 	require.InDelta(t, 0.10, liveGroupRecovered.RateMultiplier, 1e-6)
+	require.InDelta(t, 0.10, dynSvc.EffectiveRateForGroup(90, liveGroupRecovered.RateMultiplier), 1e-6)
+	require.InDelta(t, 0.10, normalGW.ResolveUserGroupRateMultiplier(context.Background(), 2, 90, liveGroupRecovered.RateMultiplier), 1e-6)
 	require.InDelta(t, 0.08, openAIGW.ResolveUserGroupRateMultiplier(context.Background(), 1, 90, liveGroupRecovered.RateMultiplier), 1e-6)
 }
 

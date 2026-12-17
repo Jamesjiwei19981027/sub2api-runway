@@ -28,8 +28,9 @@ export async function getUserGroupRates(): Promise<Record<number, number>> {
 }
 
 /**
- * Get public dynamic-rate ranges and current rates for enabled groups
- * @returns Map of group_id to PublicGroupDynamicRate
+ * @deprecated Dynamic group rates are admin-only and never exposed to regular users.
+ * The backend always returns `{}` on `/groups/dynamic-rates`. Do not render dynamic
+ * rate information in user-facing views.
  */
 export async function getDynamicRates(): Promise<Record<number, PublicGroupDynamicRate>> {
   const { data } = await apiClient.get<Record<number, PublicGroupDynamicRate> | null>('/groups/dynamic-rates')

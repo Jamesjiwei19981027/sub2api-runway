@@ -275,27 +275,32 @@ func TestGroupDynamicRate_ZeroManualIntervention_SurgeAndRecede_WithVIPFloorAndZ
 
 	gAfterSurge, err := groupRepo.GetByID(context.Background(), 10)
 	require.NoError(t, err)
-	require.InDelta(t, 0.20, gAfterSurge.RateMultiplier, 1e-9)
-	require.Equal(t, []int64{10}, invalidator.groupIDs)
+	// Static display rate box stays untouched at 0.10; live billing rate floats up to 0.20!
+	require.InDelta(t, 0.10, gAfterSurge.RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, svc.EffectiveRateForGroup(10, gAfterSurge.RateMultiplier), 1e-9)
+	require.Empty(t, invalidator.groupIDs)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(10), 1e-9)
 
-	// Immediate effect with ZERO stale cache for BOTH regular user and VIP user!
+	// Immediate effect with ZERO stale cache for BOTH regular user and VIP user (passing static 0.10)!
 	require.InDelta(t, 0.20, normalResolver.Resolve(context.Background(), 1, 10, gAfterSurge.RateMultiplier), 1e-9)
 	require.InDelta(t, 0.15, vipResolver.Resolve(context.Background(), 2, 10, gAfterSurge.RateMultiplier), 1e-9)
+	// User-facing VIP rate API keeps showing the user's configured static custom rate (0.08), hiding dynamic adjustments.
 	userRates, err = apiKeySvc.GetUserGroupRates(context.Background(), 2)
 	require.NoError(t, err)
-	require.InDelta(t, 0.15, userRates[10], 1e-9)
+	require.InDelta(t, 0.08, userRates[10], 1e-9)
 
-	// Public user endpoint hides upstream cost and exposes public range + current rate.
+	// Public user dynamic-rate endpoint stays empty (admin-only visibility).
 	pub, err := svc.GetPublicDynamicRates(context.Background())
 	require.NoError(t, err)
-	require.True(t, pub[10].Enabled)
-	require.InDelta(t, 0.20, pub[10].CurrentRate, 1e-9)
-	require.InDelta(t, 0.10, pub[10].MinRate, 1e-9)
-	require.InDelta(t, 0.35, pub[10].MaxRate, 1e-9)
-	require.InDelta(t, 0.15, pub[10].VIPFloorRate, 1e-9)
+	require.Empty(t, pub)
 
-	// === UPSTREAM RECEDES 0.130 -> 0.052 (automatic recovery!) ===
+	// Admin detail clearly separates static display rate (0.10) vs live billing rate (0.20).
+	detailAfterSurge, err := svc.GetGroupDetail(context.Background(), 10)
+	require.NoError(t, err)
+	require.InDelta(t, 0.10, detailAfterSurge.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, detailAfterSurge.State.CurrentRate, 1e-9)
+
+	// === UPSTREAM RECEDES 0.130 -> 0.052 (automatic recovery back to display floor 0.10!) ===
 	now = now.Add(10 * time.Minute)
 	recoveredRate := 0.052
 	acc1.RateMultiplier = &recoveredRate
@@ -304,6 +309,7 @@ func TestGroupDynamicRate_ZeroManualIntervention_SurgeAndRecede_WithVIPFloorAndZ
 	gAfterRecover, err := groupRepo.GetByID(context.Background(), 10)
 	require.NoError(t, err)
 	require.InDelta(t, 0.10, gAfterRecover.RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, svc.EffectiveRateForGroup(10, gAfterRecover.RateMultiplier), 1e-9)
 	require.InDelta(t, 0.06, svc.VIPFloorForGroup(10), 1e-9)
 	require.InDelta(t, 0.10, normalResolver.Resolve(context.Background(), 1, 10, gAfterRecover.RateMultiplier), 1e-9)
 	require.InDelta(t, 0.08, vipResolver.Resolve(context.Background(), 2, 10, gAfterRecover.RateMultiplier), 1e-9)
@@ -373,9 +379,11 @@ func TestGroupDynamicRate_Sub2APIPeakHoursTriggerAutoAdjustment(t *testing.T) {
 	require.InDelta(t, 0.10, groupRepo.groups[20].RateMultiplier, 1e-9)
 
 	// Clock enters upstream peak hours (19:00 Asia/Shanghai) -> effective upstream = 0.12 -> 0.12 * 1.5 = 0.18!
+	// Static display rate stays 0.10 while live billing rate floats up to 0.18!
 	now = time.Date(2026, 12, 17, 19, 0, 0, 0, shanghai)
 	require.NoError(t, svc.EvaluateAll(context.Background(), "auto"))
-	require.InDelta(t, 0.18, groupRepo.groups[20].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[20].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.18, svc.EffectiveRateForGroup(20, groupRepo.groups[20].RateMultiplier), 1e-9)
 	require.InDelta(t, 0.14, svc.VIPFloorForGroup(20), 1e-9)
 }
 
@@ -446,7 +454,8 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 		},
 	}
 	svc.EvaluateForAccount(context.Background(), uncalibratedAcc.ID)
-	require.InDelta(t, 0.20, groupRepo.groups[30].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[30].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, svc.EffectiveRateForGroup(30, groupRepo.groups[30].RateMultiplier), 1e-9)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(30), 1e-9)
 
 	// Case B: Create form sends default 1.0 (non-nil, never synced) while awaiting traffic -> MUST also skip placeholder!
@@ -502,7 +511,94 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 	require.Equal(t, 1, detail2.PreviewAccountCount)
 	require.True(t, detail2.UpstreamAccountSample[0].AwaitingCalibration)
 	require.False(t, detail2.UpstreamAccountSample[1].AwaitingCalibration)
-	require.InDelta(t, 0.12, detail2.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, detail2.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.12, detail2.State.CurrentRate, 1e-9)
+	require.InDelta(t, 0.12, svc.EffectiveRateForGroup(30, detail2.GroupRateMultiplier), 1e-9)
+}
+
+func TestGroupDynamicRate_DecoupledDisplayFloor_AndManualDisplayRateEdit(t *testing.T) {
+	settingRepo := &dynamicRateSettingRepoStub{}
+	groupRepo := &dynamicRateGroupRepoStub{
+		groups: map[int64]*Group{
+			55: {
+				ID:               55,
+				Name:             "Pro Static Display 0.15",
+				Platform:         PlatformOpenAI,
+				Status:           StatusActive,
+				SubscriptionType: SubscriptionTypeStandard,
+				RateMultiplier:   0.15,
+			},
+		},
+	}
+	cheapUpstream := 0.078
+	acc := &Account{
+		ID:             551,
+		Name:           "pro-cheap",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &cheapUpstream,
+	}
+	accountRepo := &dynamicRateAccountRepoStub{byGroup: map[int64][]*Account{55: {acc}}}
+	svc := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+
+	// 1. Cheap upstream (0.078 * 1.5 = 0.117 -> 0.12 < display 0.15):
+	//    Even though config min_rate=0.10, billing MUST floor at static displayRate 0.15!
+	detail, err := svc.SaveGroupConfig(context.Background(), 55, GroupDynamicRateConfig{
+		Enabled:             true,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.50,
+		Step:                0.01,
+		ConfirmCycles:       1,
+		CooldownMinutes:     0,
+	}, true)
+	require.NoError(t, err)
+	require.InDelta(t, 0.15, detail.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.15, detail.State.CurrentRate, 1e-9)
+	require.InDelta(t, 0.15, detail.PreviewTargetRate, 1e-9)
+	require.InDelta(t, 0.09, detail.State.VIPFloorRate, 1e-9)
+	require.InDelta(t, 0.15, svc.EffectiveRateForGroup(55, 0.15), 1e-9)
+
+	// 2. Upstream spikes to 0.160 (0.16 * 1.5 = 0.24 > display 0.15):
+	//    Display stays 0.15; live billing floats up to 0.24; VIP floor = ceil(0.16*1.15, 0.01) = 0.19!
+	spike := 0.160
+	acc.RateMultiplier = &spike
+	svc.EvaluateForAccount(context.Background(), acc.ID)
+	require.InDelta(t, 0.15, groupRepo.groups[55].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.24, svc.EffectiveRateForGroup(55, 0.15), 1e-9)
+	require.InDelta(t, 0.19, svc.VIPFloorForGroup(55), 1e-9)
+
+	// 3. Upstream cools down back to 0.078 -> billing drops back to display floor 0.15 (never below 0.15).
+	acc.RateMultiplier = &cheapUpstream
+	svc.EvaluateForAccount(context.Background(), acc.ID)
+	require.InDelta(t, 0.15, groupRepo.groups[55].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.15, svc.EffectiveRateForGroup(55, 0.15), 1e-9)
+
+	// 4. Admin manually raises display box 0.15 -> 0.30 -> billing immediately honors new floor 0.30.
+	groupRepo.groups[55].RateMultiplier = 0.30
+	svc.OnGroupDisplayRateUpdated(context.Background(), 55)
+	require.InDelta(t, 0.30, svc.EffectiveRateForGroup(55, 0.30), 1e-9)
+	detailRaised, err := svc.GetGroupDetail(context.Background(), 55)
+	require.NoError(t, err)
+	require.InDelta(t, 0.30, detailRaised.State.CurrentRate, 1e-9)
+
+	// 5. Admin disables dynamic follow -> billing returns strictly to static display rate.
+	_, err = svc.SaveGroupConfig(context.Background(), 55, GroupDynamicRateConfig{
+		Enabled:             false,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.50,
+		Step:                0.01,
+	}, false)
+	require.NoError(t, err)
+	require.InDelta(t, 0.30, svc.EffectiveRateForGroup(55, 0.30), 1e-9)
+	require.Equal(t, 0.0, svc.VIPFloorForGroup(55))
 }
 
 func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *testing.T) {
@@ -542,7 +638,8 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 		ConfirmCycles:       1,
 	}, true)
 	require.NoError(t, err)
-	require.InDelta(t, 0.20, groupRepo.groups[50].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, groupRepo.groups[50].RateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, dynSvc.EffectiveRateForGroup(50, groupRepo.groups[50].RateMultiplier), 1e-9)
 	require.InDelta(t, 0.15, dynSvc.VIPFloorForGroup(50), 1e-9)
 
 	// OpenAI gateway wired with VIP user (custom rate 0.08 -> floored to 0.15)
@@ -590,5 +687,84 @@ func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *test
 	require.NoError(t, err)
 	require.InDelta(t, 1.0, quoteIndep.EffectiveMultiplier, 1e-9)
 	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
-	require.InDelta(t, 1.0, quoteIndep.EstimatedActualCostUSD, 1e-9)
+}
+
+func TestGroupDynamicRate_Round2Boundaries_ColdStart_DisplayRaiseEvent_AndNoAccountFloor(t *testing.T) {
+	// 1. Persisted dynamic rate must be immediately enforced on cold start right after Start() returns.
+	settingRepo := &dynamicRateSettingRepoStub{}
+	groupRepo := &dynamicRateGroupRepoStub{
+		groups: map[int64]*Group{
+			77: {
+				ID:               77,
+				Name:             "Boundary Test Pool",
+				Platform:         PlatformOpenAI,
+				Status:           StatusActive,
+				SubscriptionType: SubscriptionTypeStandard,
+				RateMultiplier:   0.10,
+			},
+		},
+	}
+	upRate := 0.08
+	acc := &Account{
+		ID:             771,
+		Name:           "up-771",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &upRate,
+	}
+	accountRepo := &dynamicRateAccountRepoStub{byGroup: map[int64][]*Account{77: {acc}}}
+
+	writerSvc := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+	_, err := writerSvc.SaveGroupConfig(context.Background(), 77, GroupDynamicRateConfig{
+		Enabled:             true,
+		UpstreamAggregation: "max",
+		MarkupMultiplier:    1.5,
+		VIPMinMarkup:        1.15,
+		MinRate:             0.10,
+		MaxRate:             0.20,
+		Step:                0.01,
+		MinChangePercent:    20, // large debounce threshold
+		CooldownMinutes:     60,
+		ConfirmCycles:       3,
+	}, true)
+	require.NoError(t, err)
+	require.InDelta(t, 0.12, writerSvc.EffectiveRateForGroup(77, 0.10), 1e-9)
+
+	// Fresh cold instance sharing settingRepo (simulating server restart or peer node)
+	coldSvc := NewGroupDynamicRateService(settingRepo, groupRepo, accountRepo, nil, nil)
+	coldSvc.Start()
+	defer coldSvc.Stop()
+	// Zero cold-start gap: immediately returns 0.12 and VIP floor 0.10 without waiting for ticker
+	require.InDelta(t, 0.12, coldSvc.EffectiveRateForGroup(77, 0.10), 1e-9)
+	require.InDelta(t, 0.10, coldSvc.VIPFloorForGroup(77), 1e-9)
+
+	// 2. Admin raises display box above current dynamic rate (0.10 -> 0.25, even > MaxRate=0.20 and within cooldown/debounce):
+	//    OnGroupDisplayRateUpdated on another instance reloads store, raises CurrentRate to 0.25, AND records an audit event 0.12 -> 0.25!
+	groupRepo.mu.Lock()
+	groupRepo.groups[77].RateMultiplier = 0.25
+	groupRepo.mu.Unlock()
+	coldSvc.OnGroupDisplayRateUpdated(context.Background(), 77)
+	require.InDelta(t, 0.25, coldSvc.EffectiveRateForGroup(77, 0.25), 1e-9)
+	detail, err := coldSvc.GetGroupDetail(context.Background(), 77)
+	require.NoError(t, err)
+	require.InDelta(t, 0.25, detail.State.CurrentRate, 1e-9)
+	require.NotEmpty(t, detail.State.RecentEvents)
+	require.Equal(t, "group_update", detail.State.RecentEvents[0].Trigger)
+	require.InDelta(t, 0.12, detail.State.RecentEvents[0].OldRate, 1e-9)
+	require.InDelta(t, 0.25, detail.State.RecentEvents[0].NewRate, 1e-9)
+
+	// 3. Even when no active upstream accounts exist, raising display box further (0.25 -> 0.32) still raises CurrentRate to 0.32!
+	accountRepo.mu.Lock()
+	accountRepo.byGroup[77] = nil
+	accountRepo.mu.Unlock()
+	groupRepo.mu.Lock()
+	groupRepo.groups[77].RateMultiplier = 0.32
+	groupRepo.mu.Unlock()
+	coldSvc.OnGroupDisplayRateUpdated(context.Background(), 77)
+	require.InDelta(t, 0.32, coldSvc.EffectiveRateForGroup(77, 0.32), 1e-9)
+	detailNoAcc, err := coldSvc.GetGroupDetail(context.Background(), 77)
+	require.NoError(t, err)
+	require.InDelta(t, 0.32, detailNoAcc.State.CurrentRate, 1e-9)
 }

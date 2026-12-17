@@ -896,6 +896,9 @@ func (h *GroupHandler) Update(c *gin.Context) {
 	if h.runwayAutoPricing != nil && (group.Platform == service.PlatformRunway || group.Platform == service.PlatformComposite) {
 		h.runwayAutoPricing.InvalidateGroup(group.ID)
 	}
+	if h.dynamicRateService != nil && req.RateMultiplier != nil {
+		h.dynamicRateService.OnGroupDisplayRateUpdated(c.Request.Context(), group.ID)
+	}
 
 	if h.isSimpleMode() {
 		response.Success(c, groupForSimpleMode(group))

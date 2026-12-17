@@ -185,6 +185,7 @@
           :server-side-sort="true"
           :show-account-billing="false"
           :show-upstream-endpoint="false"
+          :show-rate-multiplier="false"
           default-sort-key="created_at"
           default-sort-order="desc"
           @sort="handleSort"
@@ -705,7 +706,7 @@ const exportToCSV = async () => {
       log.output_tokens,
       log.cache_read_tokens,
       log.cache_creation_tokens,
-      log.rate_multiplier,
+      log.rate_multiplier > 0 ? log.rate_multiplier : '',
       log.actual_cost.toFixed(8),
       log.total_cost.toFixed(8),
       log.first_token_ms ?? '',

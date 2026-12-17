@@ -115,7 +115,7 @@ func TestGroupHandler_DynamicRateEndpoints_EndToEnd(t *testing.T) {
 	r.PUT("/api/v1/admin/groups/:id/dynamic-rate", h.UpdateDynamicRate)
 	r.POST("/api/v1/admin/groups/:id/dynamic-rate/sync", h.SyncDynamicRateNow)
 
-	// 1. PUT valid config with apply_now=true -> immediately lifts group 42 from 0.10 -> 0.20 (VIP floor 0.15)
+	// 1. PUT valid config with apply_now=true -> keeps static display rate 0.10 untouched while lifting live billing rate to 0.20 (VIP floor 0.15)
 	body := `{"enabled":true,"upstream_aggregation":"max","markup_multiplier":1.5,"vip_min_markup":1.15,"min_rate":0.10,"max_rate":0.35,"step":0.01,"min_change_percent":3,"cooldown_minutes":5,"confirm_cycles":1,"auto_enable_account_probes":true,"apply_now":true}`
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/groups/42/dynamic-rate", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -128,7 +128,8 @@ func TestGroupHandler_DynamicRateEndpoints_EndToEnd(t *testing.T) {
 		Data service.GroupDynamicRateDetail `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.InDelta(t, 0.20, resp.Data.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.10, resp.Data.GroupRateMultiplier, 1e-9)
+	require.InDelta(t, 0.20, resp.Data.State.CurrentRate, 1e-9)
 	require.InDelta(t, 0.15, resp.Data.State.VIPFloorRate, 1e-9)
 
 	// 2. Reject subscription group
