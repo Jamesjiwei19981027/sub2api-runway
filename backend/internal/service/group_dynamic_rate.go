@@ -973,8 +973,15 @@ func (s *GroupDynamicRateService) inspectGroupUpstreamRates(
 				} else if obj, _ := snap.Data["object"].(string); obj == "sub2api.key_billing" {
 					sample.ProbeSource = UpstreamBillingProbeSourceSub2API
 				}
-				if awaiting, ok := snap.Data["newapi_awaiting_traffic"].(bool); ok && awaiting && acc.RateMultiplier == nil {
-					sample.AwaitingCalibration = true
+				if awaiting, ok := snap.Data["newapi_awaiting_traffic"].(bool); ok && awaiting {
+					// Skip only untouched default placeholders (nil or un-synced default 1.0 from the create form);
+					// if the admin entered an explicit initial rate (e.g. 0.052 or 0.08), honor it immediately
+					// until the first $0.05 traffic window completes and auto-syncs the measured rate.
+					isDefaultPlaceholder := acc.RateMultiplier == nil ||
+						(snap.SyncedRateMultiplier == nil && equalBillingMultiplier(*acc.RateMultiplier, 1.0))
+					if isDefaultPlaceholder {
+						sample.AwaitingCalibration = true
+					}
 				}
 				if bal, ok := resolveAccountExtraNumber(snap.Data, "upstream_balance_usd"); ok {
 					b := roundFloat4(bal)

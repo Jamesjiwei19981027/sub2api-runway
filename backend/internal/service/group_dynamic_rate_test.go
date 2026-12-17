@@ -448,6 +448,61 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 	svc.EvaluateForAccount(context.Background(), uncalibratedAcc.ID)
 	require.InDelta(t, 0.20, groupRepo.groups[30].RateMultiplier, 1e-9)
 	require.InDelta(t, 0.15, svc.VIPFloorForGroup(30), 1e-9)
+
+	// Case B: Create form sends default 1.0 (non-nil, never synced) while awaiting traffic -> MUST also skip placeholder!
+	defaultOne := 1.0
+	defaultOneAcc := &Account{
+		ID:             402,
+		Name:           "create-form-default-1",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &defaultOne,
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status: UpstreamBillingProbeStatusOK,
+				Data: map[string]any{
+					"probe_source":             UpstreamBillingProbeSourceNewAPI,
+					"newapi_awaiting_traffic":  true,
+					"resolved_rate_multiplier": 1.0,
+				},
+			},
+		},
+	}
+	// Case C: Admin explicitly entered custom initial rate 0.08 while awaiting traffic -> MUST honor 0.08 immediately!
+	customInit := 0.08
+	customInitAcc := &Account{
+		ID:             403,
+		Name:           "admin-custom-0.08",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &customInit,
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status: UpstreamBillingProbeStatusOK,
+				Data: map[string]any{
+					"probe_source":             UpstreamBillingProbeSourceNewAPI,
+					"newapi_awaiting_traffic":  true,
+					"resolved_rate_multiplier": 0.08,
+				},
+			},
+		},
+	}
+	accountRepo.byGroup[30] = []*Account{defaultOneAcc, customInitAcc}
+	detail2, err := svc.SyncGroupNow(context.Background(), 30)
+	require.NoError(t, err)
+	// defaultOneAcc is skipped (AwaitingCalibration=true), customInitAcc (0.08) is honored: 0.08 * 1.5 = 0.12!
+	require.Equal(t, 1, detail2.PreviewAccountCount)
+	require.True(t, detail2.UpstreamAccountSample[0].AwaitingCalibration)
+	require.False(t, detail2.UpstreamAccountSample[1].AwaitingCalibration)
+	require.InDelta(t, 0.12, detail2.GroupRateMultiplier, 1e-9)
 }
 
 func TestRunwayVideoQuoteAndBilling_ConsistentWithDynamicRateAndVIPFloor(t *testing.T) {
