@@ -5,6 +5,8 @@ export default {
     justNow: 'just now',
     peakRateTooltip: 'Peak rate: {window}',
     peakRateImageNote: '; image tokens billed as tokens are also affected, per-image billing is unaffected',
+    dynamicRateBadge: 'Dynamic',
+    dynamicRateTooltip: 'Public dynamic rate: automatically follows real upstream cost within {min}x ~ {max}x (exact tokens, billed transparently at live rate)',
     save: 'Save',
     saved: 'Saved successfully',
     deleted: 'Deleted successfully',

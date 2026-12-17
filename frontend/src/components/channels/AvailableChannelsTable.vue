@@ -101,6 +101,7 @@
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
                     :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :dynamic-rate="dynamicGroupRates?.[g.id] ?? null"
                     always-show-rate
                   />
                   <span
@@ -135,6 +136,7 @@
                     :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                     :rate-multiplier="g.rate_multiplier"
                     :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                    :dynamic-rate="dynamicGroupRates?.[g.id] ?? null"
                     always-show-rate
                   />
                   <span
@@ -240,6 +242,7 @@
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
                         :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :dynamic-rate="dynamicGroupRates?.[g.id] ?? null"
                         always-show-rate
                       />
                       <span
@@ -275,6 +278,7 @@
                         :subscription-type="(g.subscription_type || 'standard') as SubscriptionType"
                         :rate-multiplier="g.rate_multiplier"
                         :user-rate-multiplier="userGroupRates[g.id] ?? null"
+                        :dynamic-rate="dynamicGroupRates?.[g.id] ?? null"
                         always-show-rate
                       />
                       <span
@@ -326,7 +330,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import SupportedModelChip from './SupportedModelChip.vue'
 import type { UserAvailableChannel, UserAvailableGroup, UserChannelPlatformSection } from '@/api/channels'
-import type { GroupPlatform, SubscriptionType } from '@/types'
+import type { GroupPlatform, PublicGroupDynamicRate, SubscriptionType } from '@/types'
 import { platformBadgeClass } from '@/utils/platformColors'
 import { useAppStore } from '@/stores/app'
 import { hasPeakRate as groupHasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
@@ -347,6 +351,8 @@ const props = defineProps<{
   emptyLabel: string
   /** 用户专属倍率（group_id → multiplier）；无专属时由 GroupBadge 仅显示默认倍率。 */
   userGroupRates: Record<number, number>
+  /** 公开动态浮动倍率状态（group_id → PublicGroupDynamicRate）。 */
+  dynamicGroupRates?: Record<number, PublicGroupDynamicRate>
 }>()
 
 // Suppress unused warning — props is accessed via template automatically but

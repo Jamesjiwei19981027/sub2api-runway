@@ -133,8 +133,9 @@ type UpstreamBillingProbeResult struct {
 // account table's background refresh. It intentionally excludes credentials,
 // runtime counters, and usage data from the response.
 type UpstreamBillingRateSnapshotItem struct {
-	AccountID int64                         `json:"account_id"`
-	Snapshot  *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	AccountID             int64                          `json:"account_id"`
+	Snapshot              *UpstreamBillingProbeSnapshot  `json:"snapshot"`
+	TokenInflationAnomaly *UpstreamTokenInflationAnomaly `json:"token_inflation_anomaly,omitempty"`
 }
 
 // BuildUpstreamBillingRateSnapshotItems projects account rows into the
@@ -144,15 +145,18 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 	items := make([]UpstreamBillingRateSnapshotItem, 0, len(accounts))
 	for _, account := range accounts {
 		var snapshot *UpstreamBillingProbeSnapshot
+		var anomaly *UpstreamTokenInflationAnomaly
 		// The billing endpoint is supported by every API-key platform; limiting
 		// this projection to OpenAI would make the background refresh erase the
 		// other platforms' persisted snapshots from the table.
 		if account.Type == AccountTypeAPIKey {
 			snapshot = decodeUpstreamBillingProbeSnapshot(account.Extra)
+			anomaly = GetAccountTokenInflationAnomaly(account.ID)
 		}
 		items = append(items, UpstreamBillingRateSnapshotItem{
-			AccountID: account.ID,
-			Snapshot:  snapshot,
+			AccountID:             account.ID,
+			Snapshot:              snapshot,
+			TokenInflationAnomaly: anomaly,
 		})
 	}
 	return items
@@ -237,11 +241,14 @@ func normalizeUpstreamBillingProbeSettings(settings *UpstreamBillingProbeSetting
 	}
 }
 
-// UpstreamBillingProbeService discovers a remote Sub2API billing snapshot.
+// UpstreamBillingProbeService discovers a remote Sub2API billing snapshot
+// (or derives the real billing multiplier via zero-cost NewAPI/OneAPI usage deltas).
 type UpstreamBillingProbeService struct {
-	accountRepo        AccountRepository
-	accountTestService *AccountTestService
-	settingService     *SettingService
+	accountRepo          AccountRepository
+	accountTestService   *AccountTestService
+	settingService       *SettingService
+	usageLogRepo         UpstreamBillingUsageStatsReader
+	onAccountRateUpdated func(ctx context.Context, accountID int64)
 
 	parentCtx    context.Context
 	parentCancel context.CancelFunc
@@ -292,15 +299,50 @@ func (s *UpstreamBillingProbeService) SetLeaderLock(lockCache LeaderLockCache, d
 	s.db = db
 }
 
+// SetUsageLogRepo attaches the indexed usage stats reader required for NewAPI/OneAPI
+// zero-cost usage-delta billing multiplier probing.
+func (s *UpstreamBillingProbeService) SetUsageLogRepo(usageLogRepo UpstreamBillingUsageStatsReader) {
+	if s == nil {
+		return
+	}
+	s.usageLogRepo = usageLogRepo
+}
+
+// SetOnAccountRateUpdated registers a callback fired right after an upstream probe
+// updates an account's synced rate_multiplier so dependent dynamic-rate groups
+// re-evaluate immediately without waiting for the next polling cycle.
+func (s *UpstreamBillingProbeService) SetOnAccountRateUpdated(fn func(ctx context.Context, accountID int64)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onAccountRateUpdated = fn
+	s.mu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) notifyAccountRateUpdated(ctx context.Context, accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onAccountRateUpdated
+	s.mu.Unlock()
+	if fn != nil {
+		fn(ctx, accountID)
+	}
+}
+
 // ProvideUpstreamBillingProbeService starts the process-wide periodic runner.
 func ProvideUpstreamBillingProbeService(
 	accountRepo AccountRepository,
 	accountTestService *AccountTestService,
 	settingService *SettingService,
+	usageLogRepo UsageLogRepository,
 	lockCache LeaderLockCache,
 	db *sql.DB,
 ) *UpstreamBillingProbeService {
 	svc := NewUpstreamBillingProbeService(accountRepo, accountTestService, settingService)
+	svc.SetUsageLogRepo(usageLogRepo)
 	svc.SetLeaderLock(lockCache, db)
 	svc.Start()
 	return svc
@@ -693,6 +735,15 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		return s.persistProbeFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "response_too_large", retryAfter(resp.Header, now))
 	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		if s.usageLogRepo != nil && !upstreamBillingProbeTargetIsOfficialAPI(normalizedBaseURL) {
+			if newAPISnapshot, newAPIErr := s.probeNewAPIUsageDelta(
+				ctx, account, normalizedBaseURL, apiKey, proxyURL, profile, tlsProfile, intervalMinutes, now,
+			); newAPIErr != nil {
+				return nil, newAPIErr
+			} else if newAPISnapshot != nil {
+				return newAPISnapshot, nil
+			}
+		}
 		return s.persistProbeFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "unsupported", retryAfter(resp.Header, now))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -743,6 +794,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 			"old_rate_multiplier", previousRate,
 			"new_rate_multiplier", *syncRate,
 		)
+		s.notifyAccountRateUpdated(ctx, account.ID)
 	}
 	return snapshot, nil
 }

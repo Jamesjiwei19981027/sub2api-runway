@@ -23,13 +23,16 @@
     <span v-if="hasPeakRate" :class="peakRateClass" :title="peakRateTitle">
       {{ peakRateText }}
     </span>
+    <span v-if="hasDynamicRate" :class="dynamicRateClass" :title="dynamicRateTitle">
+      {{ t('common.dynamicRateBadge') }}
+    </span>
   </span>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SubscriptionType, GroupPlatform } from '@/types'
+import type { SubscriptionType, GroupPlatform, PublicGroupDynamicRate } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import PlatformIcon from './PlatformIcon.vue'
@@ -44,6 +47,7 @@ interface Props {
   peakStart?: string
   peakEnd?: string
   peakRateMultiplier?: number
+  dynamicRate?: PublicGroupDynamicRate | null
   showRate?: boolean
   /** Allow full group names to wrap in layouts that have room for multiple lines. */
   truncate?: boolean
@@ -63,6 +67,7 @@ const props = withDefaults(defineProps<Props>(), {
   daysRemaining: null,
   userRateMultiplier: null,
   peakRateEnabled: false,
+  dynamicRate: null,
   alwaysShowRate: false
 })
 
@@ -100,6 +105,22 @@ const peakRateText = computed(() => {
 
 const peakRateTitle = computed(() => {
   return t('common.peakRateTooltip', { window: peakRateText.value })
+})
+
+const hasDynamicRate = computed(() => {
+  return Boolean(props.showRate && !isSubscription.value && props.dynamicRate?.enabled)
+})
+
+const dynamicRateTitle = computed(() => {
+  if (!props.dynamicRate) return ''
+  return t('common.dynamicRateTooltip', {
+    min: props.dynamicRate.min_rate,
+    max: props.dynamicRate.max_rate
+  })
+})
+
+const dynamicRateClass = computed(() => {
+  return 'px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'
 })
 
 // 是否显示右侧标签

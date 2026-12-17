@@ -261,10 +261,25 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300"
-              >{{ value }}x</span
-            >
+          <template #cell-rate_multiplier="{ row, value }">
+            <div class="inline-flex items-center gap-1.5">
+              <span class="text-sm text-gray-700 dark:text-gray-300"
+                >{{ value }}x</span
+              >
+              <span
+                v-if="dynamicRatesMap[row.id]?.config?.enabled"
+                class="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                :title="
+                  t('admin.groups.dynamicRate.badgeTooltip', {
+                    min: dynamicRatesMap[row.id]?.config?.min_rate,
+                    max: dynamicRatesMap[row.id]?.config?.max_rate,
+                    vip: dynamicRatesMap[row.id]?.state?.vip_floor_rate ?? 0
+                  })
+                "
+              >
+                {{ t("admin.groups.dynamicRate.badge") }}
+              </span>
+            </div>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -3170,6 +3185,14 @@
           </div>
         </div>
 
+        <!-- 上游动态成本跟随（公开浮动倍率） -->
+        <GroupDynamicRatePanel
+          v-if="editingGroup"
+          :group-id="editingGroup.id"
+          :subscription-type="editForm.subscription_type"
+          @synced="handleDynamicRateSynced"
+        />
+
         <!-- 支持的模型系列（仅 antigravity 平台） -->
         <div v-if="editForm.platform === 'antigravity'" class="border-t pt-4">
           <div class="mb-1.5 flex items-center gap-1">
@@ -4553,6 +4576,8 @@ import type {
   CompositeRouteDecision,
   CompositeRouteEndpoint,
   CompositeRouteMatchType,
+  GroupDynamicRateDetail,
+  GroupDynamicRateEntry,
   GroupI18n,
   GroupPlatform,
   SubscriptionType,
@@ -4577,6 +4602,7 @@ import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import GroupDynamicRatePanel from "@/components/admin/group/GroupDynamicRatePanel.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -5222,6 +5248,32 @@ const showSortModal = ref(false);
 const submitting = ref(false);
 const sortSubmitting = ref(false);
 const editingGroup = ref<AdminGroup | null>(null);
+const dynamicRatesMap = ref<Record<number, GroupDynamicRateEntry>>({});
+const loadDynamicRates = async () => {
+  try {
+    dynamicRatesMap.value = await adminAPI.groups.listDynamicRates();
+  } catch (error) {
+    console.error("Failed to load dynamic group rates:", error);
+  }
+};
+const handleDynamicRateSynced = (detail: GroupDynamicRateDetail) => {
+  dynamicRatesMap.value = {
+    ...dynamicRatesMap.value,
+    [detail.group_id]: {
+      group_id: detail.group_id,
+      config: detail.config,
+      state: detail.state,
+    },
+  };
+  if (editingGroup.value && editingGroup.value.id === detail.group_id) {
+    editForm.rate_multiplier = detail.group_rate_multiplier;
+    editingGroup.value = {
+      ...editingGroup.value,
+      rate_multiplier: detail.group_rate_multiplier,
+    };
+  }
+  void loadGroups();
+};
 const deletingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
 const showRateMultipliersModal = ref(false);
@@ -7295,6 +7347,7 @@ const saveSortOrder = async () => {
 onMounted(() => {
   loadGroups();
   if (!authStore.isSimpleMode) {
+    void loadDynamicRates();
     void loadLiveCapability();
     loadModelAllowlistCandidates("create", 0, createForm.platform);
   }

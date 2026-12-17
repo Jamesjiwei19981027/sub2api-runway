@@ -1102,6 +1102,106 @@ export interface UpstreamBillingData {
   effective_rate_multiplier: number
   timezone?: string
   observed_at: string
+  probe_source?: 'sub2api' | 'newapi_usage_delta' | string
+  probe_endpoint?: string
+  upstream_balance_usd?: number
+  upstream_token_used_usd?: number
+  upstream_token_name?: string
+  newapi_awaiting_traffic?: boolean
+  newapi_last_window_upstream_usd?: number
+  newapi_last_window_local_usd?: number
+  newapi_last_window_requests?: number
+  newapi_pending_local_usd?: number
+}
+
+export interface UpstreamTokenInflationAnomaly {
+  suspect: boolean
+  anomaly_count: number
+  last_anomalous_cached_tokens: number
+  last_anomaly_at: string
+}
+
+export interface GroupDynamicRateConfig {
+  enabled: boolean
+  upstream_aggregation: 'max' | 'avg'
+  markup_multiplier: number
+  vip_min_markup: number
+  min_rate: number
+  max_rate: number
+  step: number
+  min_change_percent: number
+  cooldown_minutes: number
+  confirm_cycles: number
+  auto_enable_account_probes: boolean
+}
+
+export interface GroupDynamicRateEvent {
+  timestamp: string
+  old_rate: number
+  new_rate: number
+  old_vip_floor: number
+  new_vip_floor: number
+  upstream_ref_rate: number
+  account_count: number
+  trigger: string
+  reason: string
+}
+
+export interface GroupDynamicRateState {
+  last_upstream_ref_rate: number
+  last_upstream_account_count: number
+  current_rate: number
+  vip_floor_rate: number
+  pending_target_rate?: number
+  pending_confirm_count?: number
+  last_evaluated_at?: string
+  last_adjusted_at?: string
+  last_adjustment_reason?: string
+  recent_events?: GroupDynamicRateEvent[]
+}
+
+export interface GroupDynamicRateEntry {
+  group_id: number
+  config: GroupDynamicRateConfig
+  state: GroupDynamicRateState
+}
+
+export interface GroupDynamicRateAccountSample {
+  account_id: number
+  account_name: string
+  account_type: string
+  status: string
+  schedulable: boolean
+  effective_rate: number
+  probe_enabled: boolean
+  rate_sync_enabled: boolean
+  probe_status?: string
+  probe_source?: string
+  awaiting_calibration?: boolean
+  upstream_balance_usd?: number | null
+  token_inflation_anomaly?: UpstreamTokenInflationAnomaly | null
+}
+
+export interface GroupDynamicRateDetail {
+  group_id: number
+  group_name: string
+  group_rate_multiplier: number
+  config: GroupDynamicRateConfig
+  state: GroupDynamicRateState
+  preview_upstream_ref: number
+  preview_target_rate: number
+  preview_vip_floor_rate: number
+  preview_account_count: number
+  upstream_accounts: GroupDynamicRateAccountSample[]
+}
+
+export interface PublicGroupDynamicRate {
+  enabled: boolean
+  current_rate: number
+  min_rate: number
+  max_rate: number
+  vip_floor_rate?: number
+  last_adjusted_at?: string
 }
 
 export type UpstreamBillingProbeStatus = 'ok' | 'unsupported' | 'failed'
@@ -1135,6 +1235,7 @@ export interface UpstreamBillingProbeResult {
 export interface UpstreamBillingRateSnapshotItem {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
+  token_inflation_anomaly?: UpstreamTokenInflationAnomaly | null
 }
 
 export interface UpstreamBillingRatesResponse {

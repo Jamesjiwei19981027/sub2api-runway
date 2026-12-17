@@ -208,6 +208,7 @@
                   :peak-start="row.group.peak_start"
                   :peak-end="row.group.peak_end"
                   :peak-rate-multiplier="row.group.peak_rate_multiplier"
+                  :dynamic-rate="dynamicGroupRates[row.group.id] ?? null"
                 />
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
@@ -1439,6 +1440,7 @@ let resetTimer: ReturnType<typeof setInterval> | null = null
 const usageStats = ref<Record<string, BatchApiKeyUsageStats>>({})
 const usageLoading = ref(false)
 const userGroupRates = ref<Record<number, number>>({})
+const dynamicGroupRates = ref<Record<number, import('@/types').PublicGroupDynamicRate>>({})
 
 const pagination = ref({
   page: 1,
@@ -1768,8 +1770,12 @@ const loadUserGroupRates = async () => {
     userGroupRates.value = cached
   }
   try {
-    const next = await userGroupsAPI.getUserGroupRates()
+    const [next, dyn] = await Promise.all([
+      userGroupsAPI.getUserGroupRates(),
+      userGroupsAPI.getDynamicRates().catch(() => ({} as Record<number, import('@/types').PublicGroupDynamicRate>))
+    ])
     userGroupRates.value = next
+    dynamicGroupRates.value = dyn
     writeViewCache('user.keys.rates', next)
   } catch (error) {
     console.error('Failed to load user group rates:', error)

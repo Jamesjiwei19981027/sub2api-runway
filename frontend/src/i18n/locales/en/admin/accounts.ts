@@ -370,7 +370,14 @@ export default {
         noEligibleAccounts: 'Select API key accounts',
         batchLimit: 'A batch can probe at most 20 accounts',
         batchCompleted: 'Probed {count} account(s)',
-        batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed'
+        batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed',
+        probeSourceSub2API: 'Source: Sub2API billing endpoint',
+        probeSourceNewAPI: 'Source: NewAPI/OneAPI zero-cost usage delta (keep upstream key dedicated to this site)',
+        newapiAwaitingTraffic: 'Baseline anchored; real multiplier will compute automatically after $0.05 traffic',
+        upstreamBalance: 'Upstream balance: ${value}',
+        newapiLastWindow: 'Last sample window: upstream ${upstream} / standard ${local} ({requests} reqs)',
+        tokenInflationBadge: 'Token Suspect',
+        tokenInflationWarning: 'Detected OpenAI cached_tokens not divisible by 128 (last {cached}, total {count} hits). Upstream may be inflating token counts.'
       },
       allPrivacyModes: 'All Privacy States',
       privacyUnset: 'Unset',

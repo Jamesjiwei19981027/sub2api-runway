@@ -113,6 +113,18 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 	}
 }
 
+// SetDynamicVIPFloorProvider connects live dynamic-rate VIP floor protection to
+// OpenAI/Grok gateway rate resolution.
+func (s *OpenAIGatewayService) SetDynamicVIPFloorProvider(provider GroupDynamicVIPFloorProvider) {
+	if s == nil {
+		return
+	}
+	if s.userGroupRateResolver == nil {
+		s.userGroupRateResolver = newUserGroupRateResolver(nil, nil, resolveUserGroupRateCacheTTL(s.cfg), nil, "service.openai_gateway")
+	}
+	s.userGroupRateResolver.SetVIPFloorProvider(provider)
+}
+
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by OpenAI usage billing.
 func (s *OpenAIGatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	if s == nil {
@@ -218,6 +230,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Resolve，以免污染 user:group 倍率缓存。
 	baseMultiplier := multiplier
 	pricingAt := openAIUsagePricingAt(input)
+	RecordOpenAICachedTokensObservation(billingAccount, result.Usage.CacheReadInputTokens, pricingAt)
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
 	videoMultiplier := resolveVideoRateMultiplier(apiKey, baseMultiplier)
 

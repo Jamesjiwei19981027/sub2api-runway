@@ -216,7 +216,14 @@ export default {
         noEligibleAccounts: '请选择 API Key 账号',
         batchLimit: '每次最多探测 20 个账号',
         batchCompleted: '已完成 {count} 个账号的倍率探测',
-        batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个'
+        batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个',
+        probeSourceSub2API: '探测方式：Sub2API 计费接口',
+        probeSourceNewAPI: '探测方式：NewAPI/OneAPI 零成本用量反推（请确保该上游 Key 仅本站独占）',
+        newapiAwaitingTraffic: '已记录基准锚点，累计满 $0.05 流量后自动算出实测倍率',
+        upstreamBalance: '上游剩余额度：${value}',
+        newapiLastWindow: '最近采样窗口：上游实扣 ${upstream} / 官网原价 ${local}（{requests} 笔）',
+        tokenInflationBadge: '疑似虚标',
+        tokenInflationWarning: '检测到该上游返回了非 128 整数倍的 cached_tokens（最近 {cached}，累计 {count} 次），疑似存在 Token 虚标，请核查账单！'
       },
       allPrivacyModes: '全部Privacy状态',
       privacyUnset: '未设置',

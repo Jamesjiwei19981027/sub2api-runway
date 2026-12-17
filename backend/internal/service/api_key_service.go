@@ -294,6 +294,7 @@ type APIKeyService struct {
 	groupRepo                 GroupRepository
 	userSubRepo               UserSubscriptionRepository
 	userGroupRateRepo         UserGroupRateRepository
+	dynamicVIPFloorProvider   GroupDynamicVIPFloorProvider
 	cache                     APIKeyCache
 	rateLimitCacheInvalid     RateLimitCacheInvalidator // optional: invalidate Redis rate limit cache
 	concurrencyService        *ConcurrencyService
@@ -363,6 +364,16 @@ func NewAPIKeyService(
 	svc.authLookupSlots = make(chan struct{}, lookupConcurrency)
 	svc.invalidAuthAbuse = newInvalidAuthAbuseLimiter(cfg)
 	return svc
+}
+
+// SetDynamicVIPFloorProvider connects live dynamic-rate VIP floor protection so
+// user-facing endpoints (GET /api/v1/groups/rates, Model Plaza, Available Channels)
+// display the exact same effective rate that billing applies.
+func (s *APIKeyService) SetDynamicVIPFloorProvider(provider GroupDynamicVIPFloorProvider) {
+	if s == nil {
+		return
+	}
+	s.dynamicVIPFloorProvider = provider
 }
 
 // SetRateLimitCacheInvalidator sets the optional rate limit cache invalidator.
@@ -1125,7 +1136,8 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	return allowed, user.RestrictPublicGroups, nil
 }
 
-// GetUserGroupRates 获取用户的专属分组倍率配置
+// GetUserGroupRates 获取用户的专属分组倍率配置（如分组启用动态成本保护且
+// 触发 VIP 保底线，则实时返回抬升后的有效倍率，保证前端展示与实际扣费一致）。
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
 	if s.userGroupRateRepo == nil {
@@ -1134,6 +1146,14 @@ func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (ma
 	rates, err := s.userGroupRateRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user group rates: %w", err)
+	}
+	if s.dynamicVIPFloorProvider != nil && len(rates) > 0 {
+		for groupID, userRate := range rates {
+			floor := s.dynamicVIPFloorProvider.VIPFloorForGroup(groupID)
+			if floor > 0 && userRate < floor {
+				rates[groupID] = floor
+			}
+		}
 	}
 	return rates, nil
 }

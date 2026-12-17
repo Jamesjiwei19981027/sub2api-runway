@@ -31,6 +31,24 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 	return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 }
 
+// SetDynamicVIPFloorProvider connects live dynamic-rate VIP floor protection to
+// gateway rate resolution so custom user rates never drop below the protective floor.
+func (s *GatewayService) SetDynamicVIPFloorProvider(provider GroupDynamicVIPFloorProvider) {
+	if s == nil {
+		return
+	}
+	if s.userGroupRateResolver == nil {
+		s.userGroupRateResolver = newUserGroupRateResolver(
+			s.userGroupRateRepo,
+			s.userGroupRateCache,
+			resolveUserGroupRateCacheTTL(s.cfg),
+			&s.userGroupRateSF,
+			"service.gateway",
+		)
+	}
+	s.userGroupRateResolver.SetVIPFloorProvider(provider)
+}
+
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by usage billing.
 func (s *GatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	return s.getUserGroupRateMultiplier(ctx, userID, groupID, groupDefaultMultiplier)

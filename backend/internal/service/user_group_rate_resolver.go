@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -10,12 +11,53 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+// userGroupRateUseGroupDefault is stored in cache when a user has no explicit
+// per-group override, so subsequent requests always pick up the live
+// groupDefaultMultiplier immediately when dynamic pricing adjusts it.
+type userGroupRateUseGroupDefault struct{}
+
 type userGroupRateResolver struct {
 	repo         UserGroupRateRepository
 	cache        *gocache.Cache
 	cacheTTL     time.Duration
 	sf           *singleflight.Group
 	logComponent string
+
+	floorMu       sync.RWMutex
+	floorProvider GroupDynamicVIPFloorProvider
+}
+
+func (r *userGroupRateResolver) SetVIPFloorProvider(provider GroupDynamicVIPFloorProvider) {
+	if r == nil {
+		return
+	}
+	r.floorMu.Lock()
+	r.floorProvider = provider
+	r.floorMu.Unlock()
+}
+
+func (r *userGroupRateResolver) applyVIPFloor(groupID int64, userRate, groupDefaultMultiplier float64) float64 {
+	if r == nil || groupID <= 0 {
+		return userRate
+	}
+	r.floorMu.RLock()
+	provider := r.floorProvider
+	r.floorMu.RUnlock()
+	if provider == nil {
+		return userRate
+	}
+	floor := provider.VIPFloorForGroup(groupID)
+	if floor <= 0 {
+		return userRate
+	}
+	effectiveFloor := floor
+	if groupDefaultMultiplier > 0 && effectiveFloor > groupDefaultMultiplier {
+		effectiveFloor = groupDefaultMultiplier
+	}
+	if userRate < effectiveFloor {
+		return effectiveFloor
+	}
+	return userRate
 }
 
 func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache, cacheTTL time.Duration, sf *singleflight.Group, logComponent string) *userGroupRateResolver {
@@ -49,9 +91,13 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	key := fmt.Sprintf("%d:%d", userID, groupID)
 	if r.cache != nil {
 		if cached, ok := r.cache.Get(key); ok {
-			if multiplier, castOK := cached.(float64); castOK {
+			switch v := cached.(type) {
+			case userGroupRateUseGroupDefault:
 				userGroupRateCacheHitTotal.Add(1)
-				return multiplier
+				return groupDefaultMultiplier
+			case float64:
+				userGroupRateCacheHitTotal.Add(1)
+				return r.applyVIPFloor(groupID, v, groupDefaultMultiplier)
 			}
 		}
 	}
@@ -63,9 +109,13 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	value, err, shared := r.sf.Do(key, func() (any, error) {
 		if r.cache != nil {
 			if cached, ok := r.cache.Get(key); ok {
-				if multiplier, castOK := cached.(float64); castOK {
+				switch v := cached.(type) {
+				case userGroupRateUseGroupDefault:
 					userGroupRateCacheHitTotal.Add(1)
-					return multiplier, nil
+					return v, nil
+				case float64:
+					userGroupRateCacheHitTotal.Add(1)
+					return v, nil
 				}
 			}
 		}
@@ -76,10 +126,13 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 			return nil, repoErr
 		}
 
-		multiplier := groupDefaultMultiplier
-		if userRate != nil {
-			multiplier = *userRate
+		if userRate == nil {
+			if r.cache != nil {
+				r.cache.Set(key, userGroupRateUseGroupDefault{}, r.cacheTTL)
+			}
+			return userGroupRateUseGroupDefault{}, nil
 		}
+		multiplier := *userRate
 		if r.cache != nil {
 			r.cache.Set(key, multiplier, r.cacheTTL)
 		}
@@ -94,10 +147,13 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		return groupDefaultMultiplier
 	}
 
-	multiplier, ok := value.(float64)
-	if !ok {
+	switch v := value.(type) {
+	case userGroupRateUseGroupDefault:
+		return groupDefaultMultiplier
+	case float64:
+		return r.applyVIPFloor(groupID, v, groupDefaultMultiplier)
+	default:
 		userGroupRateCacheFallbackTotal.Add(1)
 		return groupDefaultMultiplier
 	}
-	return multiplier
 }

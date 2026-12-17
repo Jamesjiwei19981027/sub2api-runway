@@ -12,11 +12,20 @@
       </template>
       <div class="space-y-1">
         <template v-if="hasEffectiveRate && data">
-          <p>{{ t('admin.accounts.upstreamBilling.groupRate', { value: data.group_rate_multiplier }) }}</p>
-          <p v-if="data.user_rate_multiplier != null">
+          <p v-if="isNewAPIProbe" class="text-sky-300">
+            {{ t('admin.accounts.upstreamBilling.probeSourceNewAPI') }}
+          </p>
+          <p v-else-if="data.probe_source === 'sub2api' || data.object === 'sub2api.key_billing'" class="text-gray-300">
+            {{ t('admin.accounts.upstreamBilling.probeSourceSub2API') }}
+          </p>
+          <p v-if="isNewAPIProbe && data.newapi_awaiting_traffic" class="text-amber-300">
+            {{ t('admin.accounts.upstreamBilling.newapiAwaitingTraffic') }}
+          </p>
+          <p v-if="!isNewAPIProbe">{{ t('admin.accounts.upstreamBilling.groupRate', { value: data.group_rate_multiplier }) }}</p>
+          <p v-if="!isNewAPIProbe && data.user_rate_multiplier != null">
             {{ t('admin.accounts.upstreamBilling.userRate', { value: data.user_rate_multiplier }) }}
           </p>
-          <p>
+          <p v-if="!isNewAPIProbe">
             {{
               data.peak_rate_enabled
                 ? t('admin.accounts.upstreamBilling.peakRate', {
@@ -26,6 +35,18 @@
                     timezone: data.timezone
                   })
                 : t('admin.accounts.upstreamBilling.noPeakRate')
+            }}
+          </p>
+          <p v-if="data.upstream_balance_usd != null">
+            {{ t('admin.accounts.upstreamBilling.upstreamBalance', { value: data.upstream_balance_usd.toFixed(2) }) }}
+          </p>
+          <p v-if="isNewAPIProbe && data.newapi_last_window_requests != null">
+            {{
+              t('admin.accounts.upstreamBilling.newapiLastWindow', {
+                upstream: Number(data.newapi_last_window_upstream_usd ?? 0).toFixed(4),
+                local: Number(data.newapi_last_window_local_usd ?? 0).toFixed(4),
+                requests: data.newapi_last_window_requests
+              })
             }}
           </p>
           <p>{{ t('admin.accounts.upstreamBilling.effectiveRate', { value: currentEffectiveRate ?? '-' }) }}</p>
@@ -63,8 +84,28 @@
           {{ t('admin.accounts.upstreamBilling.globalProbeState') }}
           <span class="text-red-400">{{ t('admin.accounts.upstreamBilling.disabled') }}</span>
         </p>
+        <p
+          v-if="tokenInflationAnomaly?.suspect"
+          class="mt-1 rounded bg-red-900/40 px-1.5 py-1 text-red-200"
+          data-testid="upstream-billing-token-inflation"
+        >
+          {{
+            t('admin.accounts.upstreamBilling.tokenInflationWarning', {
+              cached: tokenInflationAnomaly.last_anomalous_cached_tokens,
+              count: tokenInflationAnomaly.anomaly_count
+            })
+          }}
+        </p>
       </div>
     </HelpTooltip>
+    <span
+      v-if="tokenInflationAnomaly?.suspect"
+      class="whitespace-nowrap rounded bg-red-100 px-1 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-900/40 dark:text-red-300"
+      :title="t('admin.accounts.upstreamBilling.tokenInflationWarning', { cached: tokenInflationAnomaly.last_anomalous_cached_tokens, count: tokenInflationAnomaly.anomaly_count })"
+      data-testid="upstream-billing-token-inflation-badge"
+    >
+      {{ t('admin.accounts.upstreamBilling.tokenInflationBadge') }}
+    </span>
     <span v-if="hasEffectiveRate && statusLabel" :class="statusClass" class="whitespace-nowrap text-[10px] font-medium">
       {{ statusLabel }}
     </span>
@@ -89,15 +130,17 @@ import { useI18n } from 'vue-i18n'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, UpstreamBillingProbeSnapshot } from '@/types'
+import type { Account, UpstreamBillingProbeSnapshot, UpstreamTokenInflationAnomaly } from '@/types'
 
 const props = withDefaults(defineProps<{
   account: Account
   now: number
   probing?: boolean
   globalProbeEnabled?: boolean
+  tokenInflationAnomaly?: UpstreamTokenInflationAnomaly | null
 }>(), {
-  globalProbeEnabled: true
+  globalProbeEnabled: true,
+  tokenInflationAnomaly: null
 })
 
 defineEmits<{
@@ -110,6 +153,7 @@ const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 const eligible = computed(() => props.account.type === 'apikey')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
 const data = computed(() => snapshot.value?.data)
+const isNewAPIProbe = computed(() => data.value?.probe_source === 'newapi_usage_delta')
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
 const nextProbeAt = computed(() => {
   const value = snapshot.value?.next_probe_at

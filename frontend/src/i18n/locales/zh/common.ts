@@ -5,6 +5,8 @@ export default {
     justNow: '刚刚',
     peakRateTooltip: '高峰倍率：{window}',
     peakRateImageNote: '；token 计费的图片 token 同样适用，图片按次计费不受高峰影响',
+    dynamicRateBadge: '动态',
+    dynamicRateTooltip: '公开动态倍率：随上游真实成本自动浮动，当前区间 {min}x ~ {max}x（不改 Token，账单按实时倍率公开结算）',
     save: '保存',
     saved: '保存成功',
     deleted: '删除成功',

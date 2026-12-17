@@ -375,6 +375,7 @@
               :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
               :now="upstreamBillingNow"
               :probing="probingUpstreamBilling.has(row.id)"
+              :token-inflation-anomaly="tokenInflationAnomalies[row.id] ?? null"
               @probe="handleProbeUpstreamBilling(row)"
             />
           </template>
@@ -623,6 +624,7 @@ const togglingSchedulable = ref<number | null>(null)
 const menu = reactive<{show:boolean, acc:Account|null, anchorRect:DOMRect|null}>({ show: false, acc: null, anchorRect: null })
 const exportingData = ref(false)
 const probingUpstreamBilling = reactive(new Set<number>())
+const tokenInflationAnomalies = ref<Record<number, import('@/types').UpstreamTokenInflationAnomaly | null>>({})
 const upstreamBillingProbeGloballyEnabled = ref<boolean | undefined>(undefined)
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
@@ -1245,6 +1247,11 @@ const applyUpstreamBillingRateSnapshots = async (
   }
 
   const itemsByID = new Map(result.items.map(item => [item.account_id, item]))
+  const nextAnomalies: Record<number, import('@/types').UpstreamTokenInflationAnomaly | null> = { ...tokenInflationAnomalies.value }
+  for (const item of result.items) {
+    nextAnomalies[item.account_id] = item.token_inflation_anomaly ?? null
+  }
+  tokenInflationAnomalies.value = nextAnomalies
   let changed = false
   const nextAccounts = accounts.value.map(account => {
     const item = itemsByID.get(account.id)

@@ -13,7 +13,10 @@ import type {
   CompositeRouteDecision,
   CreateGroupRequest,
   UpdateGroupRequest,
-  PaginatedResponse
+  PaginatedResponse,
+  GroupDynamicRateConfig,
+  GroupDynamicRateDetail,
+  GroupDynamicRateEntry
 } from '@/types'
 
 export interface LiveCapability {
@@ -470,6 +473,29 @@ export async function getCapacitySummary(): Promise<
   return data
 }
 
+export async function listDynamicRates(): Promise<Record<number, GroupDynamicRateEntry>> {
+  const { data } = await apiClient.get<Record<number, GroupDynamicRateEntry> | null>('/admin/groups/dynamic-rates')
+  return data || {}
+}
+
+export async function getDynamicRate(id: number): Promise<GroupDynamicRateDetail> {
+  const { data } = await apiClient.get<GroupDynamicRateDetail>(`/admin/groups/${id}/dynamic-rate`)
+  return data
+}
+
+export async function updateDynamicRate(
+  id: number,
+  payload: GroupDynamicRateConfig & { apply_now?: boolean }
+): Promise<GroupDynamicRateDetail> {
+  const { data } = await apiClient.put<GroupDynamicRateDetail>(`/admin/groups/${id}/dynamic-rate`, payload)
+  return data
+}
+
+export async function syncDynamicRateNow(id: number): Promise<GroupDynamicRateDetail> {
+  const { data } = await apiClient.post<GroupDynamicRateDetail>(`/admin/groups/${id}/dynamic-rate/sync`)
+  return data
+}
+
 export const groupsAPI = {
   list,
   getAll,
@@ -498,7 +524,11 @@ export const groupsAPI = {
   batchSetGroupRPMOverrides,
   updateSortOrder,
   getUsageSummary,
-  getCapacitySummary
+  getCapacitySummary,
+  listDynamicRates,
+  getDynamicRate,
+  updateDynamicRate,
+  syncDynamicRateNow
 }
 
 export default groupsAPI

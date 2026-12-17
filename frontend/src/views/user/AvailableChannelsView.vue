@@ -38,6 +38,7 @@
           :rows="filteredChannels"
           :loading="loading"
           :user-group-rates="userGroupRates"
+          :dynamic-group-rates="dynamicGroupRates"
           pricing-key-prefix="availableChannels.pricing"
           :no-pricing-label="t('availableChannels.noPricing')"
           :no-models-label="t('availableChannels.noModels')"
@@ -57,6 +58,7 @@ import Icon from '@/components/icons/Icon.vue'
 import AvailableChannelsTable from '@/components/channels/AvailableChannelsTable.vue'
 import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
+import type { PublicGroupDynamicRate } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { readViewCache, writeViewCache } from '@/utils/viewCache'
@@ -69,9 +71,11 @@ const appStore = useAppStore()
 const cachedChannels = readViewCache<{
   list: UserAvailableChannel[]
   rates: Record<number, number>
+  dynamicRates?: Record<number, PublicGroupDynamicRate>
 }>('user.availableChannels', CHANNELS_CACHE_TTL_MS)
 const channels = ref<UserAvailableChannel[]>(cachedChannels?.list ?? [])
 const userGroupRates = ref<Record<number, number>>(cachedChannels?.rates ?? {})
+const dynamicGroupRates = ref<Record<number, PublicGroupDynamicRate>>(cachedChannels?.dynamicRates ?? {})
 const loading = ref(false)
 const searchQuery = ref('')
 
@@ -114,16 +118,21 @@ async function loadChannels() {
   try {
     // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
     // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
-    const [list, rates] = await Promise.all([
+    const [list, rates, dynamicRates] = await Promise.all([
       userChannelsAPI.getAvailable(),
       userGroupsAPI.getUserGroupRates().catch((err: unknown) => {
         console.error('Failed to load user group rates:', err)
         return {} as Record<number, number>
       }),
+      userGroupsAPI.getDynamicRates().catch((err: unknown) => {
+        console.error('Failed to load dynamic group rates:', err)
+        return {} as Record<number, PublicGroupDynamicRate>
+      }),
     ])
     channels.value = list
     userGroupRates.value = rates
-    writeViewCache('user.availableChannels', { list, rates })
+    dynamicGroupRates.value = dynamicRates
+    writeViewCache('user.availableChannels', { list, rates, dynamicRates })
   } catch (err: unknown) {
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {

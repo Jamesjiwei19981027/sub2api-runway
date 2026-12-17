@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from './client'
-import type { Group } from '@/types'
+import type { Group, PublicGroupDynamicRate } from '@/types'
 
 /**
  * Get available groups that the current user can bind to API keys
@@ -27,9 +27,19 @@ export async function getUserGroupRates(): Promise<Record<number, number>> {
   return data || {}
 }
 
+/**
+ * Get public dynamic-rate ranges and current rates for enabled groups
+ * @returns Map of group_id to PublicGroupDynamicRate
+ */
+export async function getDynamicRates(): Promise<Record<number, PublicGroupDynamicRate>> {
+  const { data } = await apiClient.get<Record<number, PublicGroupDynamicRate> | null>('/groups/dynamic-rates')
+  return data || {}
+}
+
 export const userGroupsAPI = {
   getAvailable,
-  getUserGroupRates
+  getUserGroupRates,
+  getDynamicRates
 }
 
 export default userGroupsAPI
