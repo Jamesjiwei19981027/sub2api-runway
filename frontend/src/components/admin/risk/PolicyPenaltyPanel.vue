@@ -131,6 +131,33 @@
           </div>
         </div>
 
+        <!-- 内置守卫适用范围与对话降敏配置 -->
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div class="rounded-xl border border-gray-200/80 p-4 dark:border-dark-700">
+            <label class="input-label">{{ t('admin.riskControl.penalty.builtinGuardScope') }}</label>
+            <select v-model="form.builtin_guard_scope" class="input mt-1">
+              <option value="video_only">{{ t('admin.riskControl.penalty.scopeVideoOnly') }}</option>
+              <option value="media_only">{{ t('admin.riskControl.penalty.scopeMediaOnly') }}</option>
+              <option value="all">{{ t('admin.riskControl.penalty.scopeAll') }}</option>
+            </select>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.riskControl.penalty.builtinGuardScopeHint') }}
+            </p>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-gray-200/80 p-4 dark:border-dark-700">
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-gray-900 dark:text-white">
+                {{ t('admin.riskControl.penalty.penalizeTextUpstream') }}
+              </p>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.riskControl.penalty.penalizeTextUpstreamHint') }}
+              </p>
+            </div>
+            <Toggle v-model="form.penalize_text_upstream" />
+          </div>
+        </div>
+
         <!-- 倍率与基数参数 -->
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>
@@ -552,6 +579,8 @@ const publishingAnnouncement = ref(false)
 const form = reactive<PolicyPenaltyConfig>({
   enabled: true,
   builtin_guard_enabled: true,
+  builtin_guard_scope: 'video_only',
+  penalize_text_upstream: false,
   warning_threshold: 3,
   tier1_multiplier: 2,
   tier2_multiplier: 4,
@@ -663,6 +692,8 @@ async function saveConfig() {
     const updated = await policyPenaltyAPI.updateConfig({
       enabled: form.enabled,
       builtin_guard_enabled: form.builtin_guard_enabled,
+      builtin_guard_scope: form.builtin_guard_scope || 'video_only',
+      penalize_text_upstream: Boolean(form.penalize_text_upstream),
       warning_threshold: Math.min(100, Math.max(1, warningThreshold || 3)),
       tier1_multiplier: Math.min(20, Math.max(1, tier1)),
       tier2_multiplier: Math.min(50, Math.max(tier1, tier2)),

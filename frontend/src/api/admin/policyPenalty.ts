@@ -1,8 +1,12 @@
 import { apiClient } from '../client'
 
+export type PolicyGuardScope = 'video_only' | 'media_only' | 'all'
+
 export interface PolicyPenaltyConfig {
   enabled: boolean
   builtin_guard_enabled: boolean
+  builtin_guard_scope: PolicyGuardScope
+  penalize_text_upstream: boolean
   warning_threshold: number
   tier1_multiplier: number
   tier2_multiplier: number

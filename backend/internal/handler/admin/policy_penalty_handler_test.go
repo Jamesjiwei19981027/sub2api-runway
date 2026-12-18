@@ -37,6 +37,23 @@ func TestPolicyPenaltyAdminEndpoints_ConfigValidationUsersResetAndEvents(t *test
 	require.Contains(t, wGet.Body.String(), `"warning_threshold":3`)
 	require.Contains(t, wGet.Body.String(), `"tier1_multiplier":2`)
 	require.Contains(t, wGet.Body.String(), `"tier2_multiplier":4`)
+	require.Contains(t, wGet.Body.String(), `"builtin_guard_scope":"video_only"`)
+	require.Contains(t, wGet.Body.String(), `"penalize_text_upstream":false`)
+
+	// 1b. PUT invalid builtin_guard_scope -> HTTP 400
+	badScopePayload, _ := json.Marshal(service.PolicyPenaltyConfig{
+		Enabled:             true,
+		BuiltinGuardEnabled: true,
+		BuiltinGuardScope:   "invalid",
+		WarningThreshold:    3,
+		Tier1Multiplier:     2.0,
+		Tier2Multiplier:     4.0,
+	})
+	wBadScope := httptest.NewRecorder()
+	reqBadScope := httptest.NewRequest(http.MethodPut, "/api/v1/admin/risk-control/penalty/config", bytes.NewReader(badScopePayload))
+	reqBadScope.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(wBadScope, reqBadScope)
+	require.Equal(t, http.StatusBadRequest, wBadScope.Code)
 
 	// 2. PUT invalid config (tier2 < tier1) -> HTTP 400
 	badPayload, _ := json.Marshal(service.PolicyPenaltyConfig{
@@ -54,16 +71,18 @@ func TestPolicyPenaltyAdminEndpoints_ConfigValidationUsersResetAndEvents(t *test
 
 	// 3. PUT valid config with fractional multipliers and custom terms -> HTTP 200
 	okPayload, _ := json.Marshal(service.PolicyPenaltyConfig{
-		Enabled:             true,
-		BuiltinGuardEnabled: true,
-		WarningThreshold:    3,
-		Tier1Multiplier:     2.5,
-		Tier2Multiplier:     4.5,
-		TextBasePenaltyUSD:  0.15,
-		ImageBasePenaltyUSD: 0.30,
-		VideoBasePenaltyUSD: 0.60,
-		SendWarningEmail:    true,
-		CustomBlockedTerms:  []string{"banned_phrase_1", "banned_phrase_1", "  banned_phrase_2 "},
+		Enabled:              true,
+		BuiltinGuardEnabled:  true,
+		BuiltinGuardScope:    service.PolicyGuardScopeMediaOnly,
+		PenalizeTextUpstream: false,
+		WarningThreshold:     3,
+		Tier1Multiplier:      2.5,
+		Tier2Multiplier:      4.5,
+		TextBasePenaltyUSD:   0.15,
+		ImageBasePenaltyUSD:  0.30,
+		VideoBasePenaltyUSD:  0.60,
+		SendWarningEmail:     true,
+		CustomBlockedTerms:   []string{"banned_phrase_1", "banned_phrase_1", "  banned_phrase_2 "},
 	})
 	wOK := httptest.NewRecorder()
 	reqOK := httptest.NewRequest(http.MethodPut, "/api/v1/admin/risk-control/penalty/config", bytes.NewReader(okPayload))
@@ -71,6 +90,7 @@ func TestPolicyPenaltyAdminEndpoints_ConfigValidationUsersResetAndEvents(t *test
 	r.ServeHTTP(wOK, reqOK)
 	require.Equal(t, http.StatusOK, wOK.Code)
 	require.Contains(t, wOK.Body.String(), `"tier1_multiplier":2.5`)
+	require.Contains(t, wOK.Body.String(), `"builtin_guard_scope":"media_only"`)
 	require.Contains(t, wOK.Body.String(), `"banned_phrase_2"`)
 
 	// 4. Seed one violation event, inspect users & events, then reset user

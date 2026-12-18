@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -172,10 +173,16 @@ func applyPolicyPenaltyGuardAndCharge(
 		return decision
 	}
 
+	endpoint := GetInboundEndpoint(c)
+	if endpoint == "" && c.Request.URL != nil {
+		endpoint = c.Request.URL.Path
+	}
+
 	source := service.PolicyPenaltySourcePreAudit
+	var guardMatch service.BuiltinPolicyGuardMatch
 	if decision.AllowNextStage {
-		match := penaltySvc.CheckBuiltinGuard(c.Request.Context(), protocol, model, body)
-		if !match.Blocked {
+		guardMatch = penaltySvc.CheckBuiltinGuardWithEndpoint(c.Request.Context(), protocol, model, endpoint, body)
+		if !guardMatch.Blocked {
 			return decision
 		}
 		source = service.PolicyPenaltySourceBuiltinGuard
@@ -183,7 +190,7 @@ func applyPolicyPenaltyGuardAndCharge(
 			Kind:           securityaudit.DecisionBlock,
 			HTTPStatus:     http.StatusForbidden,
 			ErrorCode:      "content_policy_violation",
-			ClientMessage:  match.Reason,
+			ClientMessage:  guardMatch.Reason,
 			AllowNextStage: false,
 			Legacy:         decision.Legacy,
 			Prompt:         decision.Prompt,
@@ -244,20 +251,30 @@ func applyPolicyPenaltyGuardAndCharge(
 			baseCost = f
 		}
 	}
-	endpoint := ""
-	if c.Request.URL != nil {
-		endpoint = c.Request.URL.Path
-	}
 	reqType := service.ClassifyPolicyRequestType(protocol, model, endpoint)
 	reason := strings.TrimSpace(decision.ClientMessage)
 	if reason == "" {
 		reason = strings.TrimSpace(decision.ErrorCode)
 	}
+	auditReason := reason
+	if guardMatch.Blocked && (guardMatch.MatchedRule != "" || guardMatch.MatchedSnippet != "") {
+		auditReason = fmt.Sprintf("%s [rule=%s, match=%q]", reason, guardMatch.MatchedRule, guardMatch.MatchedSnippet)
+	}
 
-	reqID := firstNonEmptyString(c.GetString("request_id"), c.GetString("client_request_id"))
+	reqID := policyPenaltyRequestID(c)
 	if isWS && reqID != "" {
 		reqID = fmt.Sprintf("%s:%s:turn:%d", reqID, wsDedupe.stage, wsDedupe.turn)
 	}
+	dedupePayload := service.ExtractBuiltinGuardPromptText(body, reqType)
+	if dedupePayload == "" {
+		dedupePayload = string(body)
+	}
+	dedupeSum := sha256.Sum256([]byte(dedupePayload))
+	dedupeKey := fmt.Sprintf("%x", dedupeSum[:12])
+	if isWS {
+		dedupeKey = fmt.Sprintf("ws:%d:%s", wsDedupe.turn, dedupeKey)
+	}
+
 	res, err := penaltySvc.RecordViolationAndCharge(c.Request.Context(), service.PolicyPenaltyInput{
 		UserID:      userID,
 		UserEmail:   userEmail,
@@ -268,7 +285,8 @@ func applyPolicyPenaltyGuardAndCharge(
 		RequestType: reqType,
 		Protocol:    protocol,
 		Model:       model,
-		Reason:      reason,
+		Reason:      auditReason,
+		DedupeKey:   dedupeKey,
 		BaseCostUSD: baseCost,
 	})
 	if err == nil && res != nil && res.Applied {
@@ -370,6 +388,11 @@ func maybeChargeUpstreamPolicyViolation(c *gin.Context, responseBody []byte) {
 	}
 	model := strings.TrimSpace(c.GetString("ops_model"))
 	reqType := service.ClassifyPolicyRequestType("", model, path)
+	// Lower defense on text/chat upstream refusals by default so coding/academic users
+	// are not hit with 2x/4x fines on occasional upstream false refusals unless explicitly enabled.
+	if reqType == service.PolicyPenaltyRequestTypeText && !penaltySvc.GetConfig(c.Request.Context()).PenalizeTextUpstream {
+		return
+	}
 	reason := upstreamMsg
 	if reason == "" {
 		reason = "上游模型内容安全审核拒绝（content_policy_violation）"
@@ -380,7 +403,7 @@ func maybeChargeUpstreamPolicyViolation(c *gin.Context, responseBody []byte) {
 		UserEmail:   userEmail,
 		APIKeyID:    apiKeyID,
 		GroupID:     groupID,
-		RequestID:   firstNonEmptyString(c.GetString("request_id"), c.GetString("client_request_id")),
+		RequestID:   policyPenaltyRequestID(c),
 		Source:      service.PolicyPenaltySourceUpstreamModel,
 		RequestType: reqType,
 		Protocol:    path,
@@ -468,6 +491,29 @@ func securityAuditMessage(decision *securityaudit.Decision) string {
 		return decision.ClientMessage
 	}
 	return "Request blocked by content policy"
+}
+
+func policyPenaltyRequestID(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	clientCtxID := ""
+	if c.Request != nil {
+		if v, ok := c.Request.Context().Value(ctxkey.ClientRequestID).(string); ok {
+			clientCtxID = strings.TrimSpace(v)
+		}
+	}
+	headerID := ""
+	if c.Writer != nil {
+		headerID = strings.TrimSpace(c.Writer.Header().Get("X-Request-Id"))
+	}
+	return firstNonEmptyString(
+		contentModerationRequestID(c.Request.Context()),
+		clientCtxID,
+		c.GetString("request_id"),
+		c.GetString("client_request_id"),
+		headerID,
+	)
 }
 
 func cloneSecurityAuditGroupID(value *int64) *int64 {

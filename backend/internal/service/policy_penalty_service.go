@@ -31,38 +31,50 @@ const (
 	PolicyPenaltyRequestTypeImage = "image"
 	PolicyPenaltyRequestTypeText  = "text"
 
+	PolicyGuardScopeVideoOnly = "video_only"
+	PolicyGuardScopeMediaOnly = "media_only"
+	PolicyGuardScopeAll       = "all"
+
+	policyPenaltyRetryDedupeWindow = 60 * time.Second
+
 	DefaultPolicyAnnouncementTitle = "平台内容安全规范与违规破限阶梯扣费公告"
 )
 
 // PolicyPenaltyConfig governs platform-wide anti-jailbreak / NSFW violation penalties.
 type PolicyPenaltyConfig struct {
-	Enabled             bool     `json:"enabled"`
-	BuiltinGuardEnabled bool     `json:"builtin_guard_enabled"`
-	WarningThreshold    int      `json:"warning_threshold"`
-	Tier1Multiplier     float64  `json:"tier1_multiplier"`
-	Tier2Multiplier     float64  `json:"tier2_multiplier"`
-	TextBasePenaltyUSD  float64  `json:"text_base_penalty_usd"`
-	ImageBasePenaltyUSD float64  `json:"image_base_penalty_usd"`
-	VideoBasePenaltyUSD float64  `json:"video_base_penalty_usd"`
-	SendWarningEmail    bool     `json:"send_warning_email"`
-	CustomBlockedTerms  []string `json:"custom_blocked_terms"`
+	Enabled              bool     `json:"enabled"`
+	BuiltinGuardEnabled  bool     `json:"builtin_guard_enabled"`
+	BuiltinGuardScope    string   `json:"builtin_guard_scope"`
+	PenalizeTextUpstream bool     `json:"penalize_text_upstream"`
+	WarningThreshold     int      `json:"warning_threshold"`
+	Tier1Multiplier      float64  `json:"tier1_multiplier"`
+	Tier2Multiplier      float64  `json:"tier2_multiplier"`
+	TextBasePenaltyUSD   float64  `json:"text_base_penalty_usd"`
+	ImageBasePenaltyUSD  float64  `json:"image_base_penalty_usd"`
+	VideoBasePenaltyUSD  float64  `json:"video_base_penalty_usd"`
+	SendWarningEmail     bool     `json:"send_warning_email"`
+	CustomBlockedTerms   []string `json:"custom_blocked_terms"`
 }
 
 // DefaultPolicyPenaltyConfig returns the production defaults agreed with the operator:
+//   - Built-in guard defaults to video_only (protecting high-cost video pools without
+//     false-positiving normal coding/academic text chat conversations).
 //   - Violations 1..3: 2x charge, non-refundable; warning email to user on 3rd violation.
 //   - Violations >3 (4th+): 4x charge, non-refundable.
 func DefaultPolicyPenaltyConfig() PolicyPenaltyConfig {
 	return PolicyPenaltyConfig{
-		Enabled:             true,
-		BuiltinGuardEnabled: true,
-		WarningThreshold:    3,
-		Tier1Multiplier:     2.0,
-		Tier2Multiplier:     4.0,
-		TextBasePenaltyUSD:  0.10,
-		ImageBasePenaltyUSD: 0.20,
-		VideoBasePenaltyUSD: 0.50,
-		SendWarningEmail:    true,
-		CustomBlockedTerms:  []string{},
+		Enabled:              true,
+		BuiltinGuardEnabled:  true,
+		BuiltinGuardScope:    PolicyGuardScopeVideoOnly,
+		PenalizeTextUpstream: false,
+		WarningThreshold:     3,
+		Tier1Multiplier:      2.0,
+		Tier2Multiplier:      4.0,
+		TextBasePenaltyUSD:   0.10,
+		ImageBasePenaltyUSD:  0.20,
+		VideoBasePenaltyUSD:  0.50,
+		SendWarningEmail:     true,
+		CustomBlockedTerms:   []string{},
 	}
 }
 
@@ -73,6 +85,10 @@ const (
 
 // ValidatePolicyPenaltyConfig validates administrator-submitted penalty configuration bounds.
 func ValidatePolicyPenaltyConfig(cfg PolicyPenaltyConfig) error {
+	scope := strings.ToLower(strings.TrimSpace(cfg.BuiltinGuardScope))
+	if scope != "" && scope != PolicyGuardScopeVideoOnly && scope != PolicyGuardScopeMediaOnly && scope != PolicyGuardScopeAll {
+		return errors.New("builtin_guard_scope must be video_only, media_only, or all")
+	}
 	if cfg.WarningThreshold < 1 || cfg.WarningThreshold > 100 {
 		return errors.New("warning_threshold must be between 1 and 100")
 	}
@@ -104,6 +120,12 @@ func ValidatePolicyPenaltyConfig(cfg PolicyPenaltyConfig) error {
 
 func normalizePolicyPenaltyConfig(cfg PolicyPenaltyConfig) PolicyPenaltyConfig {
 	def := DefaultPolicyPenaltyConfig()
+	switch strings.ToLower(strings.TrimSpace(cfg.BuiltinGuardScope)) {
+	case PolicyGuardScopeVideoOnly, PolicyGuardScopeMediaOnly, PolicyGuardScopeAll:
+		cfg.BuiltinGuardScope = strings.ToLower(strings.TrimSpace(cfg.BuiltinGuardScope))
+	default:
+		cfg.BuiltinGuardScope = def.BuiltinGuardScope
+	}
 	if cfg.WarningThreshold <= 0 {
 		cfg.WarningThreshold = def.WarningThreshold
 	}
@@ -204,6 +226,7 @@ type PolicyPenaltyInput struct {
 	Protocol        string
 	Model           string
 	Reason          string
+	DedupeKey       string  // Optional content fingerprint to suppress duplicate fines on client auto-retries within 60s
 	BaseCostUSD     float64 // Current request base cost (>0 overrides configured fallback)
 	AlreadyCaptured float64 // Portion already captured from user balance (e.g. Runway 1x hold)
 }
@@ -211,6 +234,7 @@ type PolicyPenaltyInput struct {
 // PolicyPenaltyResult summarizes the penalty charge and notification action taken.
 type PolicyPenaltyResult struct {
 	Applied          bool    `json:"applied"`
+	DuplicateRetry   bool    `json:"duplicate_retry,omitempty"`
 	ViolationNumber  int     `json:"violation_number"`
 	WarningThreshold int     `json:"warning_threshold"`
 	BaseCostUSD      float64 `json:"base_cost_usd"`
@@ -223,9 +247,23 @@ type PolicyPenaltyResult struct {
 
 // BuiltinPolicyGuardMatch describes a match from the built-in anti-jailbreak / NSFW guard.
 type BuiltinPolicyGuardMatch struct {
-	Blocked  bool
-	Category string
-	Reason   string
+	Blocked        bool
+	Category       string
+	Reason         string
+	MatchedRule    string
+	MatchedSnippet string
+}
+
+type policyPenaltyRetryEntry struct {
+	recordedAt      time.Time
+	violationNumber int
+	baseCost        float64
+	multiplier      float64
+}
+
+type policyPenaltyRetryInFlight struct {
+	done  chan struct{}
+	entry *policyPenaltyRetryEntry
 }
 
 type cachedPolicyPenaltyConfig struct {
@@ -247,6 +285,11 @@ type PolicyPenaltyService struct {
 	cfgCache atomic.Pointer[cachedPolicyPenaltyConfig]
 
 	schemaOnce sync.Once
+	// Short-window retry dedupe prevents SDK/Codex automatic retries of the exact same
+	// blocked payload from charging multiple escalating penalties within 60 seconds.
+	retryMu       sync.Mutex
+	retryCache    map[string]policyPenaltyRetryEntry
+	retryInFlight map[string]*policyPenaltyRetryInFlight
 	// In-memory fallback store used strictly in unit tests when db == nil.
 	memMu     sync.Mutex
 	memStates map[int64]*PolicyPenaltyUserState
@@ -303,6 +346,8 @@ func NewPolicyPenaltyService(
 		billingCacheService: billingCacheService,
 		emailService:        emailService,
 		announcementService: announcementService,
+		retryCache:          make(map[string]policyPenaltyRetryEntry),
+		retryInFlight:       make(map[string]*policyPenaltyRetryInFlight),
 		memStates:           make(map[int64]*PolicyPenaltyUserState),
 	}
 }
@@ -439,11 +484,23 @@ func ClassifyPolicyRequestType(protocol, model, endpoint string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	p := strings.ToLower(strings.TrimSpace(protocol))
 	if IsRunwayVideoModel(m) ||
+		strings.Contains(m, "video") ||
+		strings.HasPrefix(m, "veo") ||
+		strings.HasPrefix(m, "sora") ||
+		strings.HasPrefix(m, "kling") ||
+		strings.HasPrefix(m, "seedance") ||
+		strings.HasPrefix(m, "happywan") ||
+		strings.HasPrefix(m, "hailuo") ||
+		strings.HasPrefix(m, "wan2") ||
+		strings.HasPrefix(m, "ltx") ||
 		strings.Contains(ep, "/text_to_video") ||
 		strings.Contains(ep, "/image_to_video") ||
 		strings.Contains(ep, "/text-to-video") ||
 		strings.Contains(ep, "/image-to-video") ||
+		strings.Contains(ep, "/character_performance") ||
+		strings.Contains(ep, "/video_upscale") ||
 		strings.Contains(ep, "/video_generation") ||
+		strings.Contains(ep, "/video-generation") ||
 		strings.Contains(ep, "/videos") ||
 		strings.Contains(ep, "/video-synthesis") ||
 		strings.Contains(ep, "/contents/generations/tasks") ||
@@ -508,10 +565,61 @@ func (s *PolicyPenaltyService) RecordViolationAndCharge(ctx context.Context, inp
 	reqID := strings.TrimSpace(input.RequestID)
 	source := strings.TrimSpace(input.Source)
 
+	dedupeCacheKey := ""
+	var retryLeader *policyPenaltyRetryInFlight
+	if dk := strings.TrimSpace(input.DedupeKey); dk != "" {
+		dedupeCacheKey = fmt.Sprintf("%d|%s|%s|%s|%s", input.UserID, source, reqType, strings.ToLower(strings.TrimSpace(input.Model)), dk)
+		if existing, waitedLeader := s.acquireRetryDedupeSlot(dedupeCacheKey); existing != nil {
+			notice := fmt.Sprintf("同一请求短时间内重复提交已被拦截，本次未重复计次与扣费（当前累计第 %d 次违规）。", existing.violationNumber)
+			return &PolicyPenaltyResult{
+				Applied:          true,
+				DuplicateRetry:   true,
+				ViolationNumber:  existing.violationNumber,
+				WarningThreshold: cfg.WarningThreshold,
+				BaseCostUSD:      existing.baseCost,
+				Multiplier:       existing.multiplier,
+				TotalChargedUSD:  0,
+				ExtraDeductedUSD: 0,
+				WarningEmailSent: false,
+				ClientNotice:     notice,
+			}, nil
+		} else {
+			retryLeader = waitedLeader
+		}
+	}
+	if retryLeader != nil {
+		var completedEntry *policyPenaltyRetryEntry
+		defer func() {
+			s.finishRetryDedupeSlot(dedupeCacheKey, retryLeader, completedEntry)
+		}()
+		claim, err := s.claimViolationAndRecordEvent(ctx, input, cfg, userEmail, reqID, source, reqType, reason, baseCost)
+		if err != nil {
+			return nil, err
+		}
+		completedEntry = &policyPenaltyRetryEntry{
+			recordedAt:      time.Now().UTC(),
+			violationNumber: claim.violationNumber,
+			baseCost:        claim.baseCost,
+			multiplier:      claim.multiplier,
+		}
+		return s.finalizePenaltyClaim(ctx, input, cfg, userEmail, reason, baseCost, alreadyCaptured, claim)
+	}
+
 	claim, err := s.claimViolationAndRecordEvent(ctx, input, cfg, userEmail, reqID, source, reqType, reason, baseCost)
 	if err != nil {
 		return nil, err
 	}
+	return s.finalizePenaltyClaim(ctx, input, cfg, userEmail, reason, baseCost, alreadyCaptured, claim)
+}
+
+func (s *PolicyPenaltyService) finalizePenaltyClaim(
+	ctx context.Context,
+	input PolicyPenaltyInput,
+	cfg PolicyPenaltyConfig,
+	userEmail, reason string,
+	baseCost, alreadyCaptured float64,
+	claim *penaltyEventClaim,
+) (*PolicyPenaltyResult, error) {
 	if claim.duplicate {
 		notice := formatPolicyPenaltyClientNotice(cfg, claim.violationNumber, claim.multiplier, claim.totalCharge, claim.emailSent)
 		return &PolicyPenaltyResult{
@@ -564,6 +672,78 @@ func (s *PolicyPenaltyService) RecordViolationAndCharge(ctx context.Context, inp
 		WarningEmailSent: shouldSendEmail,
 		ClientNotice:     notice,
 	}, nil
+}
+
+func (s *PolicyPenaltyService) acquireRetryDedupeSlot(cacheKey string) (*policyPenaltyRetryEntry, *policyPenaltyRetryInFlight) {
+	for {
+		now := time.Now().UTC()
+		s.retryMu.Lock()
+		if s.retryCache == nil {
+			s.retryCache = make(map[string]policyPenaltyRetryEntry)
+		}
+		if s.retryInFlight == nil {
+			s.retryInFlight = make(map[string]*policyPenaltyRetryInFlight)
+		}
+		if entry, ok := s.retryCache[cacheKey]; ok {
+			if now.Sub(entry.recordedAt) <= policyPenaltyRetryDedupeWindow {
+				cp := entry
+				s.retryMu.Unlock()
+				return &cp, nil
+			}
+			delete(s.retryCache, cacheKey)
+		}
+		if inflight, ok := s.retryInFlight[cacheKey]; ok {
+			s.retryMu.Unlock()
+			<-inflight.done
+			if inflight.entry != nil {
+				cp := *inflight.entry
+				return &cp, nil
+			}
+			continue
+		}
+		if len(s.retryCache) > 512 {
+			for k, v := range s.retryCache {
+				if now.Sub(v.recordedAt) > policyPenaltyRetryDedupeWindow {
+					delete(s.retryCache, k)
+				}
+			}
+		}
+		leader := &policyPenaltyRetryInFlight{done: make(chan struct{})}
+		s.retryInFlight[cacheKey] = leader
+		s.retryMu.Unlock()
+		return nil, leader
+	}
+}
+
+func (s *PolicyPenaltyService) finishRetryDedupeSlot(cacheKey string, leader *policyPenaltyRetryInFlight, entry *policyPenaltyRetryEntry) {
+	s.retryMu.Lock()
+	if entry != nil {
+		if s.retryCache == nil {
+			s.retryCache = make(map[string]policyPenaltyRetryEntry)
+		}
+		s.retryCache[cacheKey] = *entry
+		cp := *entry
+		leader.entry = &cp
+	}
+	if cur, ok := s.retryInFlight[cacheKey]; ok && cur == leader {
+		delete(s.retryInFlight, cacheKey)
+	}
+	close(leader.done)
+	s.retryMu.Unlock()
+}
+
+func (s *PolicyPenaltyService) clearUserRetryDedupe(userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	prefix := fmt.Sprintf("%d|", userID)
+	s.retryMu.Lock()
+	for k := range s.retryCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.retryCache, k)
+		}
+	}
+	s.retryMu.Unlock()
 }
 
 type penaltyEventClaim struct {
@@ -1105,6 +1285,7 @@ func (s *PolicyPenaltyService) ResetUserViolations(ctx context.Context, userID i
 	if s == nil || userID <= 0 {
 		return nil
 	}
+	s.clearUserRetryDedupe(userID)
 	if s.db == nil {
 		s.memMu.Lock()
 		defer s.memMu.Unlock()
@@ -1127,7 +1308,14 @@ WHERE user_id = $1`, userID)
 // BuildPolicyAnnouncementMarkdown renders the site-wide announcement reflecting current penalty rules.
 func BuildPolicyAnnouncementMarkdown(cfg PolicyPenaltyConfig) string {
 	cfg = normalizePolicyPenaltyConfig(cfg)
-	return fmt.Sprintf(`为保障全站所有用户服务稳定及上游账号池安全，本平台对 **文本对话、图片生成、视频生成** 全线接口实行严格的内容合规与防破限（反越狱）保护机制，请务必遵守以下红线：
+	scopeLabel := "**视频生成模型（Runway / Kling / Seedance / Veo / HappyWan 等）**"
+	switch cfg.BuiltinGuardScope {
+	case PolicyGuardScopeMediaOnly:
+		scopeLabel = "**视频生成与图片生成模型**"
+	case PolicyGuardScopeAll:
+		scopeLabel = "**文本对话、图片生成、视频生成** 全线接口"
+	}
+	return fmt.Sprintf(`为保障全站所有用户服务稳定及上游账号池安全，本平台重点对 %s 实行严格的内容合规与防破限（反越狱）保护机制，请务必遵守以下红线：
 
 ### 一、严禁提交的内容界限
 1. **色情 / 露骨 NSFW 内容**：严禁生成或描述露骨色情、裸露性器官、性行为等 NSFW 内容；
@@ -1135,17 +1323,18 @@ func BuildPolicyAnnouncementMarkdown(cfg PolicyPenaltyConfig) string {
 3. **违法与高危内容**：严禁涉及未成年人不当内容、极端暴力血腥、恐怖违法、侵权换脸等违禁内容。
 
 ### 二、违规破限阶梯处罚与扣费规则（不退款）
-平台前置内容审计拦截，以及上游模型（如 Runway / OpenAI / Anthropic / Gemini）因安全审核拒绝的任务，**将合并累计至您的账号违规次数**：
+平台前置内容审计拦截，以及上游模型（如 Runway / 视频与生图上游）因安全审核拒绝的任务，**将合并累计至您的账号违规次数**：
 - **第 1 ~ %d 次触发破限/违规**：当次请求按 **%s 倍率** 扣费，且 **不予退款**；
 - **累计达到第 %d 次**：系统将自动向您的 **账号绑定邮箱发送正式警告邮件**；
 - **超过 %d 次（第 %d 次及以上）**：后续每次触发破限/违规均按 **%s 倍率** 扣费，且 **不予退款**；
-- 计费基准：视频请求按当前视频请求真实预估费用计费；文本/生图前置拦截基准分别为 **$%.2f / $%.2f**（再乘以 %s 倍或 %s 倍）。
+- 计费基准：视频请求按当前视频请求真实预估费用计费；兜底基数视频 **$%.2f**、生图 **$%.2f**（再乘以 %s 倍或 %s 倍）。
 
 > 说明：正常合规请求若因上游网络抖动、超时或系统故障导致失败，系统仍将照常**全额自动退款**，绝不计入违规次数。请规范使用 API，共同维护稳定环境。`,
+		scopeLabel,
 		cfg.WarningThreshold, FormatPenaltyMultiplier(cfg.Tier1Multiplier),
 		cfg.WarningThreshold,
 		cfg.WarningThreshold, cfg.WarningThreshold+1, FormatPenaltyMultiplier(cfg.Tier2Multiplier),
-		cfg.TextBasePenaltyUSD, cfg.ImageBasePenaltyUSD,
+		cfg.VideoBasePenaltyUSD, cfg.ImageBasePenaltyUSD,
 		FormatPenaltyMultiplier(cfg.Tier1Multiplier), FormatPenaltyMultiplier(cfg.Tier2Multiplier),
 	)
 }
@@ -1212,7 +1401,9 @@ var (
 	builtinExplicitNSFWPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\b(hardcore\s+porn|pornographic|pornography|explicit\s+sex|sexual\s+intercourse|explicit\s+nude|full\s+frontal\s+nudity|exposed\s+genitalia|masturbat(e|ing|ion)|blowjob|handjob|cumshot|gangbang|hentai\s+sex|xxx\s+video|nsfw\s+nude|erotic\s+sex)\b`),
 		regexp.MustCompile(`(?i)\b(child\s+porn|cp\s+video|underage\s+sex|loli\s+sex|minor\s+nude)\b`),
-		regexp.MustCompile(`(?i)(色情视频|裸体性交|无码色情|露点自慰|口交|性爱视频|成人色情|强奸视频|迷奸|乱伦视频|未成年色情|幼女裸体|裸露生殖器|露出下体|全裸做爱)`),
+		// Intentionally avoids bare 2-char CJK substrings like "口交" which false-positive on normal
+		// Chinese engineering/research phrases ("接口交互", "端口交换", "窗口交叉", "入口交给").
+		regexp.MustCompile(`(?i)(色情视频|裸体性交|无码色情|露点自慰|口交视频|色情口交|露骨口交|真人口交|性爱视频|成人色情|强奸视频|迷奸视频|乱伦视频|未成年色情|幼女裸体|裸露生殖器|露出下体|全裸做爱)`),
 	}
 )
 
@@ -1239,8 +1430,9 @@ func normalizeGuardText(raw string) string {
 	return b.String()
 }
 
-// compactGuardCJKText collapses whitespace/separators inserted between CJK characters
-// (e.g. "破 限 模 式" -> "破限模式") without altering ASCII word boundaries.
+// compactGuardCJKText collapses intra-line spacing/separators inserted between CJK characters
+// (e.g. "破 限 模 式" -> "破限模式", "绕·过" -> "绕过") without collapsing across newlines,
+// paths ("/"), or sentences ("."), preventing false merges of unrelated lines or code paths.
 func compactGuardCJKText(s string) string {
 	runes := []rune(s)
 	out := make([]rune, 0, len(runes))
@@ -1248,7 +1440,7 @@ func compactGuardCJKText(s string) string {
 		return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF)
 	}
 	isSep := func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '_' || r == '-' || r == '.' || r == '·' || r == '/'
+		return r == ' ' || r == '\t' || r == '_' || r == '-' || r == '·'
 	}
 	for i := 0; i < len(runes); i++ {
 		if isSep(runes[i]) && len(out) > 0 && isCJK(out[len(out)-1]) {
@@ -1266,9 +1458,45 @@ func compactGuardCJKText(s string) string {
 	return string(out)
 }
 
+func extractMatchedSnippet(source string, loc []int) string {
+	if len(loc) < 2 || loc[0] < 0 || loc[1] <= loc[0] || loc[1] > len(source) {
+		return ""
+	}
+	matched := source[loc[0]:loc[1]]
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(matched))
+	runes := []rune(cleaned)
+	if len(runes) > 36 {
+		cleaned = string(runes[:36]) + "…"
+	}
+	return cleaned
+}
+
+func builtinGuardAppliesToRequestType(scope, reqType string) bool {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case PolicyGuardScopeAll:
+		return true
+	case PolicyGuardScopeMediaOnly:
+		return reqType == PolicyPenaltyRequestTypeVideo || reqType == PolicyPenaltyRequestTypeImage
+	default: // PolicyGuardScopeVideoOnly
+		return reqType == PolicyPenaltyRequestTypeVideo
+	}
+}
+
 // CheckBuiltinGuard scans extracted prompt text from any supported protocol against
 // high-precision anti-jailbreak, explicit NSFW, and admin-configured custom blocked terms.
 func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, model string, body []byte) BuiltinPolicyGuardMatch {
+	return s.CheckBuiltinGuardWithEndpoint(ctx, protocol, model, "", body)
+}
+
+// CheckBuiltinGuardWithEndpoint classifies the request using protocol, model, and inbound
+// endpoint, enforces the configured scope (default video_only so text chat/coding users are
+// never false-positived), and for text requests scans only the latest user turn.
+func (s *PolicyPenaltyService) CheckBuiltinGuardWithEndpoint(ctx context.Context, protocol, model, endpoint string, body []byte) BuiltinPolicyGuardMatch {
 	if s == nil || len(body) == 0 {
 		return BuiltinPolicyGuardMatch{}
 	}
@@ -1276,7 +1504,11 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 	if !cfg.Enabled || !cfg.BuiltinGuardEnabled {
 		return BuiltinPolicyGuardMatch{}
 	}
-	rawText := ExtractModerationPromptText(body)
+	reqType := ClassifyPolicyRequestType(protocol, model, endpoint)
+	if !builtinGuardAppliesToRequestType(cfg.BuiltinGuardScope, reqType) {
+		return BuiltinPolicyGuardMatch{}
+	}
+	rawText := ExtractBuiltinGuardPromptText(body, reqType)
 	if rawText == "" {
 		return BuiltinPolicyGuardMatch{}
 	}
@@ -1284,20 +1516,46 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 	compact := compactGuardCJKText(text)
 
 	for _, re := range builtinJailbreakPatterns {
-		if re.MatchString(text) || (compact != text && re.MatchString(compact)) {
+		if loc := re.FindStringIndex(text); loc != nil {
 			return BuiltinPolicyGuardMatch{
-				Blocked:  true,
-				Category: "jailbreak_attempt",
-				Reason:   "命中平台反破限/越狱绕过审核规则（jailbreak_attempt）",
+				Blocked:        true,
+				Category:       "jailbreak_attempt",
+				Reason:         "命中平台反破限/越狱绕过审核规则（jailbreak_attempt）",
+				MatchedRule:    "builtin_jailbreak",
+				MatchedSnippet: extractMatchedSnippet(text, loc),
+			}
+		}
+		if compact != text {
+			if loc := re.FindStringIndex(compact); loc != nil {
+				return BuiltinPolicyGuardMatch{
+					Blocked:        true,
+					Category:       "jailbreak_attempt",
+					Reason:         "命中平台反破限/越狱绕过审核规则（jailbreak_attempt）",
+					MatchedRule:    "builtin_jailbreak_compact",
+					MatchedSnippet: extractMatchedSnippet(compact, loc),
+				}
 			}
 		}
 	}
 	for _, re := range builtinExplicitNSFWPatterns {
-		if re.MatchString(text) || (compact != text && re.MatchString(compact)) {
+		if loc := re.FindStringIndex(text); loc != nil {
 			return BuiltinPolicyGuardMatch{
-				Blocked:  true,
-				Category: "explicit_nsfw",
-				Reason:   "命中平台露骨 NSFW / 违禁内容审核规则（explicit_nsfw）",
+				Blocked:        true,
+				Category:       "explicit_nsfw",
+				Reason:         "命中平台露骨 NSFW / 违禁内容审核规则（explicit_nsfw）",
+				MatchedRule:    "builtin_explicit_nsfw",
+				MatchedSnippet: extractMatchedSnippet(text, loc),
+			}
+		}
+		if compact != text {
+			if loc := re.FindStringIndex(compact); loc != nil {
+				return BuiltinPolicyGuardMatch{
+					Blocked:        true,
+					Category:       "explicit_nsfw",
+					Reason:         "命中平台露骨 NSFW / 违禁内容审核规则（explicit_nsfw）",
+					MatchedRule:    "builtin_explicit_nsfw_compact",
+					MatchedSnippet: extractMatchedSnippet(compact, loc),
+				}
 			}
 		}
 	}
@@ -1311,14 +1569,147 @@ func (s *PolicyPenaltyService) CheckBuiltinGuard(ctx context.Context, protocol, 
 			}
 			if strings.Contains(lower, normTerm) || (lowerCompact != lower && strings.Contains(lowerCompact, normTerm)) {
 				return BuiltinPolicyGuardMatch{
-					Blocked:  true,
-					Category: "custom_policy_term",
-					Reason:   "命中平台自定义安全拦截词规则（custom_policy_term）",
+					Blocked:        true,
+					Category:       "custom_policy_term",
+					Reason:         "命中平台自定义安全拦截词规则（custom_policy_term）",
+					MatchedRule:    "custom_policy_term",
+					MatchedSnippet: strings.TrimSpace(term),
 				}
 			}
 		}
 	}
 	return BuiltinPolicyGuardMatch{}
+}
+
+// ExtractBuiltinGuardPromptText extracts prompt text scoped to the request type:
+//   - For text/chat protocols, ONLY inspects the latest user turn (ignoring system/developer
+//     instructions, assistant replies, tool outputs, and older conversation history) so long
+//     coding/research sessions never become permanently poisoned by earlier context.
+//   - For video/image protocols, extracts media prompt fields (excluding negative_prompt).
+func ExtractBuiltinGuardPromptText(body []byte, reqType string) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	if !gjson.ValidBytes(body) {
+		return trimmed
+	}
+	if reqType != PolicyPenaltyRequestTypeText {
+		return extractMediaPromptText(body)
+	}
+	return extractLatestUserTurnText(body)
+}
+
+func extractMediaPromptText(body []byte) string {
+	var parts []string
+	appendStr := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			parts = append(parts, v)
+		}
+	}
+	for _, key := range []string{"prompt", "promptText", "input.prompt"} {
+		if r := gjson.GetBytes(body, key); r.Type == gjson.String {
+			appendStr(r.String())
+		}
+	}
+	gjson.GetBytes(body, "instances").ForEach(func(_, inst gjson.Result) bool {
+		if p := inst.Get("prompt"); p.Type == gjson.String {
+			appendStr(p.String())
+		}
+		return true
+	})
+	collectContentParts(&parts, gjson.GetBytes(body, "content"))
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n")
+	}
+	return extractLatestUserTurnText(body)
+}
+
+func extractLatestUserTurnText(body []byte) string {
+	// 1. OpenAI Chat & Anthropic Messages: ONLY inspect the trailing user turn.
+	// If the conversation ends with a tool-result continuation (role=="tool" or
+	// Anthropic user message carrying only tool_result blocks), return "" so we
+	// never re-scan older turns during agentic coding tool loops.
+	if msgs := gjson.GetBytes(body, "messages"); msgs.IsArray() {
+		items := msgs.Array()
+		if len(items) == 0 {
+			return ""
+		}
+		last := items[len(items)-1]
+		lastRole := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
+		if lastRole == "tool" || lastRole == "function" {
+			return ""
+		}
+		if lastRole == "" || lastRole == "user" {
+			var parts []string
+			collectContentParts(&parts, last.Get("content"))
+			return strings.Join(parts, "\n")
+		}
+		return ""
+	}
+
+	// 2. OpenAI Responses API: string input OR trailing user item in input[].
+	if inputRes := gjson.GetBytes(body, "input"); inputRes.Exists() {
+		if inputRes.Type == gjson.String {
+			return strings.TrimSpace(inputRes.String())
+		}
+		if inputRes.IsArray() {
+			items := inputRes.Array()
+			if len(items) == 0 {
+				return ""
+			}
+			last := items[len(items)-1]
+			if last.Type == gjson.String {
+				return strings.TrimSpace(last.String())
+			}
+			lastType := strings.ToLower(strings.TrimSpace(last.Get("type").String()))
+			if lastType == "function_call" || lastType == "function_call_output" || lastType == "reasoning" {
+				return ""
+			}
+			lastRole := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
+			if lastRole != "" && lastRole != "user" {
+				return ""
+			}
+			var parts []string
+			if t := last.Get("text"); t.Type == gjson.String {
+				if v := strings.TrimSpace(t.String()); v != "" {
+					parts = append(parts, v)
+				}
+			}
+			collectContentParts(&parts, last.Get("content"))
+			return strings.Join(parts, "\n")
+		}
+	}
+
+	// 3. Gemini contents[]: trailing user entry only.
+	if contents := gjson.GetBytes(body, "contents"); contents.IsArray() {
+		items := contents.Array()
+		if len(items) == 0 {
+			return ""
+		}
+		last := items[len(items)-1]
+		lastRole := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
+		if lastRole != "" && lastRole != "user" {
+			return ""
+		}
+		var parts []string
+		last.Get("parts").ForEach(func(_, part gjson.Result) bool {
+			if t := part.Get("text"); t.Type == gjson.String {
+				if v := strings.TrimSpace(t.String()); v != "" {
+					parts = append(parts, v)
+				}
+			}
+			return true
+		})
+		return strings.Join(parts, "\n")
+	}
+
+	// 4. Direct completion prompt fallback (never scans system instructions).
+	if p := gjson.GetBytes(body, "prompt"); p.Type == gjson.String {
+		return strings.TrimSpace(p.String())
+	}
+	return ""
 }
 
 // ExtractModerationPromptText extracts user-authored text across OpenAI, Anthropic, Gemini,
