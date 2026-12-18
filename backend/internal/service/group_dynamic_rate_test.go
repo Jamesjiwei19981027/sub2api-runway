@@ -514,6 +514,37 @@ func TestGroupDynamicRate_SkipsUncalibratedNewAPIPlaceholderUntilMeasured(t *tes
 	require.InDelta(t, 0.10, detail2.GroupRateMultiplier, 1e-9)
 	require.InDelta(t, 0.12, detail2.State.CurrentRate, 1e-9)
 	require.InDelta(t, 0.12, svc.EffectiveRateForGroup(30, detail2.GroupRateMultiplier), 1e-9)
+
+	// Case D: Legacy corrupted zero-traffic snapshot (newapi_awaiting_traffic=false, resolved=1.0,
+	// missing newapi_last_window_requests) on an untouched default 1.0 account MUST still be skipped!
+	legacyCorruptedAcc := &Account{
+		ID:             404,
+		Name:           "legacy-corrupted-zero-traffic",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &defaultOne,
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status: UpstreamBillingProbeStatusOK,
+				Data: map[string]any{
+					"object":                   "newapi.usage_delta",
+					"probe_source":             UpstreamBillingProbeSourceNewAPI,
+					"newapi_awaiting_traffic":  false,
+					"resolved_rate_multiplier": 1.0,
+				},
+			},
+		},
+	}
+	accountRepo.byGroup[30] = []*Account{legacyCorruptedAcc, customInitAcc}
+	detail3, err := svc.SyncGroupNow(context.Background(), 30)
+	require.NoError(t, err)
+	require.Equal(t, 1, detail3.PreviewAccountCount)
+	require.True(t, detail3.UpstreamAccountSample[0].AwaitingCalibration)
+	require.InDelta(t, 0.12, detail3.State.CurrentRate, 1e-9)
 }
 
 func TestGroupDynamicRate_DecoupledDisplayFloor_AndManualDisplayRateEdit(t *testing.T) {

@@ -1039,7 +1039,7 @@ func (s *GroupDynamicRateService) inspectGroupUpstreamRates(
 				} else if obj, _ := snap.Data["object"].(string); obj == "sub2api.key_billing" {
 					sample.ProbeSource = UpstreamBillingProbeSourceSub2API
 				}
-				if awaiting, ok := snap.Data["newapi_awaiting_traffic"].(bool); ok && awaiting {
+				if isNewAPIProbeAwaitingTraffic(snap.Data) {
 					// Skip only untouched default placeholders (nil or un-synced default 1.0 from the create form);
 					// if the admin entered an explicit initial rate (e.g. 0.052 or 0.08), honor it immediately
 					// until the first $0.05 traffic window completes and auto-syncs the measured rate.

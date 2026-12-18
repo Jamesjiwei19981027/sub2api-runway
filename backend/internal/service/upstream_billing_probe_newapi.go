@@ -334,15 +334,15 @@ func (s *UpstreamBillingProbeService) probeNewAPIUsageDelta(
 	prevAnchorAt, anchorTimeErr := time.Parse(time.RFC3339Nano, prevAnchorAtStr)
 	hasValidAnchor := hasAnchorUsed && anchorTimeErr == nil && !prevAnchorAt.IsZero() && now.After(prevAnchorAt) && reading.UsedUSD+1e-6 >= prevAnchorUsedUSD
 
-	prevMeasuredRate, hasPrevMeasured := resolveAccountExtraNumber(prevData, "resolved_rate_multiplier")
-	if !hasPrevMeasured || prevMeasuredRate <= 0 {
-		hasPrevMeasured = false
-	}
 	prevWasNewAPI := false
 	if prevData != nil {
 		if src, _ := prevData["probe_source"].(string); src == UpstreamBillingProbeSourceNewAPI {
 			prevWasNewAPI = true
 		}
+	}
+	prevMeasuredRate, hasPrevMeasured := resolveAccountExtraNumber(prevData, "resolved_rate_multiplier")
+	if !prevWasNewAPI || isNewAPIProbeAwaitingTraffic(prevData) || !hasPrevMeasured || prevMeasuredRate <= 0 {
+		hasPrevMeasured = false
 	}
 
 	data := map[string]any{
@@ -466,6 +466,29 @@ func (s *UpstreamBillingProbeService) probeNewAPIUsageDelta(
 		s.notifyAccountRateUpdated(ctx, account.ID)
 	}
 	return snapshot, nil
+}
+
+// isNewAPIProbeAwaitingTraffic reports whether a newapi_usage_delta snapshot has
+// not yet completed a real >= $0.05 local traffic measurement window. In addition
+// to honoring explicit newapi_awaiting_traffic=true, it also treats legacy
+// zero-traffic snapshots lacking newapi_last_window_requests >= 1 as awaiting
+// traffic so previously corrupted placeholder snapshots self-heal automatically.
+func isNewAPIProbeAwaitingTraffic(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	if awaiting, ok := data["newapi_awaiting_traffic"].(bool); ok && awaiting {
+		return true
+	}
+	src, _ := data["probe_source"].(string)
+	obj, _ := data["object"].(string)
+	if src == UpstreamBillingProbeSourceNewAPI || obj == "newapi.usage_delta" {
+		reqs, ok := resolveAccountExtraNumber(data, "newapi_last_window_requests")
+		if !ok || reqs < 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func copyPreviousNewAPIMeasurement(
