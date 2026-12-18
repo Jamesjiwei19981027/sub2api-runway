@@ -18,7 +18,7 @@
           <p v-else-if="data.probe_source === 'sub2api' || data.object === 'sub2api.key_billing'" class="text-gray-300">
             {{ t('admin.accounts.upstreamBilling.probeSourceSub2API') }}
           </p>
-          <p v-if="isNewAPIProbe && data.newapi_awaiting_traffic" class="text-amber-300">
+          <p v-if="isNewAPIAwaitingTraffic" class="text-amber-300">
             {{ t('admin.accounts.upstreamBilling.newapiAwaitingTraffic') }}
           </p>
           <p v-if="!isNewAPIProbe">{{ t('admin.accounts.upstreamBilling.groupRate', { value: data.group_rate_multiplier }) }}</p>
@@ -154,7 +154,12 @@ const eligible = computed(() => props.account.type === 'apikey')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
 const data = computed(() => snapshot.value?.data)
 const isNewAPIProbe = computed(() => data.value?.probe_source === 'newapi_usage_delta')
-const isNewAPIAwaitingTraffic = computed(() => isNewAPIProbe.value && data.value?.newapi_awaiting_traffic === true)
+const isNewAPIAwaitingTraffic = computed(() => {
+  if (!isNewAPIProbe.value || !data.value) return false
+  if (data.value.newapi_awaiting_traffic === true) return true
+  const reqs = data.value.newapi_last_window_requests
+  return typeof reqs !== 'number' || !Number.isFinite(reqs) || reqs < 1
+})
 const probeEnabled = computed(() => props.account.extra?.upstream_billing_probe_enabled === true)
 const nextProbeAt = computed(() => {
   const value = snapshot.value?.next_probe_at

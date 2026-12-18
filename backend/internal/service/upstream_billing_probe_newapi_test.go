@@ -357,6 +357,106 @@ func TestUpstreamBillingProbe_NewAPIUsageDelta_RepeatedZeroTrafficProbesKeepAwai
 	require.InDelta(t, 0.078, resolved, 1e-6)
 }
 
+func TestUpstreamBillingProbe_NewAPIUsageDelta_IdleNoiseDrainsWithoutBreakingInFlightRequests(t *testing.T) {
+	repo := &upstreamBillingProbeAccountRepo{}
+	initialRate := 0.052
+	acc := &Account{
+		ID:             104,
+		Name:           "juxing-plus-si",
+		Platform:       PlatformOpenAI,
+		Type:           AccountTypeAPIKey,
+		Status:         StatusActive,
+		Schedulable:    true,
+		RateMultiplier: &initialRate,
+		Credentials: map[string]any{
+			"api_key":  "sk-juxing-plus-si",
+			"base_url": "https://token.stellaisle.com/v1",
+		},
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+		},
+	}
+	require.NoError(t, repo.Create(context.Background(), acc))
+
+	centsUsed := 0.0402 // $0.000402 initial anchor
+	httpStub := &routedProbeHTTPStub{
+		handler: func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/v1/sub2api/billing", "/api/usage/token":
+				return jsonHTTPResp(http.StatusNotFound, `{"error":"not found"}`), nil
+			case "/v1/dashboard/billing/usage":
+				return jsonHTTPResp(http.StatusOK, fmt.Sprintf(`{"object":"list","total_usage":%.6f}`, centsUsed)), nil
+			default:
+				return jsonHTTPResp(http.StatusNotFound, `{}`), nil
+			}
+		},
+	}
+	usageStub := &newAPIProbeUsageStatsStub{}
+	testSvc := NewAccountTestService(repo, nil, nil, nil, nil, httpStub, &config.Config{}, nil)
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.SetUsageLogRepo(usageStub)
+
+	now := time.Date(2026, 12, 18, 4, 30, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	// 1. Initial anchor at $0.000402.
+	snap0, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.000402, snap0.Data["newapi_anchor_used_usd"], 1e-6)
+
+	// 2. Admin clicks "Test" 5 times (+$0.002064) with 0 local user requests.
+	// Stage 1 probe observes drift but does NOT drop anchor yet (protects in-flight user streams).
+	now = now.Add(2 * time.Minute)
+	centsUsed += 0.2064 // total $0.002466
+	snapStage1, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.000402, snapStage1.Data["newapi_anchor_used_usd"], 1e-6)
+	require.InDelta(t, 0.002064, snapStage1.Data["newapi_pending_upstream_usd"], 1e-6)
+	require.InDelta(t, 0.002466, snapStage1.Data["newapi_idle_seen_used_usd"], 1e-6)
+
+	// 3. Stage 2 probe 2 minutes later (still 0 local requests, no new upstream drift):
+	// Confirms the $0.002064 was idle admin test noise and drains anchor cleanly to $0.002466!
+	now = now.Add(2 * time.Minute)
+	snapStage2, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.002466, snapStage2.Data["newapi_anchor_used_usd"], 1e-6)
+	require.InDelta(t, 0.0, snapStage2.Data["newapi_pending_upstream_usd"], 1e-6)
+	require.Equal(t, true, snapStage2.Data["newapi_awaiting_traffic"])
+
+	// 4. First real $0.05 user request arrives at 0.052x (+$0.002600 upstream):
+	// Measures EXACT 0.052x instead of poisoned 0.0933x!
+	now = now.Add(2 * time.Minute)
+	centsUsed += 0.2600 // +$0.002600
+	usageStub.stats = &usagestats.UsageStats{TotalRequests: 1, TotalCost: 0.05}
+	snapReal, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	require.Equal(t, false, snapReal.Data["newapi_awaiting_traffic"])
+	require.InDelta(t, 0.052, snapReal.Data["resolved_rate_multiplier"], 1e-6)
+	require.NotNil(t, snapReal.SyncedRateMultiplier)
+	require.InDelta(t, 0.052, *snapReal.SyncedRateMultiplier, 1e-6)
+
+	// 5. Adversarial in-flight race test:
+	// Real user request finishes on upstream right before Stage-1 probe (usage_logs not committed yet),
+	// then commits 1 second later before Stage-2 probe -> MUST NOT lose the upstream delta!
+	now = now.Add(2 * time.Minute)
+	centsUsed += 5.2 // +$0.052000 for an in-flight $1.00 user request
+	usageStub.stats = &usagestats.UsageStats{TotalRequests: 0, TotalCost: 0}
+	snapRace1, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	// Anchor is preserved at $0.005066 during Stage 1!
+	require.InDelta(t, 0.005066, snapRace1.Data["newapi_anchor_used_usd"], 1e-6)
+
+	// usage_logs commits 1s later -> next probe sees the request and measures EXACT 0.052x!
+	now = now.Add(1 * time.Minute)
+	usageStub.stats = &usagestats.UsageStats{TotalRequests: 1, TotalCost: 1.0}
+	snapRace2, err := svc.ProbeAccount(context.Background(), acc.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.052, snapRace2.Data["resolved_rate_multiplier"], 1e-6)
+	require.NotNil(t, snapRace2.SyncedRateMultiplier)
+	require.InDelta(t, 0.052, *snapRace2.SyncedRateMultiplier, 1e-6)
+}
+
 func TestOpenAITokenInflationTracker_FlagsNon128MultipleAndClearsAfterCleanStreak(t *testing.T) {
 	resetOpenAITokenInflationTrackerForTest()
 	acc := &Account{ID: 777, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}

@@ -417,7 +417,55 @@ func (s *UpstreamBillingProbeService) probeNewAPIUsageDelta(
 			}
 		}
 
-		if !allowSync && !outlierRejected {
+		idleDrained := false
+		if !allowSync && !outlierRejected && statsErr == nil && deltaRequests == 0 && deltaLocalUSD == 0 && deltaUpstreamUSD > 0 {
+			// Two-stage confirmed idle drain:
+			// Non-billable upstream usage (admin connectivity tests, startup Responses probes,
+			// or cleared usage_logs) can increment reading.UsedUSD while local user requests == 0.
+			// Stage 1 records the first observation without moving the anchor yet (protecting any
+			// in-flight streaming request whose usage_logs row commits right after this probe).
+			// Stage 2 (>= newAPIDeltaMinWindowDuration later, still 0 local requests) confirms
+			// the prior drift was purely idle and advances the anchor so it never inflates the
+			// next real >= $0.05 user traffic window.
+			prevIdleUsedUSD, hasPrevIdleUsed := resolveAccountExtraNumber(prevData, "newapi_idle_seen_used_usd")
+			prevIdleAtStr, _ := prevData["newapi_idle_seen_at"].(string)
+			prevIdleAt, idleTimeErr := time.Parse(time.RFC3339Nano, prevIdleAtStr)
+			hasValidPrevIdle := hasPrevIdleUsed && idleTimeErr == nil && !prevIdleAt.IsZero() &&
+				prevIdleUsedUSD+1e-6 >= prevAnchorUsedUSD &&
+				reading.UsedUSD+1e-6 >= prevIdleUsedUSD &&
+				now.Sub(prevIdleAt) >= newAPIDeltaMinWindowDuration
+
+			if hasValidPrevIdle {
+				idleDrained = true
+				if reading.UsedUSD <= prevIdleUsedUSD+1e-6 {
+					data["newapi_anchor_used_usd"] = roundFloat6(reading.UsedUSD)
+					data["newapi_anchor_at"] = now.UTC().Format(time.RFC3339Nano)
+					data["newapi_pending_upstream_usd"] = 0.0
+					data["newapi_pending_local_usd"] = 0.0
+					data["newapi_pending_requests"] = int64(0)
+				} else {
+					data["newapi_anchor_used_usd"] = roundFloat6(prevIdleUsedUSD)
+					data["newapi_anchor_at"] = prevIdleAt.UTC().Format(time.RFC3339Nano)
+					data["newapi_pending_upstream_usd"] = roundFloat6(math.Max(0, reading.UsedUSD-prevIdleUsedUSD))
+					data["newapi_pending_local_usd"] = 0.0
+					data["newapi_pending_requests"] = int64(0)
+					data["newapi_idle_seen_used_usd"] = roundFloat6(reading.UsedUSD)
+					data["newapi_idle_seen_at"] = now.UTC().Format(time.RFC3339Nano)
+				}
+				copyPreviousNewAPIMeasurement(prevData, data, prevWasNewAPI, hasPrevMeasured, prevMeasuredRate, account.BillingRateMultiplier())
+			} else {
+				if hasPrevIdleUsed && idleTimeErr == nil && !prevIdleAt.IsZero() &&
+					reading.UsedUSD <= prevIdleUsedUSD+1e-6 && reading.UsedUSD+1e-6 >= prevIdleUsedUSD {
+					data["newapi_idle_seen_used_usd"] = roundFloat6(prevIdleUsedUSD)
+					data["newapi_idle_seen_at"] = prevIdleAt.UTC().Format(time.RFC3339Nano)
+				} else {
+					data["newapi_idle_seen_used_usd"] = roundFloat6(reading.UsedUSD)
+					data["newapi_idle_seen_at"] = now.UTC().Format(time.RFC3339Nano)
+				}
+			}
+		}
+
+		if !allowSync && !outlierRejected && !idleDrained {
 			// Keep the existing anchor so traffic keeps accumulating until the
 			// minimum local standard cost threshold is reached.
 			data["newapi_anchor_used_usd"] = roundFloat6(prevAnchorUsedUSD)

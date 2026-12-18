@@ -123,4 +123,49 @@ describe('UpstreamBillingRateCell NewAPI & token inflation anomaly', () => {
     // Must appear only once (not duplicated beside trigger)
     expect(wrapper.text().split('admin.accounts.upstreamBilling.newapiPendingBadge').length - 1).toBe(1)
   })
+
+  it('treats legacy zero-traffic NewAPI snapshot missing newapi_last_window_requests as awaiting traffic', () => {
+    const now = Date.parse('2026-12-18T04:30:00Z')
+    const account = {
+      id: 103,
+      type: 'apikey',
+      platform: 'gemini',
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          received_at: '2026-12-18T04:25:00Z',
+          fresh_until: '2026-12-18T05:25:00Z',
+          last_attempt_at: '2026-12-18T04:25:00Z',
+          next_probe_at: '2026-12-18T04:55:00Z',
+          data: {
+            object: 'newapi.usage_delta',
+            schema_version: 1,
+            billing_scope: 'token',
+            probe_source: 'newapi_usage_delta',
+            group_rate_multiplier: 1,
+            resolved_rate_multiplier: 1,
+            peak_rate_enabled: false,
+            effective_rate_multiplier: 1,
+            observed_at: '2026-12-18T04:25:00Z',
+            newapi_awaiting_traffic: false
+          }
+        }
+      }
+    } as unknown as Account
+
+    const wrapper = mount(UpstreamBillingRateCell, {
+      props: { account, now },
+      global: {
+        stubs: {
+          HelpTooltip: { template: '<div><slot name="trigger" /><slot /></div>' },
+          Icon: true
+        }
+      }
+    })
+
+    expect(wrapper.find('[data-testid="upstream-billing-rate"]').text()).toBe('admin.accounts.upstreamBilling.newapiPendingBadge')
+    expect(wrapper.text()).toContain('admin.accounts.upstreamBilling.newapiAwaitingTraffic')
+    expect(wrapper.text()).not.toContain('1.00x')
+  })
 })
