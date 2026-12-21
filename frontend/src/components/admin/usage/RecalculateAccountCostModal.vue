@@ -7,7 +7,7 @@
   >
     <div class="space-y-4">
       <div class="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-200">
-        <p class="font-medium">安全说明：本操作只按各账号当前最新倍率 / Runway 单积分进货成本重算历史「上游成本」与仪表盘聚合表，<strong>绝不修改任何用户的实付金额与钱包余额</strong>。</p>
+        <p class="font-medium">本操作按账号当前倍率 / Runway 单积分进货成本重估历史成本，不代表上游实账，且会跳过已导入的实账记录。如需按真实扣款校准，请使用「上游账单对账」。<strong>不修改用户实付金额与钱包余额</strong>。</p>
       </div>
 
       <!-- 范围与选项 -->

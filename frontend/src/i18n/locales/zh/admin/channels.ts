@@ -223,7 +223,7 @@ export default {
         pricingEntry: '定价配置',
         noModels: '未添加模型',
         applyPricingToAccountStats: '应用模型定价到账号统计',
-        applyPricingToAccountStatsDesc: '启用后，未被自定义规则匹配的请求将使用模型定价文件中的标准价格计算账号统计费用',
+        applyPricingToAccountStatsDesc: '开启：账号成本沿用本渠道售价（含上下文阶梯），仅适用于进价与售价规则一致的上游。关闭：成本按模型价卡估算，仅共享明确配置的 Fast / Flex / Ultra Fast 倍率，不带入售价阶梯；自定义账号统计规则优先。真实扣款可在使用记录中导入上游账单校准。',
         accountStatsPricingRules: '自定义账号统计定价规则',
         addRule: '添加规则',
         noRulesConfigured: '未配置自定义规则，将使用上方的模型定价。',

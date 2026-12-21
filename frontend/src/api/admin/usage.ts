@@ -266,7 +266,48 @@ export const adminUsageAPI = {
   listCleanupTasks,
   createCleanupTask,
   cancelCleanupTask,
-  recalculateAccountCost
+  recalculateAccountCost,
+  reconcileUpstreamStatement,
+  getAccountCostSources
+}
+
+export interface UpstreamCostStatementRequest {
+  account_id: number
+  csv: string
+  timezone: string
+  currency: 'USD'
+  apply: boolean
+  preview_token?: string
+}
+
+export interface UpstreamCostStatementResult {
+  account_id: number
+  import_id?: string
+  preview_token: string
+  applied: boolean
+  already_imported: boolean
+  matched: number
+  unmatched: number
+  conflicts: number
+  settled: number
+  before: string
+  after: string
+  paid: string
+  profit: string
+  reaggregated: boolean
+  warning?: string
+  items: Array<{ line: number; usage_id?: number; time: string; model: string; status: string; before: string; after: string; paid: string }>
+}
+
+export async function reconcileUpstreamStatement(payload: UpstreamCostStatementRequest): Promise<UpstreamCostStatementResult> {
+  const { data } = await apiClient.post<UpstreamCostStatementResult>('/admin/usage/upstream-cost-statement', payload, { timeout: 180000 })
+  return data
+}
+
+export async function getAccountCostSources(ids: number[]): Promise<Record<string, string>> {
+  if (ids.length === 0) return {}
+  const { data } = await apiClient.get<Record<string, string>>('/admin/usage/account-cost-sources', { params: { ids: ids.join(',') } })
+  return data
 }
 
 export default adminUsageAPI

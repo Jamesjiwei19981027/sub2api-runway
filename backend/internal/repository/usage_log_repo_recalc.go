@@ -14,10 +14,10 @@ import (
 // RecalculateAccountCost 预览或校准指定时间范围内历史 usage_logs 的上游成本统计字段。
 //
 // 规则：
-// 1. 非 Runway 账号：将 account_rate_multiplier 对齐到账号当前生效的 accounts.rate_multiplier；
-// 2. Runway 账号（当 opts.SyncRunwayCostBasis=true）：按账号自有或全局默认单积分成本重算
-//    account_stats_cost = output_tokens * costPerCredit，并将 account_rate_multiplier 设为 1.0；
-// 3. 严格只更新上游统计字段，绝不触碰 actual_cost、total_cost 或任何用户钱包余额。
+//  1. 非 Runway 账号：将 account_rate_multiplier 对齐到账号当前生效的 accounts.rate_multiplier；
+//  2. Runway 账号（当 opts.SyncRunwayCostBasis=true）：按账号自有或全局默认单积分成本重算
+//     account_stats_cost = output_tokens * costPerCredit，并将 account_rate_multiplier 设为 1.0；
+//  3. 严格只更新上游统计字段，绝不触碰 actual_cost、total_cost 或任何用户钱包余额。
 func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts service.RecalculateAccountCostOptions) (*service.RecalculateAccountCostResult, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("sql db unavailable for account cost recalculation")
@@ -50,6 +50,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 		FROM usage_logs ul
 		INNER JOIN accounts a ON a.id = ul.account_id
 		WHERE a.platform <> 'runway'
+		  AND ul.account_cost_source <> 'statement'
 		  AND ul.created_at >= $1
 		  AND ul.created_at < $2
 		  AND ($3::bigint[] IS NULL OR ul.account_id = ANY($3))
@@ -99,6 +100,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 			FROM usage_logs ul
 			INNER JOIN accounts a ON a.id = ul.account_id
 			WHERE a.platform = 'runway'
+			  AND ul.account_cost_source <> 'statement'
 			  AND ul.created_at >= $1
 			  AND ul.created_at < $2
 			  AND ($3::bigint[] IS NULL OR ul.account_id = ANY($3))
@@ -147,6 +149,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 					COALESCE(SUM(ROUND((GREATEST(ul.output_tokens, 0) * $4::numeric), 8)), 0) AS after_account_cost
 				FROM usage_logs ul
 				WHERE ul.account_id = $1
+				  AND ul.account_cost_source <> 'statement'
 				  AND ul.created_at >= $2
 				  AND ul.created_at < $3
 				  AND ul.output_tokens > 0
@@ -208,6 +211,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 		FROM accounts a
 		WHERE ul.account_id = a.id
 		  AND a.platform <> 'runway'
+		  AND ul.account_cost_source <> 'statement'
 		  AND ul.created_at >= $1
 		  AND ul.created_at < $2
 		  AND ($3::bigint[] IS NULL OR ul.account_id = ANY($3))
@@ -222,6 +226,7 @@ func (r *usageLogRepository) RecalculateAccountCost(ctx context.Context, opts se
 		SET account_stats_cost = ROUND((GREATEST(ul.output_tokens, 0) * $4::numeric), 8),
 		    account_rate_multiplier = 1.0
 		WHERE ul.account_id = $1
+		  AND ul.account_cost_source <> 'statement'
 		  AND ul.created_at >= $2
 		  AND ul.created_at < $3
 		  AND ul.output_tokens > 0

@@ -751,6 +751,7 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingSer
 	{
 		usage.GET("", h.Admin.Usage.List)
 		usage.GET("/stats", h.Admin.Usage.Stats)
+		usage.GET("/account-cost-sources", h.Admin.Usage.AccountCostSources)
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
 		usage.GET("/cleanup-tasks", h.Admin.Usage.ListCleanupTasks)
@@ -762,6 +763,7 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingSer
 				adminSvc = h.Admin.Account.AdminService()
 			}
 			usage.POST("/recalculate-account-cost", h.Admin.Dashboard.RecalculateAccountCostWithDeps(adminSvc, settingService))
+			usage.POST("/upstream-cost-statement", h.Admin.Dashboard.ReconcileUpstreamStatement)
 		}
 	}
 }

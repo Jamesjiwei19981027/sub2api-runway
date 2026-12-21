@@ -53,6 +53,7 @@
               </button>
             </div>
             <div class="ml-auto flex items-center gap-2">
+              <button type="button" class="btn btn-secondary px-2.5 py-1.5 text-xs" @click="showStatementModal = true">上游账单对账</button>
               <button
                 type="button"
                 data-testid="usage-open-recalc-cost"
@@ -247,6 +248,7 @@
     @close="showRecalcCostModal = false"
     @recalculated="refreshData"
   />
+  <UpstreamCostStatementModal :show="showStatementModal" :initial-account-id="filters.account_id" @close="showStatementModal = false" @applied="refreshData" />
   <!-- Balance history modal triggered from usage table user click -->
   <UserBalanceHistoryModal
     :show="showBalanceHistoryModal"
@@ -271,6 +273,7 @@ import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageEx
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import RecalculateAccountCostModal from '@/components/admin/usage/RecalculateAccountCostModal.vue'
+import UpstreamCostStatementModal from '@/components/admin/usage/UpstreamCostStatementModal.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
@@ -312,6 +315,7 @@ let modelStatsReqSeq = 0
 const exportProgress = reactive({ show: false, progress: 0, current: 0, total: 0, estimatedTime: '' })
 const cleanupDialogVisible = ref(false)
 const showRecalcCostModal = ref(false)
+const showStatementModal = ref(false)
 // Balance history modal state
 const showBalanceHistoryModal = ref(false)
 const balanceHistoryUser = ref<AdminUser | null>(null)

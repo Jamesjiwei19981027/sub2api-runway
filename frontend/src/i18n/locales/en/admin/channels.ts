@@ -223,7 +223,7 @@ export default {
         pricingEntry: 'Pricing Entry',
         noModels: 'No models added',
         applyPricingToAccountStats: 'Apply Pricing to Account Stats',
-        applyPricingToAccountStatsDesc: 'When enabled, requests not matched by custom rules will use standard model pricing for account stats calculation',
+        applyPricingToAccountStatsDesc: 'On: reuse channel selling prices, including context tiers, for estimated account costs. Use only when upstream pricing follows the same rules. Off: estimate from the model catalog and explicit Fast / Flex / Ultra Fast overrides, without selling context tiers. Custom account stats rules take priority. Import upstream statements under Usage for final debit reconciliation.',
         accountStatsPricingRules: 'Custom Account Stats Pricing Rules',
         addRule: 'Add Rule',
         noRulesConfigured: 'No custom rules configured. Channel model pricing above will be used.',

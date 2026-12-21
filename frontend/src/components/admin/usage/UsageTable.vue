@@ -229,6 +229,7 @@
             </div>
             <div v-if="showAccountBilling && row.account_rate_multiplier != null" class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400">
               A ${{ accountBilled(row).toFixed(6) }}
+              <span class="ml-1" :title="costSources[row.id] === 'statement' ? '已按导入的上游最终扣款校准' : '按定价规则估算，尚未经过上游账单校准'">{{ costSources[row.id] === 'statement' ? '实账' : '估算' }}</span>
             </div>
           </div>
         </template>
@@ -573,7 +574,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { getAccountCostSources } from '@/api/admin/usage'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
@@ -662,6 +664,17 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const copiedRequestId = ref<string | null>(null)
 const showAccountBilling = props.showAccountBilling
+const costSources = ref<Record<string, string>>({})
+watch(() => props.data, async (data, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  costSources.value = {}
+  if (!showAccountBilling || data.length === 0) return
+  try {
+    const sources = await getAccountCostSources(data.map(row => row.id))
+    if (current) costSources.value = sources
+  } catch { /* Keep the conservative estimate label if the source cannot be loaded. */ }
+}, { immediate: true })
 const showUpstreamEndpoint = props.showUpstreamEndpoint
 const showRateMultiplier = props.showRateMultiplier
 const ipGeoBatchLoading = ref(false)

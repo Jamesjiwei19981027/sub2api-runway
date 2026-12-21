@@ -30,6 +30,9 @@ Thumbs.db
 # Build artifacts
 dist/
 build/
+release/
+*.exe
+.workbuddy/
 
 # Node modules (will be installed in container)
 frontend/node_modules/

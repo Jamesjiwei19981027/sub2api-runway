@@ -12,7 +12,7 @@ import (
 // 优先级（先命中为准）：
 //  1. 自定义规则（始终尝试，不依赖 ApplyPricingToAccountStats 开关）
 //  2. ApplyPricingToAccountStats 启用时，直接使用本次请求的客户计费（倍率前的 totalCost）
-//  3. 模型定价文件（LiteLLM）中上游模型的默认价格
+//  3. 上游模型默认价 + 渠道明确配置的服务档位倍率（不含客户上下文、单价或分时规则）
 //  4. nil → 走默认公式（total_cost × account_rate_multiplier）
 //
 // upstreamModel 是最终发往上游的模型 ID。
@@ -69,6 +69,18 @@ func resolveAccountStatsCost(
 
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
 	if billingService != nil {
+		// Only share explicit service-tier overrides, never customer unit prices,
+		// time pricing or the group's selling/context ladder. Actual statements
+		// can subsequently replace this estimate without changing customer charges.
+		resolver := NewModelPricingResolver(channelService, billingService)
+		card := resolver.lookupChannelPricingNormalized(ctx, groupID, upstreamModel)
+		if card != nil && (card.BillingMode == "" || card.BillingMode == BillingModeToken) {
+			cost := tryModelFilePricingWithTiers(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, card, reasoningEffort)
+			if cost != nil && upstreamPriceFactor > 0 {
+				*cost *= upstreamPriceFactor
+			}
+			return cost
+		}
 		cost := tryModelFilePricing(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort)
 		if cost != nil && upstreamPriceFactor > 0 {
 			*cost *= upstreamPriceFactor
@@ -84,12 +96,29 @@ func resolveAccountStatsCost(
 // 每加一个定价特性都要手工镜像一次。解析器不配置渠道或分组，保持优先级 3 的
 // 语义：只取模型定价文件，不引入自定义售价。
 func tryModelFilePricing(billingService *BillingService, model string, tokens UsageTokens, serviceTier string, pricingAt time.Time, longContextPricingEnabled bool, reasoningEfforts ...string) *float64 {
+	return tryModelFilePricingWithTiers(billingService, model, tokens, serviceTier, pricingAt, longContextPricingEnabled, nil, reasoningEfforts...)
+}
+
+func tryModelFilePricingWithTiers(billingService *BillingService, model string, tokens UsageTokens, serviceTier string, pricingAt time.Time, longContextPricingEnabled bool, tiers *ChannelModelPricing, reasoningEfforts ...string) *float64 {
 	reasoningEffort := ""
 	if len(reasoningEfforts) > 0 {
 		reasoningEffort = reasoningEfforts[0]
 	}
 	resolver := NewModelPricingResolver(nil, billingService)
 	resolved := resolver.Resolve(context.Background(), PricingInput{Model: model})
+	if tiers != nil && resolved.BasePricing != nil {
+		pricing := *resolved.BasePricing
+		if tiers.FastMultiplier != nil {
+			pricing.FastMultiplier = tiers.FastMultiplier
+		}
+		if tiers.FlexMultiplier != nil {
+			pricing.FlexMultiplier = tiers.FlexMultiplier
+		}
+		if tiers.UltrafastMultiplier != nil {
+			pricing.UltrafastMultiplierOverride = tiers.UltrafastMultiplier
+		}
+		resolved.BasePricing = &pricing
+	}
 	// 无分组的解析结果默认开启长上下文，CostInput.LongContextBillingEnabled=false 无法否决，
 	// 因此直接覆写解析结果。
 	resolved.longContextPricingEnabled = longContextPricingEnabled
