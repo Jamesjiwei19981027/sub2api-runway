@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"net/url"
 	"os"
 	"strings"
@@ -13,9 +14,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/xuri/excelize/v2"
 )
 
 func TestUpstreamStatementPostgresCostsOnly(t *testing.T) {
+	for _, format := range []string{"csv", "xlsx"} {
+		t.Run(format, func(t *testing.T) { testUpstreamStatementPostgresCostsOnly(t, format) })
+	}
+}
+
+func testUpstreamStatementPostgresCostsOnly(t *testing.T, format string) {
 	dsn := os.Getenv("UPSTREAM_COST_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set UPSTREAM_COST_TEST_DATABASE_URL for real PostgreSQL cost reconciliation test")
@@ -56,6 +64,21 @@ func TestUpstreamStatementPostgresCostsOnly(t *testing.T) {
 	require.NoError(t, err)
 	stmt, err := service.ParseUpstreamStatement("Time,Model,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Billed Cost\n2026-12-20T11:17:23+08:00,gpt-6.2-astra,112316,374,0,0,0.13702320\n", "Asia/Shanghai", "USD")
 	require.NoError(t, err)
+	if format == "xlsx" {
+		book := excelize.NewFile()
+		defer book.Close()
+		records, err := csv.NewReader(strings.NewReader("Time,Model,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Billed Cost\n2026-12-20T11:17:23+08:00,gpt-6.2-astra,112316,374,0,0,0.13702320\n")).ReadAll()
+		require.NoError(t, err)
+		for i, row := range records {
+			cell, err := excelize.CoordinatesToCellName(1, i+1)
+			require.NoError(t, err)
+			require.NoError(t, book.SetSheetRow("Sheet1", cell, &row))
+		}
+		buffer, err := book.WriteToBuffer()
+		require.NoError(t, err)
+		stmt, err = service.ParseUpstreamStatementXLSX(buffer.Bytes(), "", "Asia/Shanghai", "USD")
+		require.NoError(t, err)
+	}
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	preview, err := repo.ReconcileUpstreamStatement(ctx, 14, 1, stmt, "", false)
 	require.NoError(t, err)
