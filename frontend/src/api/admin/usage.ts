@@ -273,7 +273,10 @@ export const adminUsageAPI = {
 
 export interface UpstreamCostStatementRequest {
   account_id: number
-  csv: string
+  csv?: string
+  /** Base64-encoded XLSX bytes; the backend validates and parses the workbook. */
+  xlsx?: string
+  worksheet?: string
   timezone: string
   currency: 'USD'
   apply: boolean

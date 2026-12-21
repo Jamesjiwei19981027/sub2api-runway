@@ -33,6 +33,8 @@ func (h *DashboardHandler) ReconcileUpstreamStatement(c *gin.Context) {
 	var req struct {
 		AccountID    int64  `json:"account_id"`
 		CSV          string `json:"csv"`
+		XLSX         []byte `json:"xlsx"`
+		Worksheet    string `json:"worksheet"`
 		Timezone     string `json:"timezone"`
 		Currency     string `json:"currency"`
 		Apply        bool   `json:"apply"`
@@ -42,7 +44,17 @@ func (h *DashboardHandler) ReconcileUpstreamStatement(c *gin.Context) {
 		response.BadRequest(c, "请求格式或上游账号无效")
 		return
 	}
-	stmt, err := service.ParseUpstreamStatement(req.CSV, req.Timezone, req.Currency)
+	if (req.CSV == "") == (len(req.XLSX) == 0) {
+		response.BadRequest(c, "请提供一份 CSV 或 XLSX 账单，不能同时提供两种格式")
+		return
+	}
+	var stmt *service.UpstreamStatement
+	var err error
+	if len(req.XLSX) > 0 {
+		stmt, err = service.ParseUpstreamStatementXLSX(req.XLSX, req.Worksheet, req.Timezone, req.Currency)
+	} else {
+		stmt, err = service.ParseUpstreamStatement(req.CSV, req.Timezone, req.Currency)
+	}
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

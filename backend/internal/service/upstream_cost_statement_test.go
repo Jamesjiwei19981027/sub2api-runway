@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/xuri/excelize/v2"
 )
 
 const statementTestHeader = "Time,Model,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Billed Cost\n"
@@ -92,6 +93,91 @@ func TestUpstreamStatementRequestIDNeverFallsBack(t *testing.T) {
 	result, err = MatchUpstreamStatement(1, stmt, []UpstreamCostCandidate{c})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Matched)
+}
+
+func TestUpstreamStatementXLSXParsing(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	first := book.GetSheetName(0)
+	require.NoError(t, book.SetSheetName(first, "说明"))
+	sheetIndex, err := book.NewSheet("账单")
+	require.NoError(t, err)
+	book.SetActiveSheet(sheetIndex)
+	headers := []string{"Time", "Model", "Input Tokens", "Output Tokens", "Cache Read Tokens", "Cache Creation Tokens", "Billed Cost"}
+	for col, header := range headers {
+		cell, cellErr := excelize.CoordinatesToCellName(col+1, 1)
+		require.NoError(t, cellErr)
+		require.NoError(t, book.SetCellValue("账单", cell, header))
+	}
+	values := []any{time.Date(2026, 12, 20, 11, 17, 23, 0, time.UTC), "gpt-6.2-astra", 112316, 374, 0, 0, 0.1370232}
+	for col, value := range values {
+		cell, cellErr := excelize.CoordinatesToCellName(col+1, 2)
+		require.NoError(t, cellErr)
+		require.NoError(t, book.SetCellValue("账单", cell, value))
+	}
+	buffer, err := book.WriteToBuffer()
+	require.NoError(t, err)
+	stmt, err := ParseUpstreamStatementXLSX(buffer.Bytes(), "", "Asia/Shanghai", "USD")
+	require.NoError(t, err)
+	require.Len(t, stmt.Rows, 1)
+	require.Equal(t, "2026-12-20T03:17:23Z", stmt.Rows[0].Time.UTC().Format(time.RFC3339))
+	require.Equal(t, "gpt-6.2-astra", stmt.Rows[0].Model)
+	require.Equal(t, [4]int64{112316, 374, 0, 0}, stmt.Rows[0].Tokens)
+	require.Equal(t, "0.13702320", stmt.Rows[0].Cost)
+
+	_, err = ParseUpstreamStatementXLSX(buffer.Bytes(), "missing", "Asia/Shanghai", "USD")
+	require.ErrorContains(t, err, "找不到 XLSX 工作表")
+}
+
+func TestUpstreamStatementXLSXRequiresExplicitSheetWhenMultipleStatements(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	require.NoError(t, book.SetSheetName(book.GetSheetName(0), "账单甲"))
+	_, err := book.NewSheet("账单乙")
+	require.NoError(t, err)
+	for _, sheet := range []string{"账单甲", "账单乙"} {
+		for col, value := range []string{"Time", "Model", "Request ID", "Billed Cost"} {
+			cell, cellErr := excelize.CoordinatesToCellName(col+1, 1)
+			require.NoError(t, cellErr)
+			require.NoError(t, book.SetCellValue(sheet, cell, value))
+		}
+		values := []any{"2026-12-20 11:17:23", "gpt-6.2-astra", "request-1", "0.13702320"}
+		for col, value := range values {
+			cell, cellErr := excelize.CoordinatesToCellName(col+1, 2)
+			require.NoError(t, cellErr)
+			require.NoError(t, book.SetCellValue(sheet, cell, value))
+		}
+	}
+	buffer, err := book.WriteToBuffer()
+	require.NoError(t, err)
+	_, err = ParseUpstreamStatementXLSX(buffer.Bytes(), "", "Asia/Shanghai", "USD")
+	require.ErrorContains(t, err, "多个账单工作表")
+	stmt, err := ParseUpstreamStatementXLSX(buffer.Bytes(), "账单乙", "Asia/Shanghai", "USD")
+	require.NoError(t, err)
+	require.Equal(t, "request-1", stmt.Rows[0].RequestID)
+}
+
+func TestUpstreamStatementXLSXRejectsFormulaAndCorruptInput(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	sheet := book.GetSheetName(0)
+	for col, value := range []string{"Time", "Model", "Request ID", "Billed Cost"} {
+		cell, err := excelize.CoordinatesToCellName(col+1, 1)
+		require.NoError(t, err)
+		require.NoError(t, book.SetCellValue(sheet, cell, value))
+	}
+	for col, value := range []any{"2026-12-20 11:17:23", "model", "id", "0.1"} {
+		cell, err := excelize.CoordinatesToCellName(col+1, 2)
+		require.NoError(t, err)
+		require.NoError(t, book.SetCellValue(sheet, cell, value))
+	}
+	require.NoError(t, book.SetCellFormula(sheet, "D2", "=1/10"))
+	buffer, err := book.WriteToBuffer()
+	require.NoError(t, err)
+	_, err = ParseUpstreamStatementXLSX(buffer.Bytes(), "", "UTC", "USD")
+	require.ErrorContains(t, err, "不能是公式")
+	_, err = ParseUpstreamStatementXLSX([]byte("not a zip"), "", "UTC", "USD")
+	require.ErrorContains(t, err, "无法读取 XLSX")
 }
 
 func TestAccountCostExplicitTiersDoNotCopySellingLadder(t *testing.T) {
