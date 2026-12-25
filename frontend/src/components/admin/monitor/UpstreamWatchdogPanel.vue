@@ -149,6 +149,7 @@
               <th class="whitespace-nowrap pb-2.5 pr-3 text-right">{{ text.colSuccessRate }}</th>
               <th class="whitespace-nowrap pb-2.5 pr-3 text-right">{{ text.colLatency }}</th>
               <th class="whitespace-nowrap pb-2.5 pr-3">{{ text.colHistory }}</th>
+              <th class="whitespace-nowrap pb-2.5 pr-3 text-center">{{ text.colEmailNotifications }}</th>
               <th class="whitespace-nowrap pb-2.5 text-right">{{ text.colAction }}</th>
             </tr>
           </thead>
@@ -230,6 +231,23 @@
                     :title="slot.title"
                   />
                 </div>
+              </td>
+
+              <td class="py-3 pr-3 text-center">
+                <div v-if="acc.probe_supported" class="inline-flex flex-col items-center gap-1">
+                  <div :class="savingEmailAccountId !== null || savingConfig ? 'pointer-events-none opacity-50' : ''">
+                    <Toggle
+                      :model-value="acc.email_notifications_enabled"
+                      :aria-label="text.accountEmailNotifications"
+                      :title="text.accountEmailNotificationsHint"
+                      @update:model-value="setAccountEmailNotifications(acc.account_id, $event)"
+                    />
+                  </div>
+                  <span class="text-[10px] text-gray-500 dark:text-gray-400">
+                    {{ acc.email_notifications_enabled ? text.emailOn : text.emailOff }}
+                  </span>
+                </div>
+                <span v-else class="text-[11px] text-gray-400">{{ text.trafficOnly }}</span>
               </td>
 
               <td class="py-3 text-right whitespace-nowrap">
@@ -330,7 +348,7 @@
             type="button"
             data-testid="watchdog-save-config-btn"
             class="btn btn-primary btn-sm"
-            :disabled="savingConfig"
+            :disabled="savingConfig || savingEmailAccountId !== null"
             @click="saveConfig"
           >
             {{ savingConfig ? text.saving : text.saveConfig }}
@@ -470,6 +488,7 @@ const probingAccountId = ref<number | null>(null)
 const checking = ref(false)
 const savingConfig = ref(false)
 const sendingTestEmail = ref(false)
+const savingEmailAccountId = ref<number | null>(null)
 const status = ref<UpstreamWatchdogStatusResponse | null>(null)
 
 const draft = reactive<UpstreamWatchdogConfig>({
@@ -482,7 +501,8 @@ const draft = reactive<UpstreamWatchdogConfig>({
   probe_enabled: true,
   probe_interval_seconds: 300,
   notify_on_recovery: true,
-  alert_emails: []
+  alert_emails: [],
+  email_disabled_account_ids: []
 })
 const alertEmailsInput = ref('')
 
@@ -573,6 +593,21 @@ async function saveConfig() {
   }
 }
 
+async function setAccountEmailNotifications(accountId: number, enabled: boolean) {
+  if (savingEmailAccountId.value !== null) return
+  savingEmailAccountId.value = accountId
+  try {
+    const updated = await upstreamWatchdogAPI.setAccountEmailNotifications(accountId, enabled)
+    draft.email_disabled_account_ids = updated.email_disabled_account_ids || []
+    const account = status.value?.accounts.find((item) => item.account_id === accountId)
+    if (account) account.email_notifications_enabled = enabled
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, text.value.emailSettingFailed))
+  } finally {
+    savingEmailAccountId.value = null
+  }
+}
+
 async function sendTestEmail() {
   sendingTestEmail.value = true
   try {
@@ -655,7 +690,7 @@ const text = computed(() =>
     ? {
         title: '上游渠道实时探测与邮件看门狗',
         subtitle: (threshold: number) =>
-          `主动定时探测已接入的上游通道与 Runway 账号连通性，并结合真实请求成功率实时监测；任意上游成功率低于 ${threshold}% 时自动发送邮件告警。`,
+          `主动探测上游与 Runway 账号，并结合真实流量监测；低于 ${threshold}% 时告警。账号单点探测邮件可逐账号关闭，分组流量告警独立发送。`,
         running: '看门狗运行中',
         paused: '看门狗已暂停',
         alertingBadge: (n: number) => `${n} 个上游告警中`,
@@ -689,7 +724,13 @@ const text = computed(() =>
         colSuccessRate: '成功率',
         colLatency: '最新延迟',
         colHistory: '近期探测轨迹',
+        colEmailNotifications: '账号邮件',
         colAction: '操作',
+        accountEmailNotifications: '发送此账号探测邮件',
+        accountEmailNotificationsHint: '只控制此账号单点探测告警和恢复邮件；按平台/分组汇总的流量告警仍按全局规则发送。',
+        emailOn: '发送',
+        emailOff: '不发送',
+        emailSettingFailed: '更新账号邮件通知设置失败',
         alertingTag: '告警中',
         warningTag: '需关注',
         healthyTag: '健康',
@@ -702,7 +743,7 @@ const text = computed(() =>
         statusUntested: '未探测',
         statusTrafficOnly: '按真实流量',
         trafficTableTitle: '真实请求渠道成功率（平台 / 分组）',
-        trafficTableHint: '基于真实网关流量聚合统计，达到最小样本数且成功率低于阈值同样触发邮件告警。',
+        trafficTableHint: '基于真实网关流量按平台 / 分组聚合；达到最小样本且低于阈值会独立发送邮件，不受上方账号开关影响。',
         colChannel: '渠道分组 / 平台',
         colRequests: '成功 / 总请求',
         configTitle: '上游看门狗告警规则配置',
@@ -712,7 +753,7 @@ const text = computed(() =>
         saveConfig: '保存看门狗配置',
         saving: '保存中...',
         fieldEnabled: '开启上游看门狗',
-        fieldEnabledHint: '低于成功率阈值自动发邮件告警',
+        fieldEnabledHint: '低于成功率阈值自动发邮件；单点探测可在上方逐账号关闭',
         fieldProbeEnabled: '开启定时主动探活',
         fieldProbeEnabledHint: '无流量时也定时检测上游连通性',
         fieldRecovery: '恢复后发通知邮件',
@@ -745,7 +786,7 @@ const text = computed(() =>
     : {
         title: 'Upstream Channel Probes & Email Watchdog',
         subtitle: (threshold: number) =>
-          `Probes upstream channels & Runway accounts periodically and monitors real-traffic success rates; sends email alerts whenever any upstream drops below ${threshold}%.`,
+          `Probes upstream and Runway accounts and watches live traffic. Alerts below ${threshold}%; per-account probe email can be switched off, while aggregated group traffic alerts stay independent.`,
         running: 'Watchdog Active',
         paused: 'Watchdog Paused',
         alertingBadge: (n: number) => `${n} Alerting`,
@@ -779,7 +820,13 @@ const text = computed(() =>
         colSuccessRate: 'Success Rate',
         colLatency: 'Latency',
         colHistory: 'Recent Probe Timeline',
+        colEmailNotifications: 'Account Email',
         colAction: 'Action',
+        accountEmailNotifications: 'Send this account probe emails',
+        accountEmailNotificationsHint: 'Controls this account’s probe alerts and recovery emails only. Aggregated platform/group traffic alerts keep using the global rule.',
+        emailOn: 'On',
+        emailOff: 'Off',
+        emailSettingFailed: 'Failed to update account email notifications',
         alertingTag: 'Alerting',
         warningTag: 'Warning',
         healthyTag: 'Healthy',
@@ -792,7 +839,7 @@ const text = computed(() =>
         statusUntested: 'Untested',
         statusTrafficOnly: 'Traffic-based',
         trafficTableTitle: 'Real-Traffic Channel Success Rates (Platform / Group)',
-        trafficTableHint: 'Aggregated from live gateway traffic; breaches below threshold also trigger watchdog alert emails.',
+        trafficTableHint: 'Aggregated by platform / group from live traffic. Breaches send independent emails and are not affected by the account switches above.',
         colChannel: 'Channel Group / Platform',
         colRequests: 'Success / Total',
         configTitle: 'Upstream Watchdog Alert Rules',
@@ -802,7 +849,7 @@ const text = computed(() =>
         saveConfig: 'Save Watchdog Config',
         saving: 'Saving...',
         fieldEnabled: 'Enable Watchdog',
-        fieldEnabledHint: 'Send email alerts below threshold',
+        fieldEnabledHint: 'Send alerts below threshold; per-account probe email can be switched off above',
         fieldProbeEnabled: 'Enable Scheduled Probes',
         fieldProbeEnabledHint: 'Probe upstream reachability periodically',
         fieldRecovery: 'Send Recovery Email',

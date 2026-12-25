@@ -11,6 +11,7 @@ export interface UpstreamWatchdogConfig {
   probe_interval_seconds: number
   notify_on_recovery: boolean
   alert_emails: string[]
+  email_disabled_account_ids: number[]
 }
 
 export interface UpstreamProbeGroupRef {
@@ -47,6 +48,7 @@ export interface UpstreamAccountProbeStatus {
   history: UpstreamProbePoint[]
   runway_credits_remaining?: number | null
   alerting: boolean
+  email_notifications_enabled: boolean
 }
 
 export interface UpstreamTrafficHealthRow {
@@ -105,6 +107,10 @@ export const upstreamWatchdogAPI = {
   },
   async updateConfig(payload: UpstreamWatchdogConfig): Promise<UpstreamWatchdogConfig> {
     const { data } = await apiClient.put<UpstreamWatchdogConfig>('/admin/upstream-watchdog/config', payload)
+    return data
+  },
+  async setAccountEmailNotifications(accountId: number, enabled: boolean): Promise<UpstreamWatchdogConfig> {
+    const { data } = await apiClient.put<UpstreamWatchdogConfig>(`/admin/upstream-watchdog/accounts/${accountId}/email-notifications`, { enabled })
     return data
   },
   async triggerProbe(accountId = 0): Promise<UpstreamWatchdogStatusResponse> {

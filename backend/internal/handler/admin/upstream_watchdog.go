@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"strconv"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -69,6 +71,35 @@ func (h *UpstreamWatchdogHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	updated, err := h.watchdog.UpdateConfig(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, updated)
+}
+
+type updateAccountWatchdogEmailRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// UpdateAccountEmailNotifications controls only this account's active probe alert/recovery emails.
+// PUT /api/v1/admin/upstream-watchdog/accounts/:id/email-notifications
+func (h *UpstreamWatchdogHandler) UpdateAccountEmailNotifications(c *gin.Context) {
+	if h == nil || h.watchdog == nil {
+		response.Error(c, 503, "upstream watchdog service unavailable")
+		return
+	}
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid upstream account ID")
+		return
+	}
+	var req updateAccountWatchdogEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Enabled == nil {
+		response.BadRequest(c, "enabled is required")
+		return
+	}
+	updated, err := h.watchdog.SetAccountEmailNotificationsEnabled(c.Request.Context(), accountID, *req.Enabled)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -991,6 +991,7 @@ func registerUpstreamWatchdogRoutes(admin *gin.RouterGroup, h *handler.Handlers,
 		watchdog.GET("/status", wdHandler.GetStatus)
 		watchdog.GET("/config", wdHandler.GetConfig)
 		watchdog.PUT("/config", wdHandler.UpdateConfig)
+		watchdog.PUT("/accounts/:id/email-notifications", wdHandler.UpdateAccountEmailNotifications)
 		watchdog.POST("/probe", wdHandler.TriggerProbe)
 		watchdog.POST("/check", wdHandler.TriggerCheck)
 		watchdog.POST("/test-email", wdHandler.SendTestEmail)

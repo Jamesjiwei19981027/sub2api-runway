@@ -58,6 +58,25 @@ type stubWatchdogTrafficReader struct {
 	matrix *ChannelMonitorV2Matrix
 }
 
+type watchdogMemorySettingRepo struct {
+	SettingRepository
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (r *watchdogMemorySettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.values[key], nil
+}
+
+func (r *watchdogMemorySettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.values[key] = value
+	return nil
+}
+
 func (s *stubWatchdogTrafficReader) ParseFilter(rangeValue string, platforms, models []string, groupIDs []int64) (ChannelMonitorV2Filter, error) {
 	return ChannelMonitorV2Filter{Range: rangeValue}, nil
 }
@@ -135,6 +154,119 @@ func TestUpstreamWatchdog_AlertsBelow85AndRecoversWithCooldown(t *testing.T) {
 	}
 	if status.AlertingCount != 0 {
 		t.Fatalf("expected alerting_count=0 after recovery, got %d", status.AlertingCount)
+	}
+}
+
+func TestUpstreamWatchdogPerAccountEmailSwitch(t *testing.T) {
+	accounts := []Account{
+		{ID: 1, Name: "muted-upstream", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Credentials: map[string]any{"api_key": "test-1"}},
+		{ID: 2, Name: "enabled-upstream", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Credentials: map[string]any{"api_key": "test-2"}},
+	}
+	adminSvc := &stubWatchdogAdminService{
+		accounts: accounts,
+		users:    []User{{ID: 1, Email: "ops-admin@example.com", Role: RoleAdmin, Status: StatusActive}},
+	}
+	settingRepo := &watchdogMemorySettingRepo{values: map[string]string{}}
+	settingService := NewSettingService(settingRepo, nil)
+	mailer := &stubWatchdogEmailSender{smtpConfigured: true}
+	groupID := int64(7)
+	traffic := &stubWatchdogTrafficReader{matrix: &ChannelMonitorV2Matrix{Items: []ChannelMonitorV2MatrixRow{{
+		Platform: PlatformOpenAI, GroupID: &groupID, GroupName: "shared-group",
+		Metrics: ChannelMonitorV2Metric{RequestCount: 5, SuccessRequests: 4, ErrorRequests: 1, SuccessRate: 0.8},
+	}}}}
+	wd := NewUpstreamWatchdogService(adminSvc, settingService, mailer, traffic, nil)
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	wd.now = func() time.Time { return now }
+	for _, account := range accounts {
+		for i := 0; i < 5; i++ {
+			wd.recordProbePoint(account.ID, UpstreamProbePoint{CheckedAt: now.Add(time.Duration(i) * time.Second), OK: i < 4}, nil)
+		}
+	}
+
+	cfg, err := wd.SetAccountEmailNotificationsEnabled(context.Background(), 1, false)
+	if err != nil {
+		t.Fatalf("disable account email notifications: %v", err)
+	}
+	if len(cfg.EmailDisabledAccountIDs) != 1 || cfg.EmailDisabledAccountIDs[0] != 1 {
+		t.Fatalf("unexpected disabled-account IDs: %+v", cfg.EmailDisabledAccountIDs)
+	}
+	legacyConfig := DefaultUpstreamWatchdogConfig()
+	legacyConfig.EmailDisabledAccountIDs = nil // Simulate a browser with the old config shape.
+	if _, err := wd.UpdateConfig(context.Background(), legacyConfig); err != nil {
+		t.Fatalf("save legacy config shape: %v", err)
+	}
+	if got := wd.GetConfig(context.Background()).EmailDisabledAccountIDs; len(got) != 1 || got[0] != 1 {
+		t.Fatalf("unrelated config save cleared account switch: %+v", got)
+	}
+	status, err := wd.EvaluateOnce(context.Background())
+	if err != nil {
+		t.Fatalf("evaluate disabled account probe: %v", err)
+	}
+	if len(mailer.sent) != 2 {
+		t.Fatalf("disabled account switch should still allow the aggregated traffic email and another account email: %+v", mailer.sent)
+	}
+	var enabledAccountEmail, trafficEmail bool
+	for _, sent := range mailer.sent {
+		enabledAccountEmail = enabledAccountEmail || strings.Contains(sent.Subject, "enabled-upstream")
+		trafficEmail = trafficEmail || strings.Contains(sent.Subject, "shared-group")
+	}
+	if !enabledAccountEmail || !trafficEmail {
+		t.Fatalf("per-account switch did not isolate email delivery: %+v", mailer.sent)
+	}
+	if len(status.Events) != 3 {
+		t.Fatalf("expected both account alerts and the traffic alert to be retained, got %+v", status.Events)
+	}
+	for _, account := range status.Accounts {
+		wantEnabled := account.AccountID != 1
+		if account.EmailNotificationsEnabled != wantEnabled || !account.Alerting {
+			t.Fatalf("unexpected account alert settings: %+v", account)
+		}
+	}
+	var suppressedEventFound bool
+	for _, event := range status.Events {
+		if event.TargetKey == "probe:1" {
+			suppressedEventFound = !event.EmailSent && len(event.Recipients) == 0 && strings.Contains(event.EmailError, "已关闭")
+		}
+	}
+	if !suppressedEventFound {
+		t.Fatalf("expected a locally recorded suppressed email event: %+v", status.Events)
+	}
+
+	if _, err := wd.SetAccountEmailNotificationsEnabled(context.Background(), 1, true); err != nil {
+		t.Fatalf("re-enable account email notifications: %v", err)
+	}
+	status, err = wd.EvaluateOnce(context.Background())
+	if err != nil {
+		t.Fatalf("evaluate account after re-enable: %v", err)
+	}
+	mutedEmailFound := false
+	for _, sent := range mailer.sent {
+		mutedEmailFound = mutedEmailFound || strings.Contains(sent.Subject, "muted-upstream")
+	}
+	if len(mailer.sent) != 3 || !mutedEmailFound {
+		t.Fatalf("re-enabled account did not receive a fresh alert: %+v", mailer.sent)
+	}
+	if len(status.Config.EmailDisabledAccountIDs) != 0 {
+		t.Fatalf("re-enabled account remained disabled in persisted config: %+v", status.Config.EmailDisabledAccountIDs)
+	}
+	if _, err := wd.SetAccountEmailNotificationsEnabled(context.Background(), 99, false); err == nil {
+		t.Fatal("expected unknown account ID to be rejected")
+	}
+}
+
+func TestNormalizeUpstreamWatchdogConfigPreservesUniqueDisabledAccountIDs(t *testing.T) {
+	cfg := DefaultUpstreamWatchdogConfig()
+	cfg.EmailDisabledAccountIDs = []int64{8, 3, 8}
+	normalized, err := NormalizeUpstreamWatchdogConfig(cfg)
+	if err != nil {
+		t.Fatalf("normalize account switches: %v", err)
+	}
+	if len(normalized.EmailDisabledAccountIDs) != 2 || normalized.EmailDisabledAccountIDs[0] != 8 || normalized.EmailDisabledAccountIDs[1] != 3 {
+		t.Fatalf("normalizer changed or duplicated account switches: %+v", normalized.EmailDisabledAccountIDs)
+	}
+	cfg.EmailDisabledAccountIDs = []int64{0}
+	if _, err := NormalizeUpstreamWatchdogConfig(cfg); err == nil {
+		t.Fatal("expected non-positive account ID to be rejected")
 	}
 }
 

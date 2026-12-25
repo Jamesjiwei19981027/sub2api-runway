@@ -36,30 +36,32 @@ const (
 
 // UpstreamWatchdogConfig controls active upstream health probing and <85% success-rate email alerting.
 type UpstreamWatchdogConfig struct {
-	Enabled              bool     `json:"enabled"`
-	SuccessRateThreshold float64  `json:"success_rate_threshold"`
-	WindowMinutes        int      `json:"window_minutes"`
-	MinSamples           int      `json:"min_samples"`
-	CheckIntervalSeconds int      `json:"check_interval_seconds"`
-	CooldownMinutes      int      `json:"cooldown_minutes"`
-	ProbeEnabled         bool     `json:"probe_enabled"`
-	ProbeIntervalSeconds int      `json:"probe_interval_seconds"`
-	NotifyOnRecovery     bool     `json:"notify_on_recovery"`
-	AlertEmails          []string `json:"alert_emails"`
+	Enabled                 bool     `json:"enabled"`
+	SuccessRateThreshold    float64  `json:"success_rate_threshold"`
+	WindowMinutes           int      `json:"window_minutes"`
+	MinSamples              int      `json:"min_samples"`
+	CheckIntervalSeconds    int      `json:"check_interval_seconds"`
+	CooldownMinutes         int      `json:"cooldown_minutes"`
+	ProbeEnabled            bool     `json:"probe_enabled"`
+	ProbeIntervalSeconds    int      `json:"probe_interval_seconds"`
+	NotifyOnRecovery        bool     `json:"notify_on_recovery"`
+	AlertEmails             []string `json:"alert_emails"`
+	EmailDisabledAccountIDs []int64  `json:"email_disabled_account_ids"`
 }
 
 func DefaultUpstreamWatchdogConfig() UpstreamWatchdogConfig {
 	return UpstreamWatchdogConfig{
-		Enabled:              true,
-		SuccessRateThreshold: DefaultUpstreamWatchdogThresholdPercent,
-		WindowMinutes:        DefaultUpstreamWatchdogWindowMinutes,
-		MinSamples:           DefaultUpstreamWatchdogMinSamples,
-		CheckIntervalSeconds: DefaultUpstreamWatchdogCheckIntervalSec,
-		CooldownMinutes:      DefaultUpstreamWatchdogCooldownMinutes,
-		ProbeEnabled:         true,
-		ProbeIntervalSeconds: DefaultUpstreamWatchdogProbeIntervalSec,
-		NotifyOnRecovery:     true,
-		AlertEmails:          []string{},
+		Enabled:                 true,
+		SuccessRateThreshold:    DefaultUpstreamWatchdogThresholdPercent,
+		WindowMinutes:           DefaultUpstreamWatchdogWindowMinutes,
+		MinSamples:              DefaultUpstreamWatchdogMinSamples,
+		CheckIntervalSeconds:    DefaultUpstreamWatchdogCheckIntervalSec,
+		CooldownMinutes:         DefaultUpstreamWatchdogCooldownMinutes,
+		ProbeEnabled:            true,
+		ProbeIntervalSeconds:    DefaultUpstreamWatchdogProbeIntervalSec,
+		NotifyOnRecovery:        true,
+		AlertEmails:             []string{},
+		EmailDisabledAccountIDs: []int64{},
 	}
 }
 
@@ -129,6 +131,22 @@ func NormalizeUpstreamWatchdogConfig(in UpstreamWatchdogConfig) (UpstreamWatchdo
 		cleanEmails = append(cleanEmails, email)
 	}
 	cfg.AlertEmails = cleanEmails
+	cleanDisabledIDs := make([]int64, 0, len(cfg.EmailDisabledAccountIDs))
+	seenDisabledIDs := make(map[int64]struct{}, len(cfg.EmailDisabledAccountIDs))
+	for _, accountID := range cfg.EmailDisabledAccountIDs {
+		if accountID <= 0 {
+			return cfg, infraerrors.BadRequest("INVALID_WATCHDOG_CONFIG", "email_disabled_account_ids must contain positive account IDs")
+		}
+		if _, exists := seenDisabledIDs[accountID]; exists {
+			continue
+		}
+		seenDisabledIDs[accountID] = struct{}{}
+		cleanDisabledIDs = append(cleanDisabledIDs, accountID)
+	}
+	if len(cleanDisabledIDs) > 10000 {
+		return cfg, infraerrors.BadRequest("INVALID_WATCHDOG_CONFIG", "at most 10000 account email switches are supported")
+	}
+	cfg.EmailDisabledAccountIDs = cleanDisabledIDs
 	return cfg, nil
 }
 
@@ -192,25 +210,26 @@ type UpstreamProbePoint struct {
 
 // UpstreamAccountProbeStatus is the admin-facing live health & probe snapshot per upstream account.
 type UpstreamAccountProbeStatus struct {
-	AccountID              int64                   `json:"account_id"`
-	AccountName            string                  `json:"account_name"`
-	Platform               string                  `json:"platform"`
-	AccountType            string                  `json:"account_type"`
-	AccountStatus          string                  `json:"account_status"`
-	Schedulable            bool                    `json:"schedulable"`
-	Groups                 []UpstreamProbeGroupRef `json:"groups"`
-	ProbeSupported         bool                    `json:"probe_supported"`
-	ProbeStatus            string                  `json:"probe_status"` // ok | degraded | error | untested
-	LastLatencyMs          int64                   `json:"last_latency_ms"`
-	LastStatusCode         int                     `json:"last_status_code,omitempty"`
-	LastError              string                  `json:"last_error,omitempty"`
-	LastCheckedAt          *time.Time              `json:"last_checked_at,omitempty"`
-	ProbeSuccessRate       *float64                `json:"probe_success_rate,omitempty"`
-	ProbeSuccessCount      int                     `json:"probe_success_count"`
-	ProbeTotalCount        int                     `json:"probe_total_count"`
-	History                []UpstreamProbePoint    `json:"history"`
-	RunwayCreditsRemaining *int64                  `json:"runway_credits_remaining,omitempty"`
-	Alerting               bool                    `json:"alerting"`
+	AccountID                 int64                   `json:"account_id"`
+	AccountName               string                  `json:"account_name"`
+	Platform                  string                  `json:"platform"`
+	AccountType               string                  `json:"account_type"`
+	AccountStatus             string                  `json:"account_status"`
+	Schedulable               bool                    `json:"schedulable"`
+	Groups                    []UpstreamProbeGroupRef `json:"groups"`
+	ProbeSupported            bool                    `json:"probe_supported"`
+	ProbeStatus               string                  `json:"probe_status"` // ok | degraded | error | untested
+	LastLatencyMs             int64                   `json:"last_latency_ms"`
+	LastStatusCode            int                     `json:"last_status_code,omitempty"`
+	LastError                 string                  `json:"last_error,omitempty"`
+	LastCheckedAt             *time.Time              `json:"last_checked_at,omitempty"`
+	ProbeSuccessRate          *float64                `json:"probe_success_rate,omitempty"`
+	ProbeSuccessCount         int                     `json:"probe_success_count"`
+	ProbeTotalCount           int                     `json:"probe_total_count"`
+	History                   []UpstreamProbePoint    `json:"history"`
+	RunwayCreditsRemaining    *int64                  `json:"runway_credits_remaining,omitempty"`
+	Alerting                  bool                    `json:"alerting"`
+	EmailNotificationsEnabled bool                    `json:"email_notifications_enabled"`
 }
 
 // UpstreamTrafficHealthRow summarizes real-traffic success rate for a platform/group channel.
@@ -319,6 +338,7 @@ type UpstreamWatchdogService struct {
 	now              func() time.Time
 
 	mu          sync.RWMutex
+	configMu    sync.Mutex
 	probes      map[int64]*upstreamAccountProbeState
 	alertStates map[string]*upstreamWatchdogAlertState
 	events      []UpstreamWatchdogAlertEvent
@@ -434,7 +454,73 @@ func (s *UpstreamWatchdogService) UpdateConfig(ctx context.Context, input Upstre
 	if s == nil || s.settingService == nil {
 		return UpstreamWatchdogConfig{}, infraerrors.ServiceUnavailable("SETTING_SERVICE_UNAVAILABLE", "setting service unavailable")
 	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if input.EmailDisabledAccountIDs == nil {
+		input.EmailDisabledAccountIDs = s.GetConfig(ctx).EmailDisabledAccountIDs
+	}
 	return s.settingService.UpdateUpstreamWatchdogConfig(ctx, input)
+}
+
+// SetAccountEmailNotificationsEnabled persists the per-account toggle used by
+// active probe alerts. Aggregated real-traffic channel alerts remain global.
+func (s *UpstreamWatchdogService) SetAccountEmailNotificationsEnabled(ctx context.Context, accountID int64, enabled bool) (UpstreamWatchdogConfig, error) {
+	if s == nil || s.settingService == nil {
+		return UpstreamWatchdogConfig{}, infraerrors.ServiceUnavailable("SETTING_SERVICE_UNAVAILABLE", "setting service unavailable")
+	}
+	if accountID <= 0 {
+		return UpstreamWatchdogConfig{}, infraerrors.BadRequest("INVALID_ACCOUNT_ID", "invalid upstream account ID")
+	}
+	accounts, _, err := s.listAllAccounts(ctx)
+	if err != nil {
+		return UpstreamWatchdogConfig{}, err
+	}
+	found := false
+	for i := range accounts {
+		if accounts[i].ID != accountID {
+			continue
+		}
+		if !isAccountProbeSupported(&accounts[i]) {
+			return UpstreamWatchdogConfig{}, infraerrors.BadRequest("ACCOUNT_PROBE_UNSUPPORTED", "this account does not support per-account probe email notifications")
+		}
+		found = true
+		break
+	}
+	if !found {
+		return UpstreamWatchdogConfig{}, infraerrors.NotFound("ACCOUNT_NOT_FOUND", "upstream account not found")
+	}
+
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg := s.GetConfig(ctx)
+	disabled := make(map[int64]struct{}, len(cfg.EmailDisabledAccountIDs)+1)
+	for _, id := range cfg.EmailDisabledAccountIDs {
+		disabled[id] = struct{}{}
+	}
+	if enabled {
+		delete(disabled, accountID)
+	} else {
+		disabled[accountID] = struct{}{}
+	}
+	cfg.EmailDisabledAccountIDs = make([]int64, 0, len(disabled))
+	for id := range disabled {
+		cfg.EmailDisabledAccountIDs = append(cfg.EmailDisabledAccountIDs, id)
+	}
+	sort.Slice(cfg.EmailDisabledAccountIDs, func(i, j int) bool { return cfg.EmailDisabledAccountIDs[i] < cfg.EmailDisabledAccountIDs[j] })
+	updated, err := s.settingService.UpdateUpstreamWatchdogConfig(ctx, cfg)
+	if err != nil {
+		return UpstreamWatchdogConfig{}, err
+	}
+	if enabled {
+		// Re-enabling mail for an account already below threshold should send on
+		// the next check instead of waiting out the cooldown started while muted.
+		s.mu.Lock()
+		if state := s.alertStates[fmt.Sprintf("probe:%d", accountID)]; state != nil && state.Alerting {
+			state.LastAlertAt = time.Time{}
+		}
+		s.mu.Unlock()
+	}
+	return updated, nil
 }
 
 func (s *UpstreamWatchdogService) ensureEventsLoaded(ctx context.Context) {
@@ -594,7 +680,19 @@ func (s *UpstreamWatchdogService) ProbeAccounts(ctx context.Context, accountID i
 	s.lastProbeAt = &now
 	s.mu.Unlock()
 
-	return s.buildAccountStatuses(accounts), nil
+	return applyUpstreamWatchdogAccountEmailSettings(s.buildAccountStatuses(accounts), s.GetConfig(ctx)), nil
+}
+
+func applyUpstreamWatchdogAccountEmailSettings(statuses []UpstreamAccountProbeStatus, cfg UpstreamWatchdogConfig) []UpstreamAccountProbeStatus {
+	disabled := make(map[int64]struct{}, len(cfg.EmailDisabledAccountIDs))
+	for _, id := range cfg.EmailDisabledAccountIDs {
+		disabled[id] = struct{}{}
+	}
+	for i := range statuses {
+		_, isDisabled := disabled[statuses[i].AccountID]
+		statuses[i].EmailNotificationsEnabled = statuses[i].ProbeSupported && !isDisabled
+	}
+	return statuses
 }
 
 func (s *UpstreamWatchdogService) recordProbePoint(accountID int64, pt UpstreamProbePoint, runwayCredits *int64) {
@@ -967,7 +1065,7 @@ func (s *UpstreamWatchdogService) EvaluateOnce(ctx context.Context) (*UpstreamWa
 		return nil, err
 	}
 	trafficRows := s.fetchTrafficChannels(ctx, cfg)
-	accountStatuses := s.buildAccountStatuses(accounts)
+	accountStatuses := applyUpstreamWatchdogAccountEmailSettings(s.buildAccountStatuses(accounts), cfg)
 
 	if cfg.Enabled {
 		// 1. Evaluate real-traffic channels (platform + group)
@@ -976,7 +1074,7 @@ func (s *UpstreamWatchdogService) EvaluateOnce(ctx context.Context) (*UpstreamWa
 				continue
 			}
 			targetName := fmt.Sprintf("%s / %s", ch.Platform, ch.GroupName)
-			s.evaluateTarget(ctx, cfg, ch.TargetKey, targetName, ch.Platform, "traffic", ch.SuccessRate, ch.SuccessRequests, ch.TotalRequests, "")
+			s.evaluateTarget(ctx, cfg, ch.TargetKey, targetName, ch.Platform, "traffic", ch.SuccessRate, ch.SuccessRequests, ch.TotalRequests, "", true)
 		}
 		// 2. Evaluate active probe rolling success rates per account
 		for _, acc := range accountStatuses {
@@ -996,6 +1094,7 @@ func (s *UpstreamWatchdogService) EvaluateOnce(ctx context.Context) (*UpstreamWa
 				int64(acc.ProbeSuccessCount),
 				int64(acc.ProbeTotalCount),
 				acc.LastError,
+				acc.EmailNotificationsEnabled,
 			)
 		}
 	}
@@ -1010,6 +1109,7 @@ func (s *UpstreamWatchdogService) evaluateTarget(
 	successRate float64,
 	successCount, totalCount int64,
 	detailErr string,
+	emailEnabled bool,
 ) {
 	now := s.now()
 	cooldown := time.Duration(cfg.CooldownMinutes) * time.Minute
@@ -1045,9 +1145,16 @@ func (s *UpstreamWatchdogService) evaluateTarget(
 		return
 	}
 
-	recipients := s.resolveAlertRecipients(ctx, cfg)
 	subject, body, summary := buildWatchdogEmailContent(eventType, targetName, platform, source, successRate, cfg.SuccessRateThreshold, successCount, totalCount, detailErr, now)
-	sent, sendErr := s.dispatchEmails(ctx, recipients, subject, body)
+	recipients := []string{}
+	var sent bool
+	var sendErr string
+	if emailEnabled {
+		recipients = s.resolveAlertRecipients(ctx, cfg)
+		sent, sendErr = s.dispatchEmails(ctx, recipients, subject, body)
+	} else {
+		sendErr = "该上游账号已关闭单点探测邮件通知"
+	}
 
 	evt := UpstreamWatchdogAlertEvent{
 		ID:           fmt.Sprintf("wd-%d-%d", now.UnixMilli(), len(targetKey)),
@@ -1284,7 +1391,7 @@ func (s *UpstreamWatchdogService) GetStatus(ctx context.Context) (*UpstreamWatch
 	if err != nil {
 		return nil, err
 	}
-	accountStatuses := s.buildAccountStatuses(accounts)
+	accountStatuses := applyUpstreamWatchdogAccountEmailSettings(s.buildAccountStatuses(accounts), cfg)
 	trafficRows := s.fetchTrafficChannels(ctx, cfg)
 
 	s.mu.RLock()
