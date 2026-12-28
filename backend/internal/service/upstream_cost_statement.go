@@ -16,7 +16,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const MaxUpstreamStatementBytes = 8 << 20
+const (
+	MaxUpstreamStatementBytes = 32 << 20
+	MaxUpstreamStatementRows  = 50000
+)
 
 var upstreamStatementMoney = regexp.MustCompile(`^[0-9]{1,9}(\.[0-9]{1,8})?$`)
 
@@ -85,7 +88,7 @@ type UpstreamCostStatementRepository interface {
 
 func ParseUpstreamStatement(content, timezone, currency string) (*UpstreamStatement, error) {
 	if len(content) == 0 || len(content) > MaxUpstreamStatementBytes {
-		return nil, fmt.Errorf("CSV 不能为空且不能超过 8 MiB")
+		return nil, fmt.Errorf("CSV 不能为空且不能超过 32 MiB")
 	}
 	if currency != "USD" {
 		return nil, fmt.Errorf("目前只支持最终已扣款的 USD 账单")
@@ -132,8 +135,8 @@ func ParseUpstreamStatement(content, timezone, currency string) (*UpstreamStatem
 		if readErr != nil {
 			return nil, fmt.Errorf("CSV 第 %d 行格式错误", line)
 		}
-		if len(stmt.Rows) >= 10000 {
-			return nil, fmt.Errorf("每次最多导入 10000 行")
+		if len(stmt.Rows) >= MaxUpstreamStatementRows {
+			return nil, fmt.Errorf("每次最多导入 50000 行")
 		}
 		if len(record) < len(header) {
 			return nil, fmt.Errorf("CSV 第 %d 行列数不足", line)

@@ -29,7 +29,8 @@ func (h *DashboardHandler) ReconcileUpstreamStatement(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "统计服务不可用")
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxUpstreamStatementBytes*2)
+	// JSON/base64 may roughly double the raw statement size.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxUpstreamStatementBytes*2+(1<<20))
 	var req struct {
 		AccountID    int64  `json:"account_id"`
 		CSV          string `json:"csv"`
@@ -65,6 +66,13 @@ func (h *DashboardHandler) ReconcileUpstreamStatement(c *gin.Context) {
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
+	}
+	// Keep the response bounded for month-sized imports. Matching, totals and
+	// apply have already processed every row; only the browser detail list is
+	// truncated for display.
+	const previewItemsLimit = 500
+	if len(result.Items) > previewItemsLimit {
+		result.Items = result.Items[:previewItemsLimit]
 	}
 	response.Success(c, result)
 }

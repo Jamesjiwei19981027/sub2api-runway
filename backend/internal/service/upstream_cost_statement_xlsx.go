@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	maxStatementWorksheetRows = 10001
+	maxStatementWorksheetRows = MaxUpstreamStatementRows + 1
 	maxStatementColumns       = 128
-	maxStatementUnzipBytes    = 64 << 20
+	maxStatementUnzipBytes    = 256 << 20
 )
 
 // Only numeric XLSX cells are normalized. Text amounts retain the CSV parser's
@@ -32,7 +32,7 @@ var statementXLSXNumber = regexp.MustCompile(`^-?[0-9]{1,20}(\.[0-9]{1,20})?([eE
 // literal values. No debit or wallet mutation occurs while reading a statement.
 func ParseUpstreamStatementXLSX(content []byte, worksheet, timezone, currency string) (*UpstreamStatement, error) {
 	if len(content) == 0 || len(content) > MaxUpstreamStatementBytes {
-		return nil, fmt.Errorf("XLSX 不能为空且不能超过 8 MiB")
+		return nil, fmt.Errorf("XLSX 不能为空且不能超过 32 MiB")
 	}
 	if currency != "USD" {
 		return nil, fmt.Errorf("目前只支持最终已扣款的 USD 账单")
@@ -48,7 +48,7 @@ func ParseUpstreamStatementXLSX(content []byte, worksheet, timezone, currency st
 	var expanded uint64
 	for _, entry := range archive.File {
 		if entry.UncompressedSize64 > maxStatementUnzipBytes || expanded > maxStatementUnzipBytes-entry.UncompressedSize64 {
-			return nil, fmt.Errorf("XLSX 解压后超过 64 MiB，请拆分账单文件")
+			return nil, fmt.Errorf("XLSX 解压后超过 256 MiB，请拆分账单文件")
 		}
 		expanded += entry.UncompressedSize64
 	}
@@ -104,6 +104,9 @@ func ParseUpstreamStatementXLSX(content []byte, worksheet, timezone, currency st
 		}
 		selected = candidates[0]
 	}
+	if err := validateStatementXLSXDimension(book, selected); err != nil {
+		return nil, err
+	}
 	text, lines, err := statementXLSXCSV(book, selected, date1904)
 	if err != nil {
 		return nil, err
@@ -124,6 +127,28 @@ func ParseUpstreamStatementXLSX(content []byte, worksheet, timezone, currency st
 	return stmt, nil
 }
 
+func validateStatementXLSXDimension(book *excelize.File, sheet string) error {
+	dimension, err := book.GetSheetDimension(sheet)
+	if err != nil {
+		return fmt.Errorf("无法读取 XLSX 工作表 %q 的尺寸", sheet)
+	}
+	end := dimension
+	if _, after, ok := strings.Cut(dimension, ":"); ok {
+		end = after
+	}
+	column, row, err := excelize.CellNameToCoordinates(end)
+	if err != nil {
+		return fmt.Errorf("XLSX 工作表 %q 的数据范围无效", sheet)
+	}
+	if row > maxStatementWorksheetRows {
+		return fmt.Errorf("XLSX 工作表最多 50000 条记录（另含表头和空行），请拆分账单")
+	}
+	if column > maxStatementColumns {
+		return fmt.Errorf("XLSX 工作表超过 128 列，请删除无关列后重试")
+	}
+	return nil
+}
+
 func isStatementXLSXHeader(header []string) bool {
 	columns := make(map[string]bool, len(header))
 	for _, value := range header {
@@ -141,7 +166,7 @@ func statementXLSXHeader(book *excelize.File, sheet string) ([]string, int, erro
 	defer rows.Close()
 	for line := 1; rows.Next(); line++ {
 		if line > maxStatementWorksheetRows {
-			return nil, 0, fmt.Errorf("XLSX 工作表 %q 超过 10001 行，请删除空白行或拆分账单", sheet)
+			return nil, 0, fmt.Errorf("XLSX 工作表 %q 超过 50001 行，请删除空白行或拆分账单", sheet)
 		}
 		values, err := rows.Columns(excelize.Options{RawCellValue: true})
 		if err != nil {
@@ -191,7 +216,7 @@ func statementXLSXCSV(book *excelize.File, sheet string, date1904 bool) (string,
 	var lines []int
 	for line := 1; rows.Next(); line++ {
 		if line > maxStatementWorksheetRows {
-			return "", nil, fmt.Errorf("XLSX 工作表最多 10001 行（含表头和空行），请拆分账单")
+			return "", nil, fmt.Errorf("XLSX 工作表最多 50000 条记录（另含表头和空行），请拆分账单")
 		}
 		values, err := rows.Columns(excelize.Options{RawCellValue: true})
 		if err != nil {
@@ -251,7 +276,7 @@ func statementXLSXCSV(book *excelize.File, sheet string, date1904 bool) (string,
 			return "", nil, err
 		}
 		if output.Len() > MaxUpstreamStatementBytes {
-			return "", nil, fmt.Errorf("XLSX 转换后超过 8 MiB，请拆分账单")
+			return "", nil, fmt.Errorf("XLSX 转换后超过 32 MiB，请拆分账单")
 		}
 		lines = append(lines, line)
 	}

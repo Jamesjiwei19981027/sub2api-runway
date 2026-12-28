@@ -18,7 +18,7 @@
           </select>
         </label>
       </div>
-      <label class="block text-sm">上游 CSV / XLSX 文件（最多 8 MiB / 10000 行 / 31 天）
+      <label class="block text-sm">上游 CSV / XLSX 文件（最多 32 MiB / 50000 行 / 31 天）
         <input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="mt-1 block w-full text-sm" :disabled="busy || reading" @change="readFile" />
       </label>
       <label class="block text-sm">XLSX 工作表名称（可留空自动识别）
@@ -35,6 +35,7 @@
       <button class="btn btn-secondary" :disabled="busy || reading || !accountID || (!csv && !xlsx) || !confirmedUSD" @click="run(false)">{{ busy || reading ? '正在处理…' : '预览逐笔对账' }}</button>
       <div v-if="result" class="space-y-3">
         <p class="text-sm font-medium">{{ result.applied ? (result.already_imported ? '本账单已导入，无重复修改' : '已应用成本校准') : '预览结果' }}</p>
+        <p v-if="result.matched + result.unmatched + result.conflicts + result.settled > previewDisplayLimit" class="text-xs text-gray-500">逐笔列表仅展示前 {{ previewDisplayLimit.toLocaleString() }} 条；汇总和应用仍按全部匹配记录计算。</p>
         <div class="grid gap-2 text-sm sm:grid-cols-2">
           <span>待校准 {{ result.matched }} 笔；已实账 {{ result.settled }} 笔</span>
           <span>未匹配 {{ result.unmatched }} 笔；歧义 / 冲突 {{ result.conflicts }} 笔</span>
@@ -46,7 +47,7 @@
         <div class="max-h-72 overflow-auto rounded border border-gray-200 text-xs dark:border-dark-700">
           <table class="w-full text-left">
             <thead><tr><th class="p-2">账单行</th><th>本地账单</th><th>模型</th><th>状态</th><th>估算 / 实付</th></tr></thead>
-            <tbody><tr v-for="item in result.items" :key="item.line" class="border-t border-gray-100 dark:border-dark-700">
+            <tbody><tr v-for="item in previewItems" :key="item.line" class="border-t border-gray-100 dark:border-dark-700">
               <td class="p-2">{{ item.line }}</td><td>{{ item.usage_id || '—' }}</td><td>{{ item.model }}</td><td>{{ statusLabel(item.status) }}</td><td>${{ item.before }} / ${{ item.after }}</td>
             </tr></tbody>
           </table>
@@ -59,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { list } from '@/api/admin/accounts'
 import { reconcileUpstreamStatement, type UpstreamCostStatementResult } from '@/api/admin/usage'
@@ -77,6 +78,9 @@ const busy = ref(false)
 const reading = ref(false)
 const error = ref('')
 const result = ref<UpstreamCostStatementResult | null>(null)
+const maxStatementFileBytes = 32 * 1024 * 1024
+const previewDisplayLimit = 500
+const previewItems = computed(() => result.value?.items.slice(0, previewDisplayLimit) ?? [])
 
 watch(() => props.show, async (show) => {
   if (!show) return
@@ -100,7 +104,7 @@ async function readFile(event: Event) {
   csv.value = ''; xlsx.value = ''; error.value = ''; result.value = null
   if (!file) return
   confirmedUSD.value = false
-  if (file.size > 8 * 1024 * 1024) { error.value = '文件超过 8 MiB'; return }
+  if (file.size > maxStatementFileBytes) { error.value = '文件超过 32 MiB'; return }
   reading.value = true
   try {
     if (/\.xlsx$/i.test(file.name)) xlsx.value = arrayBufferToBase64(await file.arrayBuffer())

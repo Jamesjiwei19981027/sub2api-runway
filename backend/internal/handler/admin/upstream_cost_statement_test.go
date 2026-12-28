@@ -75,3 +75,45 @@ func TestReconcileUpstreamStatementCSVAndXLSX(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileUpstreamStatementTruncatesOnlyResponseItems(t *testing.T) {
+	repo := &statementHandlerRepository{}
+	items := make([]service.UpstreamCostMatch, 501)
+	for i := range items {
+		items[i] = service.UpstreamCostMatch{Line: i + 2, Model: "model", Status: "matched"}
+	}
+	handler := NewDashboardHandler(service.NewDashboardService(&statementHandlerRepositoryWithResult{result: &service.UpstreamCostStatementResult{AccountID: 14, Matched: 501, Items: items}}, nil, nil, nil), nil)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/statement", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		handler.ReconcileUpstreamStatement(c)
+	})
+	payload, err := json.Marshal(map[string]any{"account_id": 14, "csv": "Time,Model,Request ID,Billed Cost\n2026-12-20 11:17:23,model,up-1,0.01\n", "timezone": "UTC", "currency": "USD", "apply": false})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/statement", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var envelope struct {
+		Data service.UpstreamCostStatementResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &envelope))
+	require.Equal(t, 501, envelope.Data.Matched)
+	require.Len(t, envelope.Data.Items, 500)
+	_ = repo
+}
+
+type statementHandlerRepositoryWithResult struct {
+	service.UsageLogRepository
+	result *service.UpstreamCostStatementResult
+}
+
+func (r *statementHandlerRepositoryWithResult) ReconcileUpstreamStatement(_ context.Context, _ int64, _ int64, _ *service.UpstreamStatement, _ string, _ bool) (*service.UpstreamCostStatementResult, error) {
+	return r.result, nil
+}
+
+func (*statementHandlerRepositoryWithResult) AccountCostSources(context.Context, []int64) (map[int64]string, error) {
+	return nil, nil
+}

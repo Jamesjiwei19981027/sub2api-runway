@@ -42,15 +42,26 @@ func TestUpstreamStatementXLSXNumericValuesAndSafetyLimits(t *testing.T) {
 			require.Equal(t, "2026-12-20T03:17:23Z", stmt.Rows[0].Time.UTC().Format(time.RFC3339))
 			_, err = ParseUpstreamStatementXLSX(buffer.Bytes(), "", "UTC", "CNY")
 			require.ErrorContains(t, err, "USD")
-			require.NoError(t, book.SetCellValue("Sheet1", "A10002", "must not be silently truncated"))
+			require.NoError(t, book.SetCellValue("Sheet1", "A50002", "must not be silently truncated"))
 			buffer, err = book.WriteToBuffer()
 			require.NoError(t, err)
 			_, err = ParseUpstreamStatementXLSX(buffer.Bytes(), "", "UTC", "USD")
-			require.ErrorContains(t, err, "10001")
+			require.ErrorContains(t, err, "50000")
 		})
 	}
 	_, err := ParseUpstreamStatementXLSX([]byte(strings.Repeat("x", MaxUpstreamStatementBytes+1)), "", "UTC", "USD")
-	require.ErrorContains(t, err, "8 MiB")
+	require.ErrorContains(t, err, "32 MiB")
+}
+
+func TestUpstreamStatementCSVRowLimit(t *testing.T) {
+	row := "2026-12-20 11:17:23,model,upstream-id,0.01\n"
+	content := "Time,Model,Request ID,Billed Cost\n" + strings.Repeat(row, MaxUpstreamStatementRows)
+	stmt, err := ParseUpstreamStatement(content, "UTC", "USD")
+	require.NoError(t, err)
+	require.Len(t, stmt.Rows, MaxUpstreamStatementRows)
+	content += row
+	_, err = ParseUpstreamStatement(content, "UTC", "USD")
+	require.ErrorContains(t, err, "最多导入 50000 行")
 }
 
 func TestUpstreamStatementXLSX1904DatesAndOriginalRowNumbers(t *testing.T) {
